@@ -265,7 +265,7 @@ Major dependencies are managed by Conan — see `dependencies/conanfile.py` for 
 
 ## Fork workstreams: LAN mod sync and WebAssembly
 
-This fork executes the feature work in [ROADMAP.md](ROADMAP.md) using the hourly policy in [RUNNER.md](RUNNER.md). Read the **M0–M5 critical path** and the short current state in [RUNNER_STATUS.md](RUNNER_STATUS.md) before each run. The lower L0–L4 sections define requirements, not a reason to keep hardening the same unverified helper forever.
+[FORK.md](FORK.md) lists what differs from upstream VCMI; update it when a change adds or changes fork behavior. This fork executes the feature work in [ROADMAP.md](ROADMAP.md) using the hourly policy in [RUNNER.md](RUNNER.md). Read the **M0–M5 critical path** and the short current state in [RUNNER_STATUS.md](RUNNER_STATUS.md) before each run. The lower L0–L4 sections define requirements, not a reason to keep hardening the same unverified helper forever.
 
 ### Execution and evidence
 
