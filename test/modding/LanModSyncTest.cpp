@@ -4576,6 +4576,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// relaunched with the host's installed gameplay mods. Archive-only sockets
 	// above do not prove that VCMI admits two actual lobby players.
 	JoinGuest concurrentPlayer;
+	JoinGuest rejoinedPlayer;
 	concurrentPlayer.uuid = "00000000-0000-4000-8000-000000000006";
 	concurrentPlayer.playerName = "LAN concurrent guest";
 	network->getContext().restart();
@@ -4720,6 +4721,56 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					network->getContext().run_for(std::chrono::seconds(2));
 				}
 			}
+			// A full room must reopen after a guest leaves. Rejoin using the
+			// same player identity and take the released seat into gameplay.
+			JoinGuest * playingGuest = &concurrentPlayer;
+			if(chosenMap->amountOfHumanControllablePlayers == 3)
+			{
+				const auto previousClientId = concurrentPlayer.assignedClientId;
+				concurrentPlayer.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+
+				PreviewGuest afterDeparture(true);
+				network->getContext().restart();
+				network->connectToRemote(afterDeparture, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(afterDeparture.error.empty()) << afterDeparture.error;
+				const auto * reopened = dynamic_cast<LobbyModSyncPreview *>(afterDeparture.response.get());
+				ASSERT_NE(reopened, nullptr);
+				ASSERT_TRUE(reopened->acceptingPlayers) << "Departing guest did not release a LAN seat";
+				EXPECT_EQ(reopened->humanPlayerSlots, 3U);
+				EXPECT_EQ(reopened->participantNames.size(), 2U);
+				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
+					resumedConnection.playerName), 1);
+				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
+					concurrentPlayer.playerName), 0);
+				afterDeparture.connection->close();
+
+				rejoinedPlayer.uuid = concurrentPlayer.uuid;
+				rejoinedPlayer.playerName = concurrentPlayer.playerName;
+				network->getContext().restart();
+				network->connectToRemote(rejoinedPlayer, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(rejoinedPlayer.joined) << "Guest could not reclaim the released LAN seat: " << rejoinedPlayer.error;
+				EXPECT_NE(rejoinedPlayer.assignedClientId, previousClientId);
+				EXPECT_EQ(rejoinedPlayer.assignedHostId, originalHostId);
+
+				PreviewGuest afterRejoin(true);
+				network->getContext().restart();
+				network->connectToRemote(afterRejoin, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(afterRejoin.error.empty()) << afterRejoin.error;
+				const auto * refilled = dynamic_cast<LobbyModSyncPreview *>(afterRejoin.response.get());
+				ASSERT_NE(refilled, nullptr);
+				EXPECT_FALSE(refilled->acceptingPlayers);
+				EXPECT_EQ(refilled->participantNames.size(), 3U);
+				for(const auto & name : {"LAN integration host", "LAN integration guest", "LAN concurrent guest"})
+					EXPECT_EQ(std::count(refilled->participantNames.begin(), refilled->participantNames.end(), name), 1);
+				afterRejoin.connection->close();
+				playingGuest = &rejoinedPlayer;
+			}
+			auto & playingConcurrentPlayer = *playingGuest;
 			// The real client prepares the selected map before starting gameplay.
 			LobbyPrepareStartGame prepareSelectedMap;
 			host.peer->sendPack(prepareSelectedMap);
@@ -4728,17 +4779,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 			network->getContext().restart();
 			while((!host.receivedInitializedStart || !resumedConnection.receivedInitializedStart
-				|| !concurrentPlayer.receivedInitializedStart)
+				|| !playingConcurrentPlayer.receivedInitializedStart)
 				&& std::chrono::steady_clock::now() < startDeadline)
 				network->getContext().run_one_for(std::chrono::milliseconds(100));
 			EXPECT_TRUE(host.receivedInitializedStart) << "Production server did not initialize the LAN game";
 			EXPECT_TRUE(resumedConnection.receivedInitializedStart)
 				<< "Prepared LAN guest did not receive the initialized game state";
-			EXPECT_TRUE(concurrentPlayer.receivedInitializedStart)
+			EXPECT_TRUE(playingConcurrentPlayer.receivedInitializedStart)
 				<< "Second LAN guest did not receive the initialized game state";
 			EXPECT_EQ(host.initializedPlayableHeroes, 3U);
 			EXPECT_EQ(resumedConnection.initializedPlayableHeroes, 3U);
-			EXPECT_EQ(concurrentPlayer.initializedPlayableHeroes, 3U)
+			EXPECT_EQ(playingConcurrentPlayer.initializedPlayableHeroes, 3U)
 				<< "Both LAN guests must receive their playable starting heroes";
 			// The initialized lobby state is not yet a gameplay turn. Confirm
 			// that the production server starts turn order and broadcasts the
@@ -4746,18 +4797,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			network->getContext().restart();
 			const auto firstTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
 			while((host.notifiedGameplayTurns.empty() || resumedConnection.notifiedGameplayTurns.empty()
-				|| concurrentPlayer.notifiedGameplayTurns.empty())
+				|| playingConcurrentPlayer.notifiedGameplayTurns.empty())
 				&& std::chrono::steady_clock::now() < firstTurnDeadline)
 				network->getContext().run_one_for(std::chrono::milliseconds(50));
 			ASSERT_FALSE(host.notifiedGameplayTurns.empty())
 				<< "Independent vcmiserver never started the first gameplay turn";
 			ASSERT_FALSE(resumedConnection.notifiedGameplayTurns.empty())
 				<< "Prepared LAN guest never received a real gameplay turn";
-			ASSERT_FALSE(concurrentPlayer.notifiedGameplayTurns.empty())
+			ASSERT_FALSE(playingConcurrentPlayer.notifiedGameplayTurns.empty())
 				<< "Second LAN guest never received a real gameplay turn";
 			const auto firstPlayer = *host.notifiedGameplayTurns.begin();
 			EXPECT_TRUE(resumedConnection.notifiedGameplayTurns.contains(firstPlayer));
-			EXPECT_TRUE(concurrentPlayer.notifiedGameplayTurns.contains(firstPlayer));
+			EXPECT_TRUE(playingConcurrentPlayer.notifiedGameplayTurns.contains(firstPlayer));
 
 			// A live turn must accept an actual gameplay request, not just broadcast
 			// a turn-start packet. Prefer the relaunched guest when its turn is active.
@@ -4773,8 +4824,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					&resumedConnection.notifiedGameplayTurns, &resumedConnection.endTurnAccepted},
 				{host.peer.get(), host.ownedGameplayColor,
 					&host.notifiedGameplayTurns, &host.endTurnAccepted},
-				{concurrentPlayer.peer.get(), concurrentPlayer.ownedGameplayColor,
-					&concurrentPlayer.notifiedGameplayTurns, &concurrentPlayer.endTurnAccepted}
+				{playingConcurrentPlayer.peer.get(), playingConcurrentPlayer.ownedGameplayColor,
+					&playingConcurrentPlayer.notifiedGameplayTurns, &playingConcurrentPlayer.endTurnAccepted}
 			}};
 			std::set<PlayerColor> ownedPlayers;
 			for(const auto & client : players)
@@ -4850,15 +4901,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					network->getContext().restart();
 					const auto movementBroadcastDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
 					while((!host.lastSuccessfulHeroDestination.has_value()
-						|| !concurrentPlayer.lastSuccessfulHeroDestination.has_value())
+						|| !playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
 						&& std::chrono::steady_clock::now() < movementBroadcastDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value())
 						<< "Host never received the prepared guest's successful hero movement";
-					ASSERT_TRUE(concurrentPlayer.lastSuccessfulHeroDestination.has_value())
+					ASSERT_TRUE(playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
 						<< "Second LAN guest never received the prepared guest's successful hero movement";
 					EXPECT_EQ(*host.lastSuccessfulHeroDestination, destination);
-					EXPECT_EQ(*concurrentPlayer.lastSuccessfulHeroDestination, destination);
+					EXPECT_EQ(*playingConcurrentPlayer.lastSuccessfulHeroDestination, destination);
 					guestHeroMoved = true;
 				}
 				EndTurn finishTurn;
@@ -4878,14 +4929,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto turnBroadcastDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
 				while((!host.completedGameplayTurns.contains(finishTurn.player)
 					|| !resumedConnection.completedGameplayTurns.contains(finishTurn.player)
-					|| !concurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
+					|| !playingConcurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
 					&& std::chrono::steady_clock::now() < turnBroadcastDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(host.completedGameplayTurns.contains(finishTurn.player))
 					<< "Production server did not broadcast a completed turn to the host";
 				ASSERT_TRUE(resumedConnection.completedGameplayTurns.contains(finishTurn.player))
 					<< "Prepared LAN guest missed a completed turn";
-				ASSERT_TRUE(concurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
+				ASSERT_TRUE(playingConcurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
 					<< "Second LAN guest missed a completed turn";
 				endedPlayers.insert(finishTurn.player);
 			}
@@ -4900,14 +4951,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto nextDayDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
 			while((!host.observedGameplayDays.contains(2U)
 				|| !resumedConnection.observedGameplayDays.contains(2U)
-				|| !concurrentPlayer.observedGameplayDays.contains(2U))
+				|| !playingConcurrentPlayer.observedGameplayDays.contains(2U))
 				&& std::chrono::steady_clock::now() < nextDayDeadline)
 				network->getContext().run_one_for(std::chrono::milliseconds(50));
 			EXPECT_TRUE(host.observedGameplayDays.contains(2U))
 				<< "Host never received the new-day packet after the complete LAN round";
 			EXPECT_TRUE(resumedConnection.observedGameplayDays.contains(2U))
 				<< "Prepared LAN guest did not advance to the second day";
-			EXPECT_TRUE(concurrentPlayer.observedGameplayDays.contains(2U))
+			EXPECT_TRUE(playingConcurrentPlayer.observedGameplayDays.contains(2U))
 				<< "Second LAN guest did not advance to the second day";
 
 			const std::set<std::string> expectedHumans = {
@@ -4915,13 +4966,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// HostClient and JoinGuest are different types, but both expose the
 			// same set of human player names received from LobbyStartGame.
 			for(const auto * playerNames : {&host.initializedHumanPlayers,
-				&resumedConnection.initializedHumanPlayers, &concurrentPlayer.initializedHumanPlayers})
+				&resumedConnection.initializedHumanPlayers, &playingConcurrentPlayer.initializedHumanPlayers})
 			{
 				for(const auto & name : expectedHumans)
 					EXPECT_TRUE(playerNames->contains(name))
 						<< "Initialized multiplayer game did not assign a human slot to " << name;
 			}
-			concurrentPlayer.connection->close();
+			playingConcurrentPlayer.connection->close();
 			resumedConnection.connection->close();
 			relaunchedGuest.restoreLanSession();
 			ModsPresetState restoredGuest(true);
