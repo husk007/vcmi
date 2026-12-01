@@ -87,6 +87,9 @@ static std::string getJoinRoomErrorMessage(const GlobalLobbyRoom & roomDescripti
 	if (alreadyInRoom)
 		return "vcmi.lobby.preview.error.playing";
 
+	if (roomDescription.statusID == "full")
+		return "vcmi.lobby.preview.error.full";
+
 	if (gameStarted)
 		return "vcmi.lobby.preview.error.busy";
 

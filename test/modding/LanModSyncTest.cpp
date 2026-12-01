@@ -3957,6 +3957,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::size_t otherJoinNotifications = 0;
 		std::string uuid = "00000000-0000-4000-8000-000000000002";
 		std::string playerName = "LAN integration guest";
+		std::vector<std::string> additionalPlayerNames;
 		std::unique_ptr<LobbyLanModArchiveChunk> archiveChunk;
 		GameConnectionID assignedClientId = GameConnectionID::INVALID;
 		GameConnectionID assignedHostId = GameConnectionID::INVALID;
@@ -3970,7 +3971,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LobbyClientConnected join;
 			join.uuid = archiveOnly ? "vcmi-lan-archive:" + uuid : uuid;
 			if(!archiveOnly)
+			{
 				join.names = {playerName};
+				join.names.insert(join.names.end(), additionalPlayerNames.begin(), additionalPlayerNames.end());
+			}
 			join.mode = EStartMode::NEW_GAME;
 			peer->sendPack(join);
 		}
@@ -4741,11 +4745,25 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(reopened->acceptingPlayers) << "Departing guest did not release a LAN seat";
 				EXPECT_EQ(reopened->humanPlayerSlots, 3U);
 				EXPECT_EQ(reopened->participantNames.size(), 2U);
+				EXPECT_TRUE(reopened->hasCapacityFor(1));
+				EXPECT_FALSE(reopened->hasCapacityFor(2))
+					<< "A single free seat must not allow a two-player local group to prepare LAN mods";
 				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
 					resumedConnection.playerName), 1);
 				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
 					concurrentPlayer.playerName), 0);
 				afterDeparture.connection->close();
+
+				JoinGuest oversizedGroup;
+				oversizedGroup.uuid = "00000000-0000-4000-8000-000000000097";
+				oversizedGroup.playerName = "LAN group first player";
+				oversizedGroup.additionalPlayerNames = {"LAN group second player"};
+				network->getContext().restart();
+				network->connectToRemote(oversizedGroup, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(3));
+				EXPECT_FALSE(oversizedGroup.joined) << "Server admitted a two-player group into one remaining seat";
+				if(oversizedGroup.connection)
+					oversizedGroup.connection->close();
 
 				rejoinedPlayer.uuid = concurrentPlayer.uuid;
 				rejoinedPlayer.playerName = concurrentPlayer.playerName;

@@ -215,6 +215,12 @@ struct DLL_LINKAGE LobbyModSyncPreview : public LobbyModsCheck
 	bool acceptingPlayers = true;
 	std::uint32_t humanPlayerSlots = 0; ///< Zero until a host map is selected.
 
+	bool hasCapacityFor(std::size_t playerCount) const
+	{
+		return humanPlayerSlots == 0 || (participantNames.size() <= humanPlayerSlots
+			&& playerCount <= humanPlayerSlots - participantNames.size());
+	}
+
 	template <typename Handler> void serialize(Handler & h)
 	{
 		LobbyModsCheck::serialize(h);

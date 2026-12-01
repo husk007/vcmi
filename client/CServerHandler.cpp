@@ -1656,7 +1656,14 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 
 	GlobalLobbyRoom roomDescription;
 	roomDescription.gameVersion = pack.vcmiVersion;
-	roomDescription.statusID = canPreviewLocalPreparation && !extendedPreview->acceptingPlayers ? "busy" : "open";
+	roomDescription.statusID = "open";
+	if(canPreviewLocalPreparation)
+	{
+		if(!extendedPreview->hasCapacityFor(localPlayerNames.size()))
+			roomDescription.statusID = "full";
+		else if(!extendedPreview->acceptingPlayers)
+			roomDescription.statusID = "busy";
+	}
 	roomDescription.playerLimit = canPreviewLocalPreparation ? extendedPreview->humanPlayerSlots : 0;
 	roomDescription.modList = pack.mods;
 	roomDescription.hostAccountDisplayName = pack.hostAccountDisplayName;
