@@ -14,9 +14,9 @@
 
 | Area | Current evidence | Status |
 | --- | --- | --- |
-| M0 real vcmitest + LAN GoogleTests | [CI #41574744788](https://github.com/husk007/vcmi/actions/runs/41574744788) passed on `3f10869`: full Linux client/server/vcmitest build and **104/104** LAN tests on the independent host; owned-data GUI game not executed. | BUILD_PASS / TEST_PASS (validated commit) |
+| M0 real vcmitest + LAN GoogleTests | [CI #41580945912](https://github.com/husk007/vcmi/actions/runs/41580945912) passed on `7a82d33`: full Linux client/server/vcmitest build and **104/104** LAN tests on the independent host; owned-data GUI game not executed. | BUILD_PASS / TEST_PASS (validated commit) |
 | LAN helper code and tests | Existing `ModSyncPlan`, durable temporary preset/recovery and SHA-256 archive cache passed the 71 committed VCMI tests; these are unit tests, not a real two-client LAN session. | TEST_PASS (unit only) |
-| M1 host preview / capability negotiation | Opt-in TCP preview and legacy fallback are integrated. `35d9cbd` + `7a6e204` transmit selected-map human slots (unknown stays hidden). Commit `d563c44` additionally rejects over-capacity real TCP registrations, with a legacy-client test; this new path awaits CI. [CI #41574744788](https://github.com/husk007/vcmi/actions/runs/41574744788) also passed full desktop build and host preview. | BUILD_PASS / TEST_PASS (validated commit) |
+| M1 host preview / capability negotiation | Opt-in TCP preview and legacy fallback are integrated. `35d9cbd` + `7a6e204` transmit selected-map human slots (unknown stays hidden). Commit `d563c44` additionally rejects over-capacity real TCP registrations, with a legacy-client test; CI #41580945912 passed. `352d88c` covers archive-only transfer in a full room; `8573994` covers reopening, rejoining and playing after a seat is freed (checkpoint pending). | BUILD_PASS / TEST_PASS (validated commit) |
 | M2 guest join with installed disabled mods | Required installed-but-disabled mod activation, guest-only deactivation and exact preset rollback passed independent-server tests. Token-free desktop restart after lobby/game/scenario results and completed-campaign epilogue/outro/results now builds and passes committed tests on `35d7122`. The graphical two-client session still needs licensed Heroes III assets. | TEST_PASS (non-GUI); LAN NOT TESTED |
 | M3 repeated-session cache reuse | Host manifest SHA-256 binds cache approvals and controlled rejoin. CI #41344249608 passed 103/103 real vcmitest tests including live host refresh: unchanged archive stays a cache hit; changed SHA-256 transfers only the modified root. GUI reuse still untested. | TEST_PASS (headless) |
 | M4 host-to-guest transfer | [CI #41290727321](https://github.com/husk007/vcmi/actions/runs/41290727321) passed on `d5a4127`: production server serves two active mod roots (including an active submod) to two guests, supports SHA-256-verified cache reuse, and restores temporary presets; 102 tests passed. One-command publisher-to-client integration passed CI #41294799985. Linux launcher XDG config/data alignment passed CI #41303434591. Licensed-data GUI play remains untested. First-use trust dialog identifies root mods, enabled submods, versions and archive digests; CI #41323542905 passed. The host launcher refreshes modified active-root ZIPs automatically; CI #41334098057 and #41344249608 passed. First-use trust and ZIP staging are covered by earlier tests. | BUILD_PASS / TEST_PASS (prior) |
@@ -31,7 +31,7 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. Check the new checkpoint CI for `d563c44`: a fourth legacy guest must be rejected when three human map slots are occupied, without changing the original players.
+1. Check the checkpoint for `352d88c` and `8573994`: full-room archive transfer, released-seat preview, same-identity rejoin and a complete headless gameplay round.
 2. Run `utils/lan_gui_acceptance.py` with owned Heroes III data to verify both graphical guests play, restore personal presets after host disconnect, and retain SHA-256 cached content.
 
 ## Evidence/reporting discipline
