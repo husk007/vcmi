@@ -1,2 +1,2 @@
-Checkpoint: 8573994753afa4c33b6d58313e62dce59a3c304b
-Validate full-lobby archive-only transfer (352d88c), reopened capacity, same-identity guest rejoin and a complete three-player gameplay round.
+Checkpoint: 38716f05e6e4622d03ff88768ed7671c4f89ff6b
+Reason: M1/M2 reject groups with more local players than free map slots before changing the guest preset or downloading archives; verify the negotiated preview and production TCP rejection in LanModSyncTest.*. Previous CI #46764117731 passed 104/104 on cfa5788.
