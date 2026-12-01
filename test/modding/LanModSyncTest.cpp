@@ -4674,6 +4674,51 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(stillFull->participantNames.size(), 3U)
 					<< "Rejected overflow join must not reserve a player slot";
 				afterRejectedJoin.connection->close();
+
+				// Full human capacity must not interfere with an archive-only
+				// connection, even after an ordinary player join was rejected.
+				if(requiredMod)
+				{
+					const auto offer = stillFull->archives.find(requiredMod);
+					ASSERT_NE(offer, stillFull->archives.end());
+					const auto guestNotifications = resumedConnection.otherJoinNotifications;
+					JoinGuest fullLobbyTransfer;
+					fullLobbyTransfer.archiveOnly = true;
+					fullLobbyTransfer.uuid = "00000000-0000-4000-8000-000000000098";
+					network->getContext().restart();
+					network->connectToRemote(fullLobbyTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(fullLobbyTransfer.joined) << fullLobbyTransfer.error;
+					EXPECT_EQ(fullLobbyTransfer.assignedHostId, originalHostId);
+
+					LobbyQueryLanModArchiveChunk request;
+					request.rootId = requiredMod;
+					request.sha256 = offer->second.sha256;
+					request.offset = 0;
+					fullLobbyTransfer.peer->sendPack(request);
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_NE(fullLobbyTransfer.archiveChunk, nullptr);
+					ASSERT_TRUE(fullLobbyTransfer.archiveChunk->granted);
+					EXPECT_EQ(fullLobbyTransfer.archiveChunk->sha256, offer->second.sha256);
+					EXPECT_EQ(fullLobbyTransfer.archiveChunk->offset, 0);
+					EXPECT_FALSE(fullLobbyTransfer.archiveChunk->data.empty());
+
+					PreviewGuest duringFullTransfer(true);
+					network->getContext().restart();
+					network->connectToRemote(duringFullTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(duringFullTransfer.error.empty()) << duringFullTransfer.error;
+					const auto * fullLobby = dynamic_cast<LobbyModSyncPreview *>(duringFullTransfer.response.get());
+					ASSERT_NE(fullLobby, nullptr);
+					EXPECT_FALSE(fullLobby->acceptingPlayers);
+					EXPECT_EQ(fullLobby->participantNames, stillFull->participantNames);
+					EXPECT_EQ(resumedConnection.otherJoinNotifications, guestNotifications);
+					duringFullTransfer.connection->close();
+					fullLobbyTransfer.connection->close();
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::seconds(2));
+				}
 			}
 			// The real client prepares the selected map before starting gameplay.
 			LobbyPrepareStartGame prepareSelectedMap;
