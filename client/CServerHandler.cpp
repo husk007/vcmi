@@ -1612,14 +1612,36 @@ void CServerHandler::onLanArchiveChunk(LobbyLanModArchiveChunk & chunk)
 	if(lanArchiveOffset == current.totalBytes)
 	{
 		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
-		if(!LanModArchiveCache::publishVerifiedArchive(userData, current.rootId, current.sha256, lanArchiveStaging)
-			|| !LanModPackageStage::stageVerifiedArchive(userData, current.rootId, current.sha256))
+		const auto finished = current;
+		const auto staging = lanArchiveStaging;
+		const auto connection = networkConnection;
+		reportLanArchiveProgress();
+		bool prepared = false;
+		try
+		{
+			// Packet dispatch holds the GUI mutex. Hashing and extraction must not block drawing or cancellation.
+			auto unlockInterface = ENGINE ? vstd::makeUnlockGuard(ENGINE->interfaceMutex) : vstd::unlock_guard<std::mutex>();
+			prepared = LanModArchiveCache::publishVerifiedArchive(userData, finished.rootId, finished.sha256, staging)
+				&& LanModPackageStage::stageVerifiedArchive(userData, finished.rootId, finished.sha256);
+		}
+		catch(const std::exception & e)
+		{
+			logNetwork->error("Unable to verify or unpack LAN mod '%s': %s", finished.rootId, e.what());
+		}
+		// Cancellation or a new connection may have invalidated the transfer while unlocked.
+		if(!lanArchiveDownloading || networkConnection != connection || lanArchiveStaging != staging)
+		{
+			std::error_code cleanup;
+			std::filesystem::remove(staging, cleanup);
+			return;
+		}
+		if(!prepared)
 		{
 			finishLanArchiveDownload(false);
 			return;
 		}
 		std::error_code cleanup;
-		std::filesystem::remove(lanArchiveStaging, cleanup);
+		std::filesystem::remove(staging, cleanup);
 		lanArchiveStaging.clear();
 		lanArchiveOffset = 0;
 		lanArchivePending.pop_front();
