@@ -9,7 +9,8 @@ import unittest
 import zipfile
 
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
-                                      owned_map_resource, required_gui_tests_passed, stage_fixture)
+                                      owned_map_resource, required_gui_tests_passed, stage_fixture,
+                                      stage_host_runtime)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -47,6 +48,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.assertNotIn("H3sprite.lod", " ".join(archive.namelist()))
                 self.assertTrue(all(entry.startswith(name + "/") for entry in archive.namelist()))
         self.assertEqual((self.owned / "Mods" / "private" / "mod.json").read_bytes(), original)
+
+    def test_host_runtime_matches_test_library_without_sharing_guest_packages(self):
+        workspace = self.base / "session"
+        data, config = stage_fixture(self.owned, workspace)
+        fixture = self.base / "bin" / "test" / "testdata" / "vcmi-test"
+        fixture.mkdir(parents=True)
+        (fixture / "mod.json").write_text('{"name": "VCMI test fixtures"}', encoding="utf-8")
+        shares = data / "lan-mod-shares"
+        shares.mkdir()
+        (shares / "lan-ci-fixture.zip").write_bytes(b"fixture archive")
+        host = stage_host_runtime(self.base / "bin", data, config, workspace)
+        self.assertTrue((host / "Data").is_symlink())
+        self.assertEqual((host / "Data").resolve(), (self.owned / "Data").resolve())
+        self.assertTrue((host / "Mods" / "vcmi-test" / "mod.json").is_file())
+        self.assertFalse((data / "Mods" / "vcmi-test").exists())
+        self.assertFalse((host / "Mods" / "private").exists())
+        self.assertFalse((host / "lan-mod-shares").is_symlink())
+        self.assertFalse((host / "lan-mod-shares" / "vcmi-test.zip").exists())
+        (host / "lan-mod-shares" / "lan-ci-fixture.zip").write_bytes(b"new host version")
+        self.assertEqual((shares / "lan-ci-fixture.zip").read_bytes(), b"fixture archive")
+        settings = json.loads((config / "vcmi" / "modSettings.json").read_text())
+        self.assertIn("vcmi-test", settings["presets"]["default"]["mods"])
 
     def test_licensed_acceptance_checks_real_mod_loading_in_isolated_paths(self):
         workspace = self.base / "session"
@@ -115,10 +138,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
     def test_gui_acceptance_rejects_skips_even_on_green_gtest_exit(self):
         lobby = "LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"
         parsed_mod = "LanModSyncTest.RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset"
+        installed = "LanModSyncTest.RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash"
         both_passed = f"[       OK ] {lobby} (250 ms)\n[       OK ] {parsed_mod} (300 ms)"
-        self.assertTrue(required_gui_tests_passed(both_passed))
+        self.assertFalse(required_gui_tests_passed(both_passed))
+        self.assertTrue(required_gui_tests_passed(both_passed + f"\n[       OK ] {installed} (100 ms)"))
+        self.assertFalse(required_gui_tests_passed(both_passed + f"\n[  SKIPPED ] {installed} (0 ms)"))
         self.assertFalse(required_gui_tests_passed(f"[       OK ] {lobby} (250 ms)\n"
-                                               f"[  SKIPPED ] {parsed_mod} (0 ms)"))
+                                               f"[  SKIPPED ] {parsed_mod} (0 ms)\n"
+                                               f"[       OK ] {installed} (100 ms)"))
         self.assertFalse(required_gui_tests_passed("[==========] 0 tests ran. (0 ms total)"))
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):

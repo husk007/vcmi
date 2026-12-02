@@ -119,7 +119,35 @@ def generate_synthetic_start_map(binaries: Path, user_data: Path, workspace: Pat
     return "Maps/LanThreeHumanStartMap.h3m"
 
 
+def stage_host_runtime(binaries: Path, user_data: Path, host_config: Path,
+                       workspace: Path) -> Path:
+    """Match vcmitest's entity library in the real host, without sharing guest data.
+
+    The test executable always loads vcmi-test. The standalone host must resolve
+    the same entity IDs when it serializes gameplay state to the GUI guests.
+    Publish the two generated LAN packages before calling this function: the
+    test library is local fixture data, not a third transferable LAN mod.
+    """
+    test_mod = binaries / "test" / "testdata" / "vcmi-test"
+    if not (test_mod / "mod.json").is_file():
+        raise ValueError("build bin/ needs staged test/testdata/vcmi-test for LAN gameplay")
+    host_data = workspace / "host-share" / "vcmi"
+    host_data.mkdir(parents=True)
+    shutil.copytree(user_data / "Mods", host_data / "Mods")
+    shutil.copytree(test_mod, host_data / "Mods" / "vcmi-test")
+    shutil.copytree(user_data / "lan-mod-shares", host_data / "lan-mod-shares")
+    for entry in user_data.iterdir():
+        if entry.is_dir() and entry.name.lower() in ("data", "maps", "mp3", "video", "music"):
+            (host_data / entry.name).symlink_to(entry.resolve(), target_is_directory=True)
+    settings_path = host_config / "vcmi" / "modSettings.json"
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    settings["presets"][settings["activePreset"]]["mods"].append("vcmi-test")
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    return host_data
+
+
 REQUIRED_GUI_TESTS = (
+    "LanModSyncTest.RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
     "LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
     "LanModSyncTest.RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset",
 )
@@ -191,6 +219,13 @@ def run(args: argparse.Namespace) -> int:
         for mod in ("lan-ci-fixture", "lan-ci-extra"):
             if (user_data / "lan-mod-shares" / (mod + ".zip")).stat().st_size <= 65536:
                 raise ValueError(f"host ZIP for {mod} is too small for the multi-chunk test")
+        host_data = stage_host_runtime(binaries, user_data, host_config, workspace)
+        # Keep the live host and the test runner on distinct data/config/cache
+        # roots, including the share directory modified by the refresh test.
+        host_env = dict(env, XDG_DATA_HOME=str(host_data.parent),
+                        XDG_CACHE_HOME=str(workspace / "host-cache"))
+        env["XDG_CONFIG_HOME"] = str(workspace / "test-config")
+        env["VCMI_LAN_TEST_HOST_SHARE_DIR"] = str(host_data / "lan-mod-shares")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -200,7 +235,7 @@ def run(args: argparse.Namespace) -> int:
         with server_log.open("w", encoding="utf-8") as server_out:
             server = subprocess.Popen(
                 [str(binaries / "vcmiserver"), "--port", str(port)],
-                cwd=binaries, env=env, stdout=server_out, stderr=subprocess.STDOUT)
+                cwd=binaries, env=host_env, stdout=server_out, stderr=subprocess.STDOUT)
             try:
                 time.sleep(10)  # Avoid probing an empty lobby: it may shut down the server.
                 if server.poll() is not None:

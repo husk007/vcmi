@@ -5104,6 +5104,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		original["activePreset"].String() = "personal";
 		original["presets"]["personal"]["mods"].Vector().emplace_back("vcmi");
 		original["presets"]["personal"]["mods"].Vector().emplace_back("core");
+		// vcmitest loads a test-only entity library. If the real host advertises
+		// it, both real desktop guests must resolve the same IDs in game state.
+		// Keep it in their original fixture presets; it is not a transferred mod.
+		const bool sharedTestFixture = syncedMods->mods.contains("vcmi-test");
+		if(sharedTestFixture)
+			original["presets"]["personal"]["mods"].Vector().emplace_back("vcmi-test");
 		original["presets"]["personal"]["settings"].Struct();
 		original["presets"]["personal"]["settings"]["lan-ci-extra"]["units"].Bool() = false;
 		JsonNode staged = original;
@@ -5165,6 +5171,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				if(!fs::is_directory(source))
 					throw std::runtime_error("LAN GUI fixture is missing installed mod: " + modId);
 				fs::copy(source, userData / "Mods" / modId, fs::copy_options::recursive);
+			}
+			if(sharedTestFixture)
+			{
+				const auto source = fs::current_path() / "test" / "testdata" / "vcmi-test";
+				if(!fs::is_regular_file(source / "mod.json"))
+					throw std::runtime_error("Missing staged vcmi-test entity library");
+				fs::copy(source, userData / "Mods" / "vcmi-test", fs::copy_options::recursive);
 			}
 		};
 		ASSERT_NO_THROW(stageIsolatedGuestData(firstDataHome, true));
