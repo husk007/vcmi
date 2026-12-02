@@ -5162,19 +5162,79 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "Mods" / requiredMod));
 		ASSERT_NE(fs::canonical(firstDataHome), fs::canonical(secondDataHome));
 
-		// Simulate a previously trusted LAN download. The second GUI has no
-		// installed copy and must mount the matching package without TCP transfer.
+		// Populate the second desktop's own cache over the live host TCP connection,
+		// not by copying the publisher's local ZIP into the guest.
 		const auto cachedOffer = syncedMods->archives.find(requiredMod);
 		ASSERT_NE(cachedOffer, syncedMods->archives.end());
 		const auto secondUserData = secondDataHome / "vcmi";
-		const auto hostPackage = sharedUserData / "lan-mod-shares" / (std::string(requiredMod) + ".zip");
-		ASSERT_TRUE(fs::is_regular_file(hostPackage));
-		ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
-			secondUserData, requiredMod, cachedOffer->second.sha256, hostPackage));
 		const ModListVerificationStatus absentFromSecondGuest = {
 			{requiredMod, ModVerificationStatus::NOT_INSTALLED}
 		};
 		const ModArchiveHashes expectedCachedRoot = {{requiredMod, cachedOffer->second.sha256}};
+		const auto uncachedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+			absentFromSecondGuest, expectedCachedRoot, secondUserData);
+		ASSERT_TRUE(uncachedPlan.downloadOrUpdate.contains(requiredMod));
+		ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(
+			secondUserData, requiredMod, cachedOffer->second.sha256));
+		{
+			JoinGuest desktopTransfer;
+			desktopTransfer.archiveOnly = true;
+			desktopTransfer.uuid = "00000000-0000-4000-8000-000000000007";
+			const auto closeTransfer = vstd::makeScopeGuard([&]()
+			{
+				if(desktopTransfer.connection)
+				{
+					desktopTransfer.connection->close();
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::milliseconds(250));
+				}
+			});
+			network->getContext().restart();
+			network->connectToRemote(desktopTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(desktopTransfer.joined) << desktopTransfer.error;
+			const auto & offer = cachedOffer->second;
+			const auto receivedZip = sandbox / "second-guest-download.zip";
+			std::ofstream output(receivedZip, std::ios::binary);
+			ASSERT_TRUE(output.good());
+			std::uint64_t received = 0;
+			while(received < offer.bytes)
+			{
+				LobbyQueryLanModArchiveChunk request;
+				request.rootId = requiredMod;
+				request.sha256 = offer.sha256;
+				request.offset = static_cast<std::int64_t>(received);
+				desktopTransfer.peer->sendPack(request);
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+				ASSERT_NE(desktopTransfer.archiveChunk, nullptr);
+				const auto & chunk = *desktopTransfer.archiveChunk;
+				ASSERT_TRUE(chunk.granted);
+				ASSERT_EQ(chunk.rootId, requiredMod);
+				ASSERT_EQ(chunk.sha256, offer.sha256);
+				ASSERT_EQ(chunk.offset, received);
+				ASSERT_EQ(chunk.totalBytes, offer.bytes);
+				ASSERT_FALSE(chunk.data.empty());
+				ASSERT_LE(chunk.data.size(), 64U * 1024U);
+				ASSERT_LE(chunk.data.size(), offer.bytes - received);
+				output.write(chunk.data.data(), static_cast<std::streamsize>(chunk.data.size()));
+				ASSERT_TRUE(output.good());
+				received += chunk.data.size();
+				desktopTransfer.archiveChunk.reset();
+			}
+			output.close();
+			ASSERT_TRUE(output.good());
+			ASSERT_EQ(received, offer.bytes);
+			ASSERT_GT(received, 64U * 1024U);
+			ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
+				secondUserData, requiredMod, offer.sha256, receivedZip));
+			ASSERT_TRUE(fs::remove(receivedZip));
+		}
+		const auto cachedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+			absentFromSecondGuest, syncedMods->archives, secondUserData);
+		ASSERT_EQ(cachedAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+		EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
+			cachedAvailability, syncedMods->archives), 0U);
 		const auto secondCachePlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 			absentFromSecondGuest, expectedCachedRoot, secondUserData);
 		ASSERT_TRUE(secondCachePlan.downloadOrUpdate.empty());
@@ -5551,7 +5611,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto & name = expected["activePreset"].String();
 				return state["lanSession"].isNull()
 					&& state["activePreset"].isString() && state["activePreset"].String() == name
-					&& state["presets"][name].toCompactString() == expected["presets"][name].toCompactString()
+					&& state["presets"].toCompactString() == expected["presets"].toCompactString()
 					&& state["presets"][LanModSessionState::temporaryPresetName()].isNull();
 			}
 			catch(const std::exception &)
