@@ -1,2 +1,2 @@
-Checkpoint: 3ad230bd501b8a9891c8b55dc76148bd0f1fa972
-Reason: M5 complete generated-map match with authoritative victory/defeat across three independent peers. Prior CI #46895880568 passed 106/106 from the relocated Linux kit; licensed-data GUI match remains open.
+Checkpoint: 4e0aa6a5dea32dff46eae3fad28cc39cd61354b1
+Reason: M5 compile the desktop result-screen path and complete-match GUI fixture; prior CI #46908683205 passed 106/106 headless tests and authoritative match outcome. Full owned game data is still needed for GUI execution.
