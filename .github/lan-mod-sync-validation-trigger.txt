@@ -1,2 +1,2 @@
-Checkpoint: a767eb7de78228cf5fef44b9dd8a81d8c45c7904
-Reason: M2 compile both pending remote preview and final guest-registration cancellation fixes; run committed LAN regressions. CI #46822107038 passed 104/104 on 459a5a3. Licensed-data GUI execution remains open.
+Checkpoint: 375fc355fc122b396b0f666ef22cf855536935fa
+Reason: M1/M5 validate actual TCP port, direct-IP UDP negotiation across veth, lobby rediscovery, and local-only server discovery isolation. Prior CI #46855741451 passed 104/104 on 304a280. Licensed-data GUI play remains open.
