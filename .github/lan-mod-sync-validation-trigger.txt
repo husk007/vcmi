@@ -1,2 +1,2 @@
-Checkpoint: 5b77b997375d9331b9f98c0f9559247384c1ec8b
-Reason: M4/M5 compile and validate real host TCP download to an isolated desktop guest cache, zero-byte reuse planning, full preset restoration, and stale-offer rejoin rejection. Previous CI #46774505322 passed 104/104 on 62e89c8; licensed-data GUI execution remains open.
+Checkpoint: e2a695eb5e33fda49d2a493019b4516d411bc575
+Reason: M2/M5 validate real desktop process crash recovery with an active private gameplay root and submod, distinct alternate preset, and retained host ZIP. CI #46790029412 passed 104/104 on 9247d89; licensed-data GUI execution remains open.
