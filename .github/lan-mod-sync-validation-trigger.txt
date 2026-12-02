@@ -1,2 +1,2 @@
-Checkpoint: a1994adae15c43782484ae05ba6752b0818200d9
-Reason: M5 compile full-round GUI acceptance with actual desktop autoSkip EndTurn packets and authoritative day-two progression, including isolated host/guest test library. CI #46798554553 passed 104/104 on 8671f8d; licensed-data GUI execution remains open.
+Checkpoint: 99e51efbf9a2044121e0b3ea95c3a141323b636e
+Reason: M5 compile the second real cached GUI guest session after crash recovery and unchanged host preview; then play with both guests. CI #46813478644 passed 104/104 on d025533. Licensed-data GUI execution remains open.
