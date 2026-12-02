@@ -87,6 +87,7 @@ TEST(TinyH3MBuilderTest, ThreeHumanLanStartMap)
 	auto bytes = TinyH3M::TinyH3MBuilder(EMapFormat::SOD)
 		.size(36, /*twoLevel*/ false)
 		.name("LanThreeHumanStartMap")
+		.victoryResource(GameResID(GameResID::WOOD), 1000)
 		.playerActive(PlayerColor(0))
 		.playerActive(PlayerColor(1))
 		.playerActive(PlayerColor(2))
@@ -100,16 +101,21 @@ TEST(TinyH3MBuilderTest, ThreeHumanLanStartMap)
 		.heroGarrison({{CreatureID(0), 20}})
 		.hero({28, 25, 0}, HeroTypeID(2), PlayerColor(2))
 		.heroGarrison({{CreatureID(0), 20}})
+		// Each human can complete the resource objective after playing a round.
+		.resource({ 8, 11, 0}, GameResID(GameResID::WOOD), 1000)
+		.resource({20, 23, 0}, GameResID(GameResID::WOOD), 1000)
+		.resource({27, 26, 0}, GameResID(GameResID::WOOD), 1000)
 		.buildAndDump("LanThreeHumanStartMap");
 
 	auto header = loadHeader(bytes);
 	ASSERT_NE(header, nullptr);
 	EXPECT_EQ(std::count_if(header->players.begin(), header->players.end(),
 		[](const auto & player) { return player.canHumanPlay; }), 3);
+	EXPECT_EQ(header->victoryIconIndex, static_cast<ui16>(EVictoryConditionType::GATHERRESOURCE));
 
 	auto loaded = loadMap(std::move(bytes));
 	ASSERT_NE(loaded.map, nullptr);
-	EXPECT_EQ(loaded.map->objects.size(), 6u);
+	EXPECT_EQ(loaded.map->objects.size(), 9u);
 	for(int player = 0; player < 3; ++player)
 	{
 		const auto owner = PlayerColor(player);
@@ -119,6 +125,22 @@ TEST(TinyH3MBuilderTest, ThreeHumanLanStartMap)
 				const auto * hero = dynamic_cast<const CGHeroInstance *>(object.get());
 				return hero && hero->getOwner() == owner && hero->hasStackAtSlot(SlotID(0));
 			}), 1) << "Each LAN player needs one playable starting hero";
+		const CGHeroInstance * hero = nullptr;
+		for(const auto & object : loaded.map->objects)
+			if(const auto * candidate = dynamic_cast<const CGHeroInstance *>(object.get()); candidate && candidate->getOwner() == owner)
+				hero = candidate;
+		ASSERT_NE(hero, nullptr);
+		const auto origin = hero->anchorPos();
+		EXPECT_EQ(std::count_if(loaded.map->objects.begin(), loaded.map->objects.end(),
+			[&](const auto & object)
+			{
+				if(!object || object->ID != Obj::RESOURCE)
+					return false;
+				const auto target = hero->convertFromVisitablePos(object->visitablePos());
+				return target.z == origin.z && std::abs(target.x - origin.x) <= 1
+					&& std::abs(target.y - origin.y) <= 1 && target != origin
+					&& target != int3(origin.x + 1, origin.y, origin.z);
+			}), 1) << "Each LAN player needs a reachable resource objective without blocking the first eastward move";
 	}
 }
 

@@ -3789,6 +3789,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::set<PlayerColor> notifiedGameplayTurns;
 		std::set<PlayerColor> completedGameplayTurns;
 		std::set<ui32> observedGameplayDays;
+		std::map<PlayerColor, bool> gameplayOutcomes;
+		std::map<PlayerColor, unsigned> gameplayTurnStarts;
 		std::optional<PlayerColor> ownedGameplayColor;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
@@ -3850,11 +3852,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * turn = dynamic_cast<PlayerStartsTurn *>(packet.get()))
 			{
 				notifiedGameplayTurns.insert(turn->player);
+				++gameplayTurnStarts[turn->player];
 				return;
 			}
 			if(const auto * ended = dynamic_cast<PlayerEndsTurn *>(packet.get()))
 			{
 				completedGameplayTurns.insert(ended->player);
+				return;
+			}
+			if(const auto * outcome = dynamic_cast<PlayerEndsGame *>(packet.get()))
+			{
+				if(outcome->victoryLossCheckResult.victory() || outcome->victoryLossCheckResult.loss())
+					gameplayOutcomes.insert_or_assign(outcome->player, outcome->victoryLossCheckResult.victory());
 				return;
 			}
 			if(const auto * moved = dynamic_cast<TryMoveHero *>(packet.get()))
@@ -4055,6 +4064,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::set<PlayerColor> notifiedGameplayTurns;
 		std::set<PlayerColor> completedGameplayTurns;
 		std::set<ui32> observedGameplayDays;
+		std::map<PlayerColor, bool> gameplayOutcomes;
 		std::optional<PlayerColor> ownedGameplayColor;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
@@ -4137,6 +4147,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * ended = dynamic_cast<PlayerEndsTurn *>(packet.get()))
 			{
 				completedGameplayTurns.insert(ended->player);
+				return;
+			}
+			if(const auto * outcome = dynamic_cast<PlayerEndsGame *>(packet.get()))
+			{
+				if(outcome->victoryLossCheckResult.victory() || outcome->victoryLossCheckResult.loss())
+					gameplayOutcomes.insert_or_assign(outcome->player, outcome->victoryLossCheckResult.victory());
 				return;
 			}
 			if(const auto * moved = dynamic_cast<TryMoveHero *>(packet.get()))
@@ -5084,6 +5100,68 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "Prepared LAN guest did not advance to the second day";
 			EXPECT_TRUE(playingConcurrentPlayer.observedGameplayDays.contains(2U))
 				<< "Second LAN guest did not advance to the second day";
+
+			if(generatedThreeHumanMap)
+			{
+				// Complete a real victory objective only after all players have played.
+				ASSERT_TRUE(host.observedGameplayDays.contains(2U));
+				ASSERT_TRUE(host.ownedGameplayColor.has_value());
+				ASSERT_TRUE(host.gameplayOutcomes.empty());
+				const auto winner = *host.ownedGameplayColor;
+				const auto secondHostTurn = [&]()
+				{
+					const auto found = host.gameplayTurnStarts.find(winner);
+					return found != host.gameplayTurnStarts.end() && found->second >= 2;
+				};
+				network->getContext().restart();
+				const auto secondTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(secondHostTurn()) << "Host never received its second gameplay turn";
+				const CGHeroInstance * hero = nullptr;
+				ASSERT_NE(host.activeGameState, nullptr);
+				for(int index = 0; index < 3; ++index)
+				{
+					const auto * candidate = host.activeGameState->getMap().getHero(HeroTypeID(index));
+					if(candidate && candidate->getOwner() == winner)
+						hero = candidate;
+				}
+				ASSERT_NE(hero, nullptr);
+				const auto origin = hero->anchorPos();
+				std::optional<int3> objective;
+				for(const auto & object : host.activeGameState->getMap().getObjects())
+				{
+					if(!object || object->ID != Obj::RESOURCE)
+						continue;
+					const auto target = hero->convertFromVisitablePos(object->visitablePos());
+					if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
+						&& std::abs(target.y - origin.y) <= 1 && target != origin)
+					{
+						ASSERT_FALSE(objective.has_value());
+						objective = target;
+					}
+				}
+				ASSERT_TRUE(objective.has_value()) << "The LAN map has no reachable victory resource";
+				MoveHero collect({*objective}, EPathfindingLayer::LAND, hero->id, false);
+				collect.player = winner;
+				collect.requestID = 3;
+				host.peer->sendPack(collect);
+				std::map<PlayerColor, bool> expectedOutcomes;
+				for(const auto color : ownedPlayers)
+					expectedOutcomes.emplace(color, color == winner);
+				network->getContext().restart();
+				const auto victoryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+				while((host.gameplayOutcomes.size() < expectedOutcomes.size()
+					|| resumedConnection.gameplayOutcomes.size() < expectedOutcomes.size()
+					|| playingConcurrentPlayer.gameplayOutcomes.size() < expectedOutcomes.size())
+					&& std::chrono::steady_clock::now() < victoryDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes) << "Host did not receive the complete match result";
+				EXPECT_EQ(resumedConnection.gameplayOutcomes, expectedOutcomes)
+					<< "Prepared guest did not receive the authoritative victory/defeat results";
+				EXPECT_EQ(playingConcurrentPlayer.gameplayOutcomes, expectedOutcomes)
+					<< "Second guest did not receive the authoritative victory/defeat results";
+			}
 
 			const std::set<std::string> expectedHumans = {
 				"LAN integration host", "LAN integration guest", "LAN concurrent guest"};

@@ -18,6 +18,7 @@
 #include "../../lib/entities/hero/CHeroClass.h"
 #include "../../lib/texts/CLegacyConfigParser.h"
 #include "../../lib/mapping/MapFeaturesH3M.h"
+#include "../../lib/mapping/MapFormatH3M.h"
 #include "../../lib/mapping/MapFormatSettings.h"
 #include "../../lib/texts/TextOperations.h"
 
@@ -184,6 +185,12 @@ TinyH3MBuilder & TinyH3MBuilder::description(std::string s)
 TinyH3MBuilder & TinyH3MBuilder::difficulty(EMapDifficulty d)
 {
 	mapDifficulty = d;
+	return *this;
+}
+
+TinyH3MBuilder & TinyH3MBuilder::victoryResource(GameResID resource, int32_t amount)
+{
+	resourceVictory = std::make_pair(resource, amount);
 	return *this;
 }
 
@@ -829,7 +836,7 @@ void TinyH3MBuilder::writeHeader(TinyH3MWriter & w) const
 		w.writeUInt8(mapHeroLevelLimit);
 
 	writePlayerInfo(w);
-	writeStandardVictoryLoss(w);
+	writeVictoryLoss(w);
 	writeTeamInfo(w);
 	writeAllowedHeroes(w);
 	writeDisposedHeroes(w);
@@ -884,11 +891,19 @@ void TinyH3MBuilder::writePlayerInfo(TinyH3MWriter & w) const
 	}
 }
 
-void TinyH3MBuilder::writeStandardVictoryLoss(TinyH3MWriter & w) const
+void TinyH3MBuilder::writeVictoryLoss(TinyH3MWriter & w) const
 {
-	// Standard win/loss = -1 sentinel byte each; no payload follows.
-	w.writeInt8(-1); // EVictoryConditionType::WINSTANDARD
-	w.writeInt8(-1); // ELossConditionType::LOSSSTANDARD
+	if(resourceVictory)
+	{
+		w.writeInt8(static_cast<int8_t>(EVictoryConditionType::GATHERRESOURCE));
+		w.writeBool(false); // allow normal victory
+		w.writeBool(false); // applies to AI
+		w.writeGameResID(resourceVictory->first);
+		w.writeInt32(resourceVictory->second);
+	}
+	else
+		w.writeInt8(static_cast<int8_t>(EVictoryConditionType::WINSTANDARD));
+	w.writeInt8(static_cast<int8_t>(ELossConditionType::LOSSSTANDARD));
 }
 
 void TinyH3MBuilder::writeTeamInfo(TinyH3MWriter & w) const

@@ -108,6 +108,7 @@ public:
 	TinyH3MBuilder & name(std::string s);
 	TinyH3MBuilder & description(std::string s);
 	TinyH3MBuilder & difficulty(EMapDifficulty d);
+	TinyH3MBuilder & victoryResource(GameResID resource, int32_t amount);
 	/// Maximum hero level, 0 for no limit. Written only for AB+ formats.
 	TinyH3MBuilder & heroLevelLimit(uint8_t level);
 
@@ -354,7 +355,7 @@ private:
 
 	void writeHeader(TinyH3MWriter & w) const;
 	void writePlayerInfo(TinyH3MWriter & w) const;
-	void writeStandardVictoryLoss(TinyH3MWriter & w) const;
+	void writeVictoryLoss(TinyH3MWriter & w) const;
 	void writeTeamInfo(TinyH3MWriter & w) const;
 	void writeAllowedHeroes(TinyH3MWriter & w) const;
 	void writeDisposedHeroes(TinyH3MWriter & w) const;
@@ -398,6 +399,7 @@ private:
 	std::string    mapScript;
 	EMapDifficulty mapDifficulty = EMapDifficulty::NORMAL;
 	uint8_t        mapHeroLevelLimit = 0;
+	std::optional<std::pair<GameResID, int32_t>> resourceVictory;
 
 	std::array<bool, 8> playerEnabled{};
 	std::array<uint32_t, 8> playerFactionMask = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u};
