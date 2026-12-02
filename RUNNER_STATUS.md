@@ -15,7 +15,6 @@
 | Area | Current evidence | Status |
 | --- | --- | --- |
 | M0 real vcmitest + LAN GoogleTests | [CI #46920960092](https://github.com/husk007/vcmi/actions/runs/46920960092) passed on `808e4f52`: Linux client/server/vcmitest compiled and **106/106** LAN tests passed from relocated binaries against an independent host across veth; full GUI assets unavailable. | BUILD_PASS / TEST_PASS (validated commit) |
-| LAN helper code and tests | Existing `ModSyncPlan`, durable temporary preset/recovery and SHA-256 archive cache passed the 71 committed VCMI tests; these are unit tests, not a real two-client LAN session. | TEST_PASS (unit only) |
 | M1 host preview / capability negotiation | Opt-in TCP preview and legacy fallback integrated; selected-map human slots transmitted (unknown stays hidden). Server rejects over-capacity registrations, including legacy clients. Archive-only transfer works in full rooms, freed seats support rejoin and gameplay. `38716f0` rejects oversized local groups before guest mod preparation; CI #46774505322 passed. | BUILD_PASS / TEST_PASS (validated commit) |
 | M2 guest join with installed disabled mods | Required installed-but-disabled mod activation, guest-only deactivation and exact preset rollback passed independent-server tests. Desktop restart/recovery is integrated. `e2a695e` extends real desktop process recovery to a private root, active submod and alternate preset; CI #46798554553 passed (full-data mod loading remains untested). | TEST_PASS (non-GUI) |
 | M3 repeated-session cache reuse | Host manifest SHA-256 binds cache approvals and controlled rejoin. CI #41344249608 passed 103/103 real vcmitest tests including live host refresh: unchanged archive stays a cache hit; changed SHA-256 transfers only the modified root. GUI reuse still untested. | TEST_PASS (headless) |
@@ -27,12 +26,10 @@
 
 Older runs repeatedly failed `git ls-remote` in the task's local container because DNS could not resolve `github.com`. This is **not** proof that GitHub or the connected GitHub tool is unavailable. The runner already reads/writes files via the GitHub connector. The scoped GitHub Actions workflow now supplies the full checkout and build path. **Do not redo identical DNS checks in future hourly runs.** If the CI workflow fails, inspect the job's actual logs and fix the concrete error.
 
-The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repeated hourly partial reports. Its historic revisions are recoverable via Git. Further source-only cache edge-case hardening should not preempt host/guest LAN integration without a reproducible failure or direct dependency.
-
 ## Next executable tasks
 
-1. M5: CI #46920960092 passed. Checkpoint the manual profiles and production host payload logging with a real server telemetry assertion. Run first/repeat manual matches with full owned data and save the complete host server log for each; verify guest restoration and 0 repeat archive bytes.
-2. Extract its tarball and run `./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --keep` on Ubuntu 24.04-compatible Linux with full owned Heroes III data. Inspect GUI gameplay and restoration logs. No LAN_PASS without a complete match.
+1. M2/M4 Android: another branch's device report (`3ed70a0`, `02f151b`) identified storage rejecting hard links, blocking journal creation and caching. This feature branch now uses atomic RENAME_NOREPLACE when supported, with exclusive hard-link fallback; no check-then-overwrite fallback. Regression `47ab35e` and both production paths are CODE_ONLY. Check CI [#46934721935](https://github.com/husk007/vcmi/actions/runs/46934721935) (older head `406f618`) before checkpointing the fix.
+2. M5: run first/repeat matches using the same two independent devices and complete owned assets; preserve host logs, compare payload totals and verify original guest settings. Other-branch Android report also records a post-start guest connection stall; it is not evidence for this branch or LAN_PASS.
 
 ## Evidence/reporting discipline
 
