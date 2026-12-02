@@ -5370,7 +5370,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			::setenv("XDG_DATA_HOME", firstDataHome.c_str(), 1);
 			::setenv("XDG_CACHE_HOME", firstCacheHome.c_str(), 1);
 			::setenv("SDL_AUDIODRIVER", "dummy", 1);
-			::execl(executable.c_str(), executable.c_str(), "--nointro",
+			::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
 				"--logLocation", sandbox.c_str(), "--lan-relaunch-token", token.c_str(),
 				static_cast<char *>(nullptr));
 			::_exit(127);
@@ -5393,7 +5393,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
 			::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
 			::setenv("SDL_AUDIODRIVER", "dummy", 1);
-			::execl(executable.c_str(), executable.c_str(), "--nointro",
+			::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
 				"--logLocation", secondLogs.c_str(), "--lan-relaunch-token", secondToken.c_str(),
 				static_cast<char *>(nullptr));
 			::_exit(127);
@@ -5612,8 +5612,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					while(!host.endTurnAccepted.has_value() && std::chrono::steady_clock::now() < endDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
 					ASSERT_TRUE(host.endTurnAccepted.has_value());
-					EXPECT_TRUE(host.endTurnAccepted.value())
+					ASSERT_TRUE(host.endTurnAccepted.value())
 						<< "Production server rejected host end-turn while both GUI guests were present";
+
+					// Both desktop guests use the existing GUI --autoSkip mode, which
+					// submits EndTurn through the actual adventure-map interface.
+					// The production server must broadcast all three completed turns
+					// and advance the calendar before the host disconnects.
+					const std::set<std::string> expectedHumans = {
+						"LAN integration host", guiGuestName, secondGuiGuestName};
+					ASSERT_EQ(host.initializedHumanPlayers, expectedHumans);
+					network->getContext().restart();
+					const auto nextDayDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+					while((host.completedGameplayTurns.size() < expectedHumans.size()
+						|| !host.observedGameplayDays.contains(2U))
+						&& std::chrono::steady_clock::now() < nextDayDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					EXPECT_EQ(host.completedGameplayTurns.size(), expectedHumans.size())
+						<< "Both real GUI guests must finish their first turn through the client interface";
+					EXPECT_TRUE(host.completedGameplayTurns.contains(*host.ownedGameplayColor));
+					EXPECT_TRUE(host.observedGameplayDays.contains(2U))
+						<< "Production server never advanced to day two with both GUI guests";
 				}
 				int firstStatus = 0;
 				int secondStatus = 0;
