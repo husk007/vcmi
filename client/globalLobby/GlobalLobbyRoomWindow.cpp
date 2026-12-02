@@ -348,8 +348,11 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		return std::make_shared<CIntObject>();
 	};
 
-	modListBackground = std::make_shared<TransparentFilledRectangle>(Rect(178, 48, 220, 340), ColorRGBA(0, 0, 0, 64), ColorRGBA(64, 80, 128, 255), 1);
-	modList = std::make_shared<CListBox>(createModCardCallback, Point(180, 66), Point(0, 64), 5, modVerificationList.size(), 0, 1 | 4, Rect(200, 0, 320, 320));
+	// Reserve the bottom row for Prepare host mods, outside the mod list's input area.
+	const int visibleModRows = buttonDownload ? 4 : 5;
+	const int modListHeight = visibleModRows * 64;
+	modListBackground = std::make_shared<TransparentFilledRectangle>(Rect(178, 48, 220, modListHeight + 20), ColorRGBA(0, 0, 0, 64), ColorRGBA(64, 80, 128, 255), 1);
+	modList = std::make_shared<CListBox>(createModCardCallback, Point(180, 66), Point(0, 64), visibleModRows, modVerificationList.size(), 0, 1 | 4, Rect(200, 0, modListHeight, modListHeight));
 	modList->setRedrawParent(true);
 	modListTitle = std::make_shared<CLabel>( 182, 59, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW, MetaString::createFromTextID("vcmi.lobby.preview.mods").toString(&GAME->translator()));
 
@@ -394,9 +397,13 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 		return;
 	lanTransferInProgress = true;
 	buttonDownload->block(true);
-	labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton")
-		+ "\n" + std::to_string(prepared) + "/" + std::to_string(total)
-		+ " (" + std::to_string(currentPercent) + "%)");
+	if(currentPercent == 100)
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveVerifying")
+			+ "\n" + std::to_string(prepared + 1) + "/" + std::to_string(total));
+	else
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton")
+			+ "\n" + std::to_string(prepared) + "/" + std::to_string(total)
+			+ " (" + std::to_string(currentPercent) + "%)");
 }
 
 void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFingerprint)
