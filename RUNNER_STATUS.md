@@ -28,7 +28,7 @@ Older runs repeatedly failed `git ls-remote` in the task's local container becau
 
 ## Next executable tasks
 
-1. M2/M4: Android storage publication fix (`2635edc`, `a7f3a26`, `47ab35e`) and guest UI fixes (`db049fb`, `848775d`) are CODE_ONLY. The latter release the interface mutex during ZIP verification/extraction, guard cancelled transfers by connection and staging identity, and reserve a clickable Prepare row. CI #46934721935 passed 106/106 on older head; checkpoint these changes together. Android controlled relaunch is not yet enabled on this branch (VCMI_MOBILE guards).
+1. M2/M4: Android storage publication fix (`2635edc`, `a7f3a26`, `47ab35e`) and guest UI fixes (`db049fb`, `848775d`) are CODE_ONLY. The latter release the interface mutex during ZIP verification/extraction, guard cancelled transfers by connection and staging identity, and reserve a clickable Prepare row. CI #46934721935 passed 106/106 on older head; checkpoint these changes together. Android controlled relaunch is now wired through the existing one-shot marker and an unexported helper activity in a separate process (CODE_ONLY); build an APK and verify join and restore on two phones. iOS remains gated.
 2. M5: use the updated kit for first/repeat matches on separate devices with complete owned assets; preserve host logs, compare payload totals and verify original guest settings. Other-branch Android report records a post-start guest connection stall; do not treat it as evidence for this branch or LAN_PASS.
 
 ## Evidence/reporting discipline
