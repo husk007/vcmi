@@ -21,6 +21,9 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace AtomicModSettings
@@ -40,6 +43,23 @@ inline bool syncDescriptorWithRetry(int descriptor, Sync && sync)
 	return result == 0;
 }
 #endif
+
+/// Publish a staged file without replacing an existing destination, including on Android storage without hard links.
+inline void publishWithoutReplacing(const std::filesystem::path & source, const std::filesystem::path & destination)
+{
+#if defined(__linux__) && defined(SYS_renameat2)
+	// Linux RENAME_NOREPLACE (UAPI bit 0) works on filesystems that forbid hard links.
+	constexpr unsigned int noReplace = 1;
+	if(::syscall(SYS_renameat2, AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), noReplace) == 0)
+		return;
+	const int renameError = errno;
+	if(renameError != ENOSYS && renameError != EINVAL && renameError != EOPNOTSUPP && renameError != EPERM)
+		throw std::filesystem::filesystem_error("Unable to publish staged file", source, destination,
+			std::error_code(renameError, std::generic_category()));
+#endif
+	// A hard link is also atomic and never replaces an existing path.
+	std::filesystem::create_hard_link(source, destination);
+}
 
 namespace detail
 {
@@ -130,8 +150,8 @@ inline bool writeAtomic(const std::filesystem::path & destination, const std::st
 			std::filesystem::rename(temporary, destination);
 		else
 		{
-			// A hard link cannot replace a concurrent writer's existing journal.
-			std::filesystem::create_hard_link(temporary, destination);
+			// Never replace a concurrent writer's existing journal.
+			publishWithoutReplacing(temporary, destination);
 			std::filesystem::remove(temporary);
 		}
 #endif
