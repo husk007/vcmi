@@ -5198,6 +5198,85 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_TRUE(LanModRecoveryJournal::persist(secondModSettings, secondOriginalBytes));
 		ASSERT_TRUE(AtomicModSettings::replace(secondModSettings, secondStaged.toCompactString()));
 
+		// Exercise the real post-relaunch compatibility gate before the two
+		// successful joins. The approved offer represents a different manifest
+		// from the one served by this live host; the guest must restore its
+		// entire personal preset collection without registering as a player.
+		{
+			const auto rejectedConfig = sandbox / "rejected-config";
+			const auto rejectedData = sandbox / "rejected-data";
+			const auto rejectedCache = sandbox / "rejected-cache";
+			const auto rejectedLogs = sandbox / "rejected-logs";
+			const auto rejectedSettings = rejectedConfig / "vcmi" / "modSettings.json";
+			ASSERT_TRUE(fs::create_directories(rejectedSettings.parent_path()));
+			ASSERT_TRUE(fs::create_directories(rejectedLogs));
+			ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
+
+			JsonNode rejectedOriginal = secondOriginal;
+			JsonNode rejectedStaged = rejectedOriginal;
+			LanModSessionState::begin(rejectedStaged);
+			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
+			auto staleFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+			ASSERT_EQ(staleFingerprint.size(), 64U);
+			staleFingerprint[0] = staleFingerprint[0] == '0' ? '1' : '0';
+			const std::string rejectedName = "LAN GUI stale offer guest";
+			LanModSessionState::setRejoinTarget(rejectedStaged,
+				{"127.0.0.1", static_cast<std::uint16_t>(port), true, {rejectedName}, false, staleFingerprint});
+			const auto rejectedToken = LanRelaunchToken::generate();
+			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
+			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
+			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedOriginalBytes));
+			ASSERT_TRUE(LanModRecoveryJournal::persist(rejectedSettings, rejectedOriginalBytes));
+			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
+
+			pid_t rejectedPid = ::fork();
+			if(rejectedPid == 0)
+			{
+				::setenv("XDG_CONFIG_HOME", rejectedConfig.c_str(), 1);
+				::setenv("XDG_DATA_HOME", rejectedData.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", rejectedCache.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro",
+					"--logLocation", rejectedLogs.c_str(), "--lan-relaunch-token", rejectedToken.c_str(),
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(rejectedPid, 0);
+			const auto stopRejected = vstd::makeScopeGuard([&]()
+			{
+				::kill(rejectedPid, SIGKILL);
+				int status = 0;
+				while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
+			});
+
+			bool rejectedRestored = false;
+			bool previewConnected = false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::chrono::steady_clock::now() < deadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				std::ifstream log(rejectedLogs / "VCMI_Client_log.txt");
+				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+				previewConnected = previewConnected || logText.find("Connection established") != std::string::npos;
+				std::ifstream input(rejectedSettings, std::ios::binary);
+				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+				if(!bytes.empty())
+				{
+					const JsonNode state(bytes.data(), bytes.size(), "Rejected GUI LAN rejoin settings");
+					rejectedRestored = state["lanSession"].isNull()
+						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
+						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
+				}
+				if(rejectedRestored && previewConnected)
+					break;
+			}
+			EXPECT_TRUE(previewConnected) << "Stale-offer GUI did not reach the live host";
+			EXPECT_TRUE(rejectedRestored) << "Rejected LAN rejoin did not restore all personal presets";
+			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
+				<< "A stale approved manifest must not register the graphical guest";
+		}
+
 		pid_t guiPid = ::fork();
 		if(guiPid == 0)
 		{
