@@ -3606,6 +3606,42 @@ TEST(LanModSyncTest, PersistentLanArchiveStagingCopyRejectsGrowthAndSymlinkRaces
 }
 #endif
 
+#if defined(__linux__) && defined(SYS_renameat2)
+TEST(LanModSyncTest, LanPublicationUsesNoReplaceRenameWhereSupported)
+{
+	namespace fs = std::filesystem;
+	const fs::path directory = fs::temp_directory_path() / ("vcmi-lan-noreplace-" + LanRelaunchToken::generate());
+	ASSERT_TRUE(fs::create_directories(directory));
+	const fs::path probe = directory / "probe";
+	const fs::path moved = directory / "probe-moved";
+	std::ofstream(probe) << "probe";
+	if(::syscall(SYS_renameat2, AT_FDCWD, probe.c_str(), AT_FDCWD, moved.c_str(), 1U) != 0)
+	{
+		fs::remove_all(directory);
+		GTEST_SKIP() << "Filesystem does not support RENAME_NOREPLACE";
+	}
+
+	const fs::path staged = directory / "download.part";
+	const fs::path archive = directory / "archive.zip";
+	std::ofstream(staged) << "download";
+	ASSERT_TRUE(LanModArchiveCache::detail::publishWithoutReplacing(staged, archive));
+	// A hard-link publication leaves the source in place until the caller cleans it up.
+	EXPECT_FALSE(fs::exists(staged));
+	std::ofstream(staged) << "different";
+	EXPECT_FALSE(LanModArchiveCache::detail::publishWithoutReplacing(staged, archive));
+	EXPECT_TRUE(fs::exists(staged));
+	std::ifstream saved(archive);
+	EXPECT_EQ(std::string(std::istreambuf_iterator<char>(saved), {}), "download");
+
+	const fs::path settings = directory / "modSettings.json";
+	ASSERT_TRUE(LanModRecoveryJournal::persist(settings, "original"));
+	EXPECT_THROW(LanModRecoveryJournal::persist(settings, "replacement"), fs::filesystem_error);
+	EXPECT_EQ(LanModRecoveryJournal::load(settings), "original");
+	std::error_code cleanupError;
+	fs::remove_all(directory, cleanupError);
+}
+#endif
+
 TEST(LanModSyncTest, PersistentLanArchivePublishNeverReplacesRacingWriter)
 {
     namespace fs = std::filesystem;
