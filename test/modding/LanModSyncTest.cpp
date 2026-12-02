@@ -213,6 +213,43 @@ TEST(LanModSyncTest, DirectIpPreviewIgnoresLegacyReplyBeforeOptInReply)
 	EXPECT_TRUE(supportsPreview) << "Legacy UDP reply suppressed the later opt-in LAN preview";
 }
 
+TEST(LanModSyncTest, DirectIpPreviewRetriesLostFirstProbe)
+{
+	NetworkContext hostContext;
+	using Udp = boost::asio::ip::udp;
+	Udp::socket host(hostContext, Udp::endpoint(Udp::v4(), 0));
+	const auto discoveryPort = host.local_endpoint().port();
+	std::array<char, 128> buffer{};
+	Udp::endpoint guest;
+	unsigned probes = 0;
+	std::function<void()> receiveNext;
+	receiveNext = [&]()
+	{
+		host.async_receive_from(boost::asio::buffer(buffer), guest,
+			[&](const boost::system::error_code & error, std::size_t size)
+			{
+				if(error)
+					return;
+				if(std::string_view(buffer.data(), size) != LanModDiscovery::previewProbe)
+					return;
+				if(++probes == 1)
+				{
+					// Simulate a lost response to the first direct-IP discovery request.
+					receiveNext();
+					return;
+				}
+				const auto response = LanModDiscovery::replyForProbe(LanModDiscovery::previewProbe, 31317);
+				host.send_to(boost::asio::buffer(response), guest);
+			});
+	};
+	receiveNext();
+	std::thread hostThread([&]() { hostContext.run_for(std::chrono::seconds(1)); });
+	const bool supportsPreview = ServerDiscovery::probeHostPreview("127.0.0.1", 31317, discoveryPort);
+	hostThread.join();
+	EXPECT_EQ(probes, 2u);
+	EXPECT_TRUE(supportsPreview);
+}
+
 TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnReturnToLobby)
 {
 	// The production server uses the fixed discovery port. A locally running

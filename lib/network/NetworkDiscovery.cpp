@@ -183,9 +183,15 @@ bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t t
 		receiveNext();
 
 		const std::string message(LanModDiscovery::previewProbe);
-		socket.send_to(boost::asio::buffer(message), target, 0, error);
-		if(!error)
-			probeContext.run_for(std::chrono::milliseconds(250));
+		// Retry a lost discovery datagram without extending the join preview deadline.
+		for(int attempt = 0; attempt < 2 && !supportsPreview; ++attempt)
+		{
+			socket.send_to(boost::asio::buffer(message), target, 0, error);
+			if(error)
+				break;
+			probeContext.restart();
+			probeContext.run_for(std::chrono::milliseconds(125));
+		}
 
 		socket.cancel(error);
 		probeContext.restart();
