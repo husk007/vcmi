@@ -259,9 +259,13 @@ def run(args: argparse.Namespace) -> int:
                     print("Real vcmitest LAN fixtures passed, including both GUI lobby clients "
                           "and licensed-data mod-loading checks.")
                     if not args.start_map:
-                        print("The generated three-player map completed one full gameplay round "
-                              "with both GUI guests ending their turns.")
-                    print("This is not LAN_PASS: no complete gameplay match was automated.")
+                        print("The generated three-player map completed a full match: both GUI "
+                              "guests received defeat results and restored their own presets.")
+                        print("This covers two desktop GUI processes on one machine; separate-device "
+                              "LAN acceptance remains to be verified.")
+                    else:
+                        print("Custom-map mode verifies gameplay startup and disconnect, "
+                              "not completion of a full match.")
                 return 0 if success else (completed.returncode or 1)
             finally:
                 if server.poll() is None:

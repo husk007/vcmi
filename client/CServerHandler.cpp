@@ -892,6 +892,7 @@ void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victo
 			// reloading the restored personal mod resources.
 			ENGINE->windows().createAndPushWindow<CHighScoreInputScreen>(victory, scenarioHighScores, statistic,
 				restoreAfterResults ? std::function<void()>([]() { restartAfterRestoringLanMods(); }) : std::function<void()>{});
+			logNetwork->info("Scenario result screen opened: %s", victory ? "victory" : "defeat");
 		}
 		else if(restoreAfterResults)
 			restartAfterRestoringLanMods();
