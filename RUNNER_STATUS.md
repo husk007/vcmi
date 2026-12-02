@@ -31,7 +31,7 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. M5: validate the independent production server over a separate Linux network namespace (veth, 192.0.2.2) with the existing preview, transfer, rejoin and gameplay tests. This also builds the pending archive cancellation fix `9d3b3e5`. No LAN_PASS without graphical play.
+1. M1/M5: finish CI #46855741451 (veth host and archive cancellation). Next checkpoint covers the production server's actual OS-assigned TCP port, rediscovery after returning from gameplay to lobby, and direct-IP UDP negotiation before the independent TCP preview. No LAN_PASS without graphical play.
 2. Run `utils/lan_gui_acceptance.py` with owned Heroes III data for graphical gameplay and restoration.
 
 ## Evidence/reporting discipline

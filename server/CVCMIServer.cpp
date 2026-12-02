@@ -112,13 +112,13 @@ uint16_t CVCMIServer::startAcceptingIncomingConnections(bool listenForConnection
 		? logNetwork->info("Port %d will be used", port)
 		: logNetwork->info("Randomly assigned port will be used");
 
-	// config port may be 0 => srvport will contain the OS-assigned port value
+	// Advertise the actual TCP port, including an OS-assigned port.
 
 	if (listenForConnections)
 	{
-		auto srvport = networkServer->start(port);
-		logNetwork->info("Listening for connections at port %d", srvport);
-		return srvport;
+		port = networkServer->start(port);
+		logNetwork->info("Listening for connections at port %d", port);
+		return port;
 	}
 	else
 		return 0;
@@ -157,7 +157,7 @@ void CVCMIServer::setState(EServerState value)
 	// do not attempt to restart dying server
 	assert(state != EServerState::SHUTDOWN || state == value);
 
-	if(state != EServerState::LOBBY && value == EServerState::LOBBY && discoveryListener)
+	if(state != EServerState::LOBBY && value == EServerState::LOBBY)
 		startDiscoveryListener();
 	if(state == EServerState::LOBBY && value != EServerState::LOBBY && discoveryListener)
 		stopDiscoveryListener();

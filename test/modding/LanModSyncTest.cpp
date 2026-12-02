@@ -61,6 +61,7 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/VCMIDirs.h"
 #include "../../lib/ScopeGuard.h"
+#include "../../server/CVCMIServer.h"
 
 TEST(LanModSyncTest, RealUdpDiscoveryKeepsLegacyReplyAndNegotiatesLanPreviewOnLoopback)
 {
@@ -210,6 +211,43 @@ TEST(LanModSyncTest, DirectIpPreviewIgnoresLegacyReplyBeforeOptInReply)
 	const bool supportsPreview = ServerDiscovery::probeHostPreview("127.0.0.1", 31317, discoveryPort);
 	hostThread.join();
 	EXPECT_TRUE(supportsPreview) << "Legacy UDP reply suppressed the later opt-in LAN preview";
+}
+
+TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnReturnToLobby)
+{
+	// The production server uses the fixed discovery port. A locally running
+	// game can own it; CI isolates its independent host in another namespace.
+	NetworkContext reservationContext;
+	using Udp = boost::asio::ip::udp;
+	Udp::socket reservation(reservationContext);
+	reservation.open(Udp::v4());
+	boost::system::error_code error;
+	reservation.bind(Udp::endpoint(Udp::v4(), 3030), error);
+	if(error == boost::asio::error::address_in_use)
+		GTEST_SKIP() << "UDP discovery port is already in use";
+	ASSERT_FALSE(error) << error.message();
+	reservation.close();
+
+	CVCMIServer server(0, false);
+	const auto assignedPort = server.prepare(false, true);
+	ASSERT_NE(assignedPort, 0);
+	EXPECT_EQ(server.getPort(), assignedPort);
+
+	auto & context = server.getNetworkHandler().getContext();
+	const auto probe = [&]()
+	{
+		context.restart();
+		std::thread networkThread([&]() { context.run_for(std::chrono::milliseconds(600)); });
+		const bool supported = ServerDiscovery::probeHostPreview("127.0.0.1", assignedPort);
+		networkThread.join();
+		return supported;
+	};
+
+	EXPECT_TRUE(probe()) << "Direct join must negotiate the actual listening TCP port";
+	server.setState(EServerState::GAMEPLAY);
+	EXPECT_FALSE(probe()) << "An active game must not advertise an open lobby";
+	server.setState(EServerState::LOBBY);
+	EXPECT_TRUE(probe()) << "A reopened lobby must advertise mod sync again";
 }
 
 TEST(LanModSyncTest, LanTcpOptInPreviewRoundTripsHostModListWithoutAlteringLegacyPackets)
@@ -3817,6 +3855,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	ASSERT_TRUE(host.joined) << "Real VCMI host did not accept a lobby player: " << host.error;
 	const auto originalHostId = host.peer->connectionID;
 
+	// Use the same UDP negotiation as CSimpleJoinScreen before the real TCP
+	// preview. This also crosses the veth link in the isolated CI fixture.
+	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
+	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
+
 	struct PreviewGuest final : INetworkClientListener
 	{
 		explicit PreviewGuest(bool optIn) : wantsModSync(optIn) {}
@@ -3853,7 +3896,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(!response)
 				response = peer->retrievePack(bytes);
 		}
-	} legacy(false), optIn(true);
+	} legacy(false), optIn(negotiatedPreview);
 
 	network->getContext().restart();
 	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
