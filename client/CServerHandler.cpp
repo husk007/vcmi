@@ -309,7 +309,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && !lanArchiveDownloading && serverMode == EServerMode::LOCAL)
+	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && serverMode == EServerMode::LOCAL)
 	{
 		finishCancelledRemoteJoin();
 		return;
@@ -395,7 +395,7 @@ void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netCon
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && !lanArchiveDownloading && serverMode == EServerMode::LOCAL)
+	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && serverMode == EServerMode::LOCAL)
 	{
 		netConnection->close();
 		finishCancelledRemoteJoin();
@@ -1444,6 +1444,12 @@ bool CServerHandler::cancelPendingRemoteJoin()
 
 void CServerHandler::finishCancelledRemoteJoin()
 {
+	if(lanArchiveDownloading)
+	{
+		finishLanArchiveDownload(false, true);
+		if(ENGINE && ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
+			ENGINE->windows().popWindows(1);
+	}
 	lobbyPreviewMode = false;
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
@@ -1625,8 +1631,16 @@ void CServerHandler::onLanArchiveChunk(LobbyLanModArchiveChunk & chunk)
 
 void CServerHandler::cancelLanArchiveDownload()
 {
-	if(lanArchiveDownloading)
-		finishLanArchiveDownload(false, true);
+	if(!lanArchiveDownloading)
+		return;
+	if(!networkConnection && (getState() == EClientState::CONNECTING || getState() == EClientState::CONNECTION_CANCELLED))
+	{
+		// The pending TCP callback still belongs to this transfer. Keep the
+		// preview open and block another join until that callback has drained.
+		setState(EClientState::CONNECTION_CANCELLED);
+		return;
+	}
+	finishLanArchiveDownload(false, true);
 }
 
 void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlayer, bool connectionLost)
@@ -1774,6 +1788,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		},
 		[this]()
 		{
+			if(getState() == EClientState::CONNECTION_CANCELLED)
+				return;
 			cancelLanArchiveDownload();
 			// A cancelled post-relaunch preview must not leave the temporary LAN preset active.
 			if(LIBRARY && LIBRARY->modh)
@@ -1788,6 +1804,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					logNetwork->error("Unable to restore LAN mod preset after preview cancellation: %s", e.what());
 				}
 			}
+			if(getState() == EClientState::CONNECTION_CANCELLED)
+				return; // The outstanding archive connect will close both windows.
 			ENGINE->windows().popWindows(1);
 			// Also close the CSimpleJoinScreen that was underneath the preview
 			if(auto w = ENGINE->windows().topWindow<CSimpleJoinScreen>())

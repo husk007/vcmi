@@ -31,7 +31,7 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. M2: validate cancellation of both the pending TCP preview and the subsequent actual remote registration, including after relaunch. Editing the address while connecting must not start a second request. CODE_ONLY until checkpoint; GUI acceptance still required.
+1. M2/M4: validate cancellation during preview, registration and archive-only TCP connection. The archive cancel now drains the outstanding callback before releasing the room, preventing a cancelled transfer from registering or racing the next join. CI #46836258907 is validating the earlier preview/registration changes; archive cancellation is CODE_ONLY pending the next checkpoint.
 2. Run `utils/lan_gui_acceptance.py` with owned Heroes III data for graphical gameplay and restoration.
 
 ## Evidence/reporting discipline

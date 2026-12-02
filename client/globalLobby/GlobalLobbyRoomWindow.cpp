@@ -426,7 +426,14 @@ bool GlobalLobbyRoomWindow::joinIfCompatible()
 void GlobalLobbyRoomWindow::onClose()
 {
 	if(onCancelCallback)
+	{
+		if(lanTransferInProgress)
+		{
+			buttonClose->block(true);
+			labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverClosing"));
+		}
 		onCancelCallback();
+	}
 	else
 		close();
 }
