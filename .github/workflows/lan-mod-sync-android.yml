@@ -36,9 +36,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Install Android command-line tools and SDK packages
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          accept-android-sdk-licenses: 'true'
+
       - name: Prepare Android SDK
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          command -v sdkmanager
+          command -v apkanalyzer
+          test -d "$ANDROID_HOME/platforms/android-35"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
           mkdir -p ~/.gradle
           echo "android.bundle.enableUncompressedNativeLibs=true" >> ~/.gradle/gradle.properties
 
@@ -67,7 +76,7 @@ jobs:
           apk=out/build/android-conan-ninja-release/android-build/vcmi-app/build/outputs/apk/release/vcmi-release.apk
           test -s "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$RUNNER_TEMP/lan-manifest.xml"
+          apkanalyzer manifest print "$apk" > "$RUNNER_TEMP/lan-manifest.xml"
           python3 - "$apk" "$RUNNER_TEMP/lan-manifest.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET

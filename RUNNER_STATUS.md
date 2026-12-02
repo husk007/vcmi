@@ -28,7 +28,7 @@ Older runs repeatedly failed `git ls-remote` in the task's local container becau
 
 ## Next executable tasks
 
-1. M2/M4: CI #46957669402 passed 107/107 including Android storage publication and guest UI changes in the Linux build. Android controlled relaunch (`ee2f9ae`) remains CODE_ONLY. A separate, branch-scoped ARM64 APK workflow now builds the actual native client and Java package, verifies the isolated app ID, signature and private relaunch activity, and publishes a test artifact without commercial assets. Await its first build; then test join/relaunch/restore on two phones. iOS remains gated.
+1. M2/M4: CI #46957669402 passed 107/107 including Android storage publication and guest UI changes in the Linux build. Android controlled relaunch (`ee2f9ae`) remains CODE_ONLY. A separate, branch-scoped ARM64 APK workflow now builds the actual native client and Java package, verifies the isolated app ID, signature and private relaunch activity, and publishes a test artifact without commercial assets. First Android CI [#46978743200](https://github.com/husk007/vcmi/actions/runs/46978743200) failed before native compilation (`sdkmanager` missing, exit 127). Bootstrap pinned command-line tools and SDK 35 explicitly; use PATH for `apkanalyzer`. Rebuild, then test on two phones. iOS remains gated.
 2. M5: use the updated kit for first/repeat matches on separate devices with complete owned assets; preserve host logs, compare payload totals and verify original guest settings. Other-branch Android report records a post-start guest connection stall; do not treat it as evidence for this branch or LAN_PASS.
 
 ## Evidence/reporting discipline
