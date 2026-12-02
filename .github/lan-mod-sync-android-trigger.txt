@@ -1,0 +1,1 @@
+Checkpoint 0f93b393e339c8689c5eadaede802cf884f5f791: fix native Clang missing-field-initializers failure in run 46988112650.
