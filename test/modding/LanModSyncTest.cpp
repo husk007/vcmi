@@ -228,6 +228,17 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	ASSERT_FALSE(error) << error.message();
 	reservation.close();
 
+	// A local-only game with a configured port must not take the LAN discovery
+	// socket, even when it returns from gameplay to its own lobby.
+	CVCMIServer localGame(3030, true);
+	ASSERT_EQ(localGame.prepare(false, false), 0);
+	localGame.setState(EServerState::GAMEPLAY);
+	localGame.setState(EServerState::LOBBY);
+	reservation.open(Udp::v4());
+	reservation.bind(Udp::endpoint(Udp::v4(), 3030), error);
+	ASSERT_FALSE(error) << "Local-only game reserved LAN discovery: " << error.message();
+	reservation.close();
+
 	CVCMIServer server(0, false);
 	const auto assignedPort = server.prepare(false, true);
 	ASSERT_NE(assignedPort, 0);

@@ -86,8 +86,6 @@ CVCMIServer::CVCMIServer(uint16_t port, bool runByClient)
 
 	networkHandler = INetworkHandler::createHandler();
 
-	if(state == EServerState::LOBBY)
-		startDiscoveryListener();
 }
 
 CVCMIServer::~CVCMIServer()
@@ -117,6 +115,9 @@ uint16_t CVCMIServer::startAcceptingIncomingConnections(bool listenForConnection
 	if (listenForConnections)
 	{
 		port = networkServer->start(port);
+		listeningForConnections = true;
+		if(state == EServerState::LOBBY)
+			startDiscoveryListener();
 		logNetwork->info("Listening for connections at port %d", port);
 		return port;
 	}
@@ -171,6 +172,9 @@ void CVCMIServer::setState(EServerState value)
 }
 void CVCMIServer::startDiscoveryListener()
 {
+	if(!listeningForConnections)
+		return;
+
 	if(!discoveryListener)
 		discoveryListener = getNetworkHandler().createServerDiscoveryListener(*this);
 

@@ -14,13 +14,13 @@
 
 | Area | Current evidence | Status |
 | --- | --- | --- |
-| M0 real vcmitest + LAN GoogleTests | [CI #46836258907](https://github.com/husk007/vcmi/actions/runs/46836258907) passed on `0a4ad4b`: Linux client/server/vcmitest compiled and **104/104** LAN tests passed against an independent host; full GUI assets unavailable. | BUILD_PASS / TEST_PASS (validated commit) |
+| M0 real vcmitest + LAN GoogleTests | [CI #46855741451](https://github.com/husk007/vcmi/actions/runs/46855741451) passed on `304a280`: Linux client/server/vcmitest compiled and **104/104** LAN tests passed against an independent host across veth; full GUI assets unavailable. | BUILD_PASS / TEST_PASS (validated commit) |
 | LAN helper code and tests | Existing `ModSyncPlan`, durable temporary preset/recovery and SHA-256 archive cache passed the 71 committed VCMI tests; these are unit tests, not a real two-client LAN session. | TEST_PASS (unit only) |
 | M1 host preview / capability negotiation | Opt-in TCP preview and legacy fallback integrated; selected-map human slots transmitted (unknown stays hidden). Server rejects over-capacity registrations, including legacy clients. Archive-only transfer works in full rooms, freed seats support rejoin and gameplay. `38716f0` rejects oversized local groups before guest mod preparation; CI #46774505322 passed. | BUILD_PASS / TEST_PASS (validated commit) |
 | M2 guest join with installed disabled mods | Required installed-but-disabled mod activation, guest-only deactivation and exact preset rollback passed independent-server tests. Desktop restart/recovery is integrated. `e2a695e` extends real desktop process recovery to a private root, active submod and alternate preset; CI #46798554553 passed (full-data mod loading remains untested). | TEST_PASS (non-GUI) |
 | M3 repeated-session cache reuse | Host manifest SHA-256 binds cache approvals and controlled rejoin. CI #41344249608 passed 103/103 real vcmitest tests including live host refresh: unchanged archive stays a cache hit; changed SHA-256 transfers only the modified root. GUI reuse still untested. | TEST_PASS (headless) |
 | M4 host-to-guest transfer | [CI #41290727321](https://github.com/husk007/vcmi/actions/runs/41290727321) passed on `d5a4127`: production server serves two active mod roots (including an active submod) to two guests, supports SHA-256-verified cache reuse, and restores temporary presets; 102 tests passed. One-command publisher-to-client integration passed CI #41294799985. Linux launcher XDG config/data alignment passed CI #41303434591. Licensed-data GUI play remains untested. First-use trust dialog identifies root mods, enabled submods, versions and archive digests; CI #41323542905 passed. The host launcher refreshes modified active-root ZIPs automatically; CI #41334098057 and #41344249608 passed. First-use trust and ZIP staging are covered by earlier tests. | BUILD_PASS / TEST_PASS (prior) |
-| M5 two-client LAN acceptance | CI #46836258907 passed 104 headless tests and compiled the GUI fixture; public data cannot execute licensed GUI play. The next checkpoint puts the independent server in a separate network namespace with a veth link; guests use its non-loopback address. | BUILD_PASS / TEST_PASS (headless); no LAN_PASS |
+| M5 two-client LAN acceptance | CI #46855741451 passed 104 headless tests with the independent server across veth (192.0.2.2); public data cannot execute licensed GUI play. | BUILD_PASS / TEST_PASS (headless); no LAN_PASS |
 | Browser W0–W4 | Feasibility documentation only, no compiled browser client. | NOT STARTED |
 
 ## Specific recurring blocker — resolved as an execution dead end
@@ -31,7 +31,7 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. M1/M5: finish CI #46855741451 (veth host and archive cancellation). Next checkpoint covers the production server's actual OS-assigned TCP port, rediscovery after returning from gameplay to lobby, and direct-IP UDP negotiation before the independent TCP preview. No LAN_PASS without graphical play.
+1. M1/M5: validate the actual TCP port, direct-IP UDP negotiation and lobby rediscovery from `2a9cfff`, plus the local-only server isolation fix (no reservation of UDP discovery by a single-player game). No LAN_PASS without graphical play.
 2. Run `utils/lan_gui_acceptance.py` with owned Heroes III data for graphical gameplay and restoration.
 
 ## Evidence/reporting discipline

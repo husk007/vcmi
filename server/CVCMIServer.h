@@ -53,6 +53,7 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 	PlayerConnectionID currentPlayerId;
 	uint16_t port;
 	bool runByClient;
+	bool listeningForConnections = false;
 
 	std::shared_ptr<IServerDiscoveryListener> discoveryListener;
 
