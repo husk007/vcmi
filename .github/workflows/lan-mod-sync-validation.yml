@@ -92,6 +92,63 @@ jobs:
           done
           test -f out/build/linux-gcc-test/bin/config/filesystem.json
 
+      - name: Package relocatable Linux GUI acceptance kit without game data
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/out/build/linux-gcc-test/bin"
+          kit="$RUNNER_TEMP/lan-gui-kit"
+          mkdir -p "$kit/bin/test" "$kit/utils"
+          # This runs BEFORE any Heroes III test fixture is downloaded.
+          # Include only compiled VCMI targets and repository runtime/test assets.
+          for target in vcmitest vcmiserver vcmiclient libvcmi.so; do
+            cp -L "$src/$target" "$kit/bin/$target"
+            strip --strip-debug "$kit/bin/$target"
+          done
+          for asset in config Mods scripts; do
+            cp -aL "$src/$asset" "$kit/bin/"
+          done
+          cp -aL "$src/test/testdata" "$kit/bin/test/"
+          cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
+          cp license.txt "$kit/"
+          printf "Corresponding source: https://github.com/husk007/vcmi/tree/%s\n" "$GITHUB_SHA" > "$kit/SOURCE.txt"
+          git submodule status --recursive >> "$kit/SOURCE.txt"
+          cat > "$kit/run-acceptance.sh" <<'SH'
+          #!/bin/sh
+          set -eu
+          root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          export LD_LIBRARY_PATH="$root/bin"
+          exec python3 "$root/utils/lan_gui_acceptance.py" --bin-dir "$root/bin" "$@"
+          SH
+          chmod +x "$kit/run-acceptance.sh"
+          cat > "$kit/README.txt" <<'TXT'
+          Linux x86_64 / Ubuntu 24.04 LAN GUI acceptance kit (not a release).
+          Requires the matching system runtime libraries, Python 3, xvfb and xauth.
+          See .github/workflows/lan-mod-sync-validation.yml at SOURCE.txt for the dependency list.
+          The kit contains no original Heroes III archives. Supply your own existing
+          VCMI data directory containing Data/ and the complete licensed game assets.
+          From the extracted kit run:
+            ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --keep
+          The test isolates settings, Mods, cache and logs in a temporary directory.
+          Keep that directory for evidence; do not share original game resources.
+          A successful automated round is not proof of a complete LAN match.
+          TXT
+          test -z "$(find "$kit" -type l -print -quit)"
+          test -z "$(find "$kit" -type f \( -iname '*.lod' -o -iname '*.snd' -o -iname '*.vid' -o -iname '*.h3c' \) -print -quit)"
+          (
+            cd "$kit/bin"
+            export LD_LIBRARY_PATH="$PWD"
+            for target in vcmiclient vcmiserver; do
+              dependencies="$(ldd "./$target")"
+              printf "%s\n" "$dependencies" | grep -F "$PWD/libvcmi.so"
+              if printf "%s\n" "$dependencies" | grep -q "not found"; then exit 1; fi
+              "./$target" --help > /dev/null
+            done
+          )
+          "$kit/run-acceptance.sh" --help > /dev/null
+          # Freeze the archive before tests can write anything into runtime directories.
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/lan-gui-kit.tar.gz" lan-gui-kit
+
       - name: Prepare VCMI's public CI test fixture
         run: |
           curl --fail --location --retry 3 \
@@ -219,10 +276,12 @@ jobs:
           PY
 
       - name: Run committed LAN tests against independent VCMI host
-        working-directory: out/build/linux-gcc-test/bin
+        working-directory: ${{ runner.temp }}/lan-gui-kit/bin
         shell: bash
         run: |
           set -euo pipefail
+          # Exercise the same relocated targets that the owner will download.
+          export LD_LIBRARY_PATH="$PWD"
           # Build an original, three-player map before the independent server
           # starts. This exercises LobbyStartGame without requiring commercial maps.
           mkdir -p "$RUNNER_TEMP/lan-map-cache" "$HOME/.local/share/vcmi/Maps"
@@ -267,7 +326,7 @@ jobs:
           # The isolated server namespace has its own TCP port space.
           port=3030
           sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
-            HOME="$HOME" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
+            HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
             XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$RUNNER_TEMP/lan-host-cache" \
             ./vcmiserver --port "$port" > "$RUNNER_TEMP/lan-real-host.log" 2>&1 &
           host_pid=$!
@@ -297,6 +356,15 @@ jobs:
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           }
+
+      - name: Publish tested Linux GUI acceptance kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-gui-acceptance-linux-x64
+          path: ${{ runner.temp }}/lan-gui-kit.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
       - name: Preserve configure/build logs for debugging
         if: failure()
