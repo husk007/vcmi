@@ -1,2 +1,2 @@
-Checkpoint: 375fc355fc122b396b0f666ef22cf855536935fa
-Reason: M1/M5 validate actual TCP port, direct-IP UDP negotiation across veth, lobby rediscovery, and local-only server discovery isolation. Prior CI #46855741451 passed 104/104 on 304a280. Licensed-data GUI play remains open.
+Checkpoint: 3ad230bd501b8a9891c8b55dc76148bd0f1fa972
+Reason: M5 complete generated-map match with authoritative victory/defeat across three independent peers. Prior CI #46895880568 passed 106/106 from the relocated Linux kit; licensed-data GUI match remains open.
