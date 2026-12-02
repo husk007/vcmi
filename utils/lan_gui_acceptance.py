@@ -282,6 +282,125 @@ def run(args: argparse.Namespace) -> int:
             shutil.rmtree(workspace)
 
 
+
+def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False):
+    """Prepare a persistent, isolated profile for a real player on a LAN device."""
+    assets = assets.expanduser().resolve(strict=True)
+    workspace = workspace.expanduser().resolve()
+    if workspace == assets or workspace.is_relative_to(assets):
+        raise ValueError("manual workspace must be outside the owned game directory")
+    marker = workspace / "manual-session.json"
+    baseline = workspace / "original-modSettings.json"
+    identity = {"role": role, "assets": str(assets)}
+    data = workspace / "share" / "vcmi"
+    config = workspace / "config"
+    settings = config / "vcmi" / "modSettings.json"
+    if workspace.exists():
+        if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")) != identity:
+            raise ValueError("workspace is not a matching manual LAN profile")
+        if not settings.is_file() or not baseline.is_file():
+            raise ValueError("manual profile is incomplete")
+        return data, config, baseline
+    if existing_only:
+        raise ValueError("manual profile does not exist")
+    data, config = stage_fixture(assets, workspace)
+    if role == "guest":
+        # One required root is installed but disabled; the other is genuinely absent.
+        # Neither the cache nor a controlled relaunch token is pre-populated.
+        shutil.rmtree(data / "Mods" / "lan-ci-extra")
+        private = data / "Mods" / "lan-guest-private"
+        private.mkdir()
+        (private / "mod.json").write_text(json.dumps({
+            "name": "LAN guest personal fixture", "version": "1.0",
+            "author": "VCMI LAN integration tests", "modType": "Mechanics",
+            "keepDisabled": True, "settings": {}
+        }), encoding="utf-8")
+        original = {
+            "activePreset": "personal",
+            "presets": {
+                "personal": {
+                    "mods": ["vcmi", "core", "lan-guest-private"],
+                    "settings": {"lan-ci-extra": {"units": False}}
+                },
+                "alternate": {
+                    "mods": ["vcmi", "core", "lan-ci-fixture"],
+                    "settings": {}
+                }
+            }
+        }
+        settings.write_text(json.dumps(original), encoding="utf-8")
+    baseline.write_bytes(settings.read_bytes())
+    marker.write_text(json.dumps(identity), encoding="utf-8")
+    return data, config, baseline
+
+
+def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
+    """Check restoration and the actual content-addressed cache after a real match."""
+    expected_digest = expected_digest.lower()
+    if len(expected_digest) != 64 or any(c not in "0123456789abcdef" for c in expected_digest):
+        raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
+    original = json.loads(baseline.read_text(encoding="utf-8"))
+    actual = json.loads((config / "vcmi" / "modSettings.json").read_text(encoding="utf-8"))
+    if (actual.get("lanSession") is not None
+            or actual.get("activePreset") != original["activePreset"]
+            or actual.get("presets") != original["presets"]):
+        raise ValueError("guest personal preset was not fully restored")
+    if (data / "Mods" / "lan-ci-extra").exists():
+        raise ValueError("host-only mod appeared in the guest's private installed Mods")
+    for mod in ("lan-ci-fixture", "lan-guest-private"):
+        if not (data / "Mods" / mod / "mod.json").is_file():
+            raise ValueError(f"guest's original installed mod is missing: {mod}")
+    root = data / "lan-mod-archives"
+    folder = root / hashlib.sha256(b"lan-ci-extra").hexdigest()
+    archive = folder / (expected_digest + ".zip")
+    if (root.is_symlink() or folder.is_symlink() or archive.is_symlink()
+            or not archive.is_file()):
+        raise ValueError("expected host archive is not present in the persistent guest cache")
+    with archive.open("rb") as source:
+        actual_digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual_digest != expected_digest:
+        raise ValueError("cached host archive SHA-256 does not match")
+    metadata = archive.stat()
+    return {"preset_restored": True, "sha256": actual_digest, "bytes": metadata.st_size,
+            "cache_mtime_ns": metadata.st_mtime_ns, "archive": str(archive)}
+
+
+def run_manual(args: argparse.Namespace) -> int:
+    data, config, baseline = manual_session(
+        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only)
+    if args.verify_only:
+        print(json.dumps(verify_manual_guest(data, config, baseline, args.expected_sha256),
+                         indent=2))
+        print("Disk restoration and cache integrity verified; this alone is not LAN_PASS "
+              "or proof of zero network bytes.")
+        return 0
+    binaries = args.bin_dir.expanduser().resolve(strict=True)
+    client = binaries / "vcmiclient"
+    if not client.is_file() or not os.access(client, os.X_OK):
+        raise ValueError(f"missing built executable: {client}")
+    workspace = baseline.parent
+    env = os.environ.copy()
+    env.update({"XDG_DATA_HOME": str(data.parent), "XDG_CONFIG_HOME": str(config),
+                "XDG_CACHE_HOME": str(workspace / "cache")})
+    if args.manual_role == "host":
+        subprocess.run([
+            sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
+            "--active-from-settings", str(config / "vcmi" / "modSettings.json"),
+            "--user-data", str(data), "--confirm-redistributable", "--replace-share"
+        ], cwd=binaries, env=env, check=True)
+        print("Create a LAN game in VCMI and choose a map with at least two human slots. "
+              "Keep the printed lan-ci-extra SHA-256 for the guest verification.")
+    else:
+        print("Join the host using the normal LAN menu. On first join inspect and approve "
+              "the fixture transfer; on repeat join use the same workspace and host offer.")
+    logs = Path(tempfile.mkdtemp(prefix="manual-logs-", dir=workspace))
+    print(f"Client logs: {logs}", flush=True)
+    # Use the normal desktop UI and its production restart path, not staged tokens.
+    os.chdir(binaries)
+    os.execve(str(client), [str(client), "--nointro", "--logLocation", str(logs)], env)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True,
@@ -295,9 +414,23 @@ def main() -> int:
                         help="maximum seconds for the vcmitest run (default: 900)")
     parser.add_argument("--keep", action="store_true",
                         help="keep isolated test files and logs even on success")
+    parser.add_argument("--manual-role", choices=("host", "guest"),
+                        help="launch the normal GUI on a real LAN device with an isolated persistent profile")
+    parser.add_argument("--workspace", type=Path,
+                        help="persistent profile path for manual LAN testing; reuse for the second match")
+    parser.add_argument("--verify-only", action="store_true",
+                        help="after leaving a manual guest session, check preset and cached ZIP")
+    parser.add_argument("--expected-sha256",
+                        help="host's printed lan-ci-extra digest for --verify-only")
     args = parser.parse_args()
+    if args.manual_role and not args.workspace:
+        parser.error("--manual-role requires --workspace")
+    if args.verify_only and (args.manual_role != "guest" or not args.expected_sha256):
+        parser.error("--verify-only requires --manual-role guest and --expected-sha256")
+    if not args.manual_role and (args.workspace or args.expected_sha256):
+        parser.error("manual profile options require --manual-role")
     try:
-        return run(args)
+        return run_manual(args) if args.manual_role else run(args)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError,
             subprocess.TimeoutExpired) as error:
         print(f"LAN GUI acceptance setup failed: {error}", file=sys.stderr)
