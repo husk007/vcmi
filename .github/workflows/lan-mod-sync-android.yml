@@ -1,0 +1,121 @@
+name: LAN Mod Sync - Android acceptance APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/lan-mod-sync-and-web-roadmap
+    paths:
+      - .github/workflows/lan-mod-sync-android.yml
+      - .github/lan-mod-sync-android-trigger.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lan-mod-sync-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-arm64:
+    if: github.ref == 'refs/heads/feature/lan-mod-sync-and-web-roadmap'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      VCMI_ENABLE_LTO: 'OFF'
+    steps:
+      - name: Check out VCMI and pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p ~/.gradle
+          echo "android.bundle.enableUncompressedNativeLibs=true" >> ~/.gradle/gradle.properties
+
+      - name: Restore upstream ARM64 Conan dependencies
+        run: |
+          pipx install conan
+          source CI/install_conan_dependencies.sh dependencies-android-arm64-v8a
+          conan profile detect
+          conan install . --output-folder=conan-generated --build=never \
+            --profile=dependencies/conan_profiles/android-64-ndk \
+            --profile=dependencies/conan_profiles/base/android-system \
+            --conf="tools.cmake.cmaketoolchain:generator=Ninja"
+
+      - name: Configure isolated Android acceptance app
+        run: |
+          cmake --preset android-conan-ninja-release \
+            -DANDROID_GRADLE_PROPERTIES='applicationIdSuffix=.lanacceptance;applicationLabel=VCMI LAN acceptance;applicationVariant=daily;signingConfig=dailySigning'
+
+      - name: Compile native client and package signed APK
+        run: cmake --build --preset android-conan-ninja-release --parallel 2
+
+      - name: Verify installable package and relaunch component
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=out/build/android-conan-ninja-release/android-build/vcmi-app/build/outputs/apk/release/vcmi-release.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > "$RUNNER_TEMP/lan-manifest.xml"
+          python3 - "$apk" "$RUNNER_TEMP/lan-manifest.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          import zipfile
+          android = "{http://schemas.android.com/apk/res/android}"
+          manifest = ET.parse(sys.argv[2]).getroot()
+          assert manifest.attrib["package"] == "is.xyz.vcmi.lanacceptance"
+          helpers = [
+              item for item in manifest.findall("./application/activity")
+              if item.attrib.get(android + "name", "").endswith(".ActivityLanRelaunch")
+          ]
+          assert len(helpers) == 1
+          assert helpers[0].attrib[android + "exported"] == "false"
+          assert helpers[0].attrib[android + "process"] == ":lanrelaunch"
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              assert "lib/arm64-v8a/libvcmiclient_arm64-v8a.so" in names
+              assert not any(n.lower().endswith((".lod", ".snd", ".vid", ".h3c")) for n in names)
+          PY
+          mkdir -p "$RUNNER_TEMP/lan-android-kit"
+          cp "$apk" "$RUNNER_TEMP/lan-android-kit/VCMI-LAN-acceptance-arm64.apk"
+          cp "$RUNNER_TEMP/lan-manifest.xml" "$RUNNER_TEMP/lan-android-kit/manifest.xml"
+          (
+            cd "$RUNNER_TEMP/lan-android-kit"
+            sha256sum VCMI-LAN-acceptance-arm64.apk > SHA256SUMS
+            printf 'Corresponding source: https://github.com/husk007/vcmi/tree/%s\n' "$GITHUB_SHA" > SOURCE.txt
+          )
+          git submodule status --recursive >> "$RUNNER_TEMP/lan-android-kit/SOURCE.txt"
+          cat > "$RUNNER_TEMP/lan-android-kit/README.txt" <<'TXT'
+          ARM64 Android LAN acceptance build; not a production release.
+          Uses the repository's non-production daily signing key and a distinct
+          application ID (is.xyz.vcmi.lanacceptance). Do not use for private data.
+          Install the same APK on two ARM64 phones, and import your own licensed
+          Heroes III data separately into each test app. No commercial data is bundled.
+          Host: enable LAN mod sync and share only redistributable test mods.
+          Guest: keep one required mod installed but disabled, another absent;
+          save the original preset and submod selections. Join, approve the new
+          mod, check automatic relaunch and play a full match. After disconnect,
+          check exact restoration. Repeat without uninstalling or clearing data;
+          inspect host archive-payload logs for zero transferred archive bytes.
+          Preserve logs and settings evidence (not commercial resources).
+          A verified APK or manifest is not evidence that the game ran on a phone.
+          TXT
+
+      - name: Publish Android LAN acceptance APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-android-acceptance-arm64
+          path: ${{ runner.temp }}/lan-android-kit/
+          if-no-files-found: error
+          retention-days: 7
