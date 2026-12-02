@@ -11,7 +11,8 @@ import zipfile
 
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
-                                      stage_host_runtime, manual_session, verify_manual_guest)
+                                      stage_host_runtime, manual_session, verify_manual_guest,
+                                      verify_manual_host_transfers)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -201,6 +202,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         settings.write_text(json.dumps(current))
         with self.assertRaisesRegex(ValueError, "not fully restored"):
             verify_manual_guest(data, config, baseline, digest)
+
+    def test_manual_host_logs_measure_first_and_repeat_payloads(self):
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        chunk = f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes="
+        first = self.base / "first-host.log"
+        repeat = self.base / "repeat-host.log"
+        first.write_text(offer + chunk + "65536\n" + chunk + "123\n")
+        repeat.write_text(offer)
+        self.assertEqual(verify_manual_host_transfers(first, repeat, digest, 65659),
+                         {"first_host_payload_bytes": 65659, "repeat_host_payload_bytes": 0})
+        repeat.write_text(offer + chunk + "1\n")
+        with self.assertRaisesRegex(ValueError, "0 repeat payload"):
+            verify_manual_host_transfers(first, repeat, digest, 65659)
+        repeat.write_text("unrelated log")
+        with self.assertRaisesRegex(ValueError, "expected archive offer"):
+            verify_manual_host_transfers(first, repeat, digest, 65659)
+        repeat.write_text(offer + "LAN archive payload: truncated")
+        with self.assertRaisesRegex(ValueError, "incomplete archive payload"):
+            verify_manual_host_transfers(first, repeat, digest, 65659)
+        with self.assertRaisesRegex(ValueError, "separate files"):
+            verify_manual_host_transfers(first, first, digest, 65659)
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):
         (self.owned / "Data" / "H3sprite.lod").unlink()

@@ -95,6 +95,9 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 				srv.lanHostArchiveTransfers.erase(found);
 		}
 		connection->sendPack(response);
+		if(response.granted)
+			logNetwork->info("LAN archive payload: root=%s sha256=%s bytes=%d", response.rootId, response.sha256,
+				static_cast<int>(response.data.size()));
 		result = false;
 		return;
 	}
@@ -129,6 +132,8 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 		preview.archives = ModVerificationInfo::buildHostArchiveManifest(
 			preview.mods, std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 		connection->sendPack(preview);
+		for(const auto & [rootId, offer] : preview.archives)
+			logNetwork->info("LAN archive offer: root=%s sha256=%s", rootId, offer.sha256);
 	}
 	else
 		connection->sendPack(lms);

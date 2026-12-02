@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import socket
@@ -365,14 +366,42 @@ def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_diges
             "cache_mtime_ns": metadata.st_mtime_ns, "archive": str(archive)}
 
 
+def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_digest: str,
+                                 archive_bytes: int) -> dict:
+    """Compare complete server logs from two separate, single-guest matches."""
+    if first_log.resolve(strict=True) == repeat_log.resolve(strict=True):
+        raise ValueError("first and repeat host logs must be separate files")
+    offer = re.compile(r"LAN archive offer: root=lan-ci-extra sha256=([0-9a-f]{64})(?![0-9a-f])")
+    payload = re.compile(r"LAN archive payload: root=([a-z0-9_-]+) sha256=([0-9a-f]{64}) bytes=([0-9]+)")
+    def read_log(path):
+        content = path.read_text(encoding="utf-8", errors="replace")
+        if expected_digest not in offer.findall(content):
+            raise ValueError(f"host log does not show the expected archive offer: {path}")
+        records = payload.findall(content)
+        if content.count("LAN archive payload:") != len(records):
+            raise ValueError(f"incomplete archive payload log: {path}")
+        if any(root != "lan-ci-extra" or digest != expected_digest
+               or not 0 < int(size) <= 65536 for root, digest, size in records):
+            raise ValueError(f"unexpected archive payload in single-guest match: {path}")
+        return sum(int(size) for _, _, size in records)
+    first, repeat = read_log(first_log), read_log(repeat_log)
+    if first != archive_bytes or repeat != 0:
+        raise ValueError(f"expected {archive_bytes} first-session and 0 repeat payload bytes; "
+                         f"host logs show {first} and {repeat}")
+    return {"first_host_payload_bytes": first, "repeat_host_payload_bytes": repeat}
+
+
 def run_manual(args: argparse.Namespace) -> int:
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only)
     if args.verify_only:
-        print(json.dumps(verify_manual_guest(data, config, baseline, args.expected_sha256),
-                         indent=2))
-        print("Disk restoration and cache integrity verified; this alone is not LAN_PASS "
-              "or proof of zero network bytes.")
+        evidence = verify_manual_guest(data, config, baseline, args.expected_sha256)
+        if args.first_host_log:
+            evidence.update(verify_manual_host_transfers(args.first_host_log, args.repeat_host_log,
+                                                        evidence["sha256"], evidence["bytes"]))
+        print(json.dumps(evidence, indent=2))
+        print("Disk restoration and cache integrity verified. Host payload totals, if supplied, "
+              "cover the archived logs only; actual gameplay must be witnessed separately.")
         return 0
     binaries = args.bin_dir.expanduser().resolve(strict=True)
     client = binaries / "vcmiclient"
@@ -389,7 +418,9 @@ def run_manual(args: argparse.Namespace) -> int:
             "--user-data", str(data), "--confirm-redistributable", "--replace-share"
         ], cwd=binaries, env=env, check=True)
         print("Create a LAN game in VCMI and choose a map with at least two human slots. "
-              "Keep the printed lan-ci-extra SHA-256 for the guest verification.")
+              "Keep the printed lan-ci-extra SHA-256 for the guest verification. "
+              f"After each match and before restarting the host, copy "
+              f"{workspace / 'cache' / 'vcmi' / 'VCMI_Server_log.txt'} to a distinct file.")
     else:
         print("Join the host using the normal LAN menu. On first join inspect and approve "
               "the fixture transfer; on repeat join use the same workspace and host offer.")
@@ -422,7 +453,13 @@ def main() -> int:
                         help="after leaving a manual guest session, check preset and cached ZIP")
     parser.add_argument("--expected-sha256",
                         help="host's printed lan-ci-extra digest for --verify-only")
+    parser.add_argument("--first-host-log", type=Path,
+                        help="complete VCMI_Server_log.txt copied after the first single-guest match")
+    parser.add_argument("--repeat-host-log", type=Path,
+                        help="complete VCMI_Server_log.txt copied after the repeat match")
     args = parser.parse_args()
+    if bool(args.first_host_log) != bool(args.repeat_host_log) or (args.first_host_log and not args.verify_only):
+        parser.error("both host logs require --verify-only")
     if args.manual_role and not args.workspace:
         parser.error("--manual-role requires --workspace")
     if args.verify_only and (args.manual_role != "guest" or not args.expected_sha256):
