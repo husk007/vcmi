@@ -1,2 +1,2 @@
-Checkpoint: 4e0aa6a5dea32dff46eae3fad28cc39cd61354b1
-Reason: M5 compile the desktop result-screen path and complete-match GUI fixture; prior CI #46908683205 passed 106/106 headless tests and authoritative match outcome. Full owned game data is still needed for GUI execution.
+Checkpoint: 848775d7bedd97b3ee19f88f7d624b87c3b3d034
+Reason: M2/M4 compile no-replace cache/journal publication and guest preparation UI (unlocked verification, cancellation identity and clickable Prepare row). CI #46934721935 passed 106/106 with production archive telemetry on older head; GUI acceptance remains open.
