@@ -5386,18 +5386,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				guiPid = -1;
 			}
 		});
-		pid_t secondGuiPid = ::fork();
-		if(secondGuiPid == 0)
+		const auto launchCachedGuest = [&](const std::string & relaunchToken) -> pid_t
 		{
-			::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
-			::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
-			::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
-			::setenv("SDL_AUDIODRIVER", "dummy", 1);
-			::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
-				"--logLocation", secondLogs.c_str(), "--lan-relaunch-token", secondToken.c_str(),
-				static_cast<char *>(nullptr));
-			::_exit(127);
-		}
+			const pid_t child = ::fork();
+			if(child == 0)
+			{
+				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
+				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
+					"--logLocation", secondLogs.c_str(), "--lan-relaunch-token", relaunchToken.c_str(),
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			return child;
+		};
+		pid_t secondGuiPid = launchCachedGuest(secondToken);
 		ASSERT_GT(secondGuiPid, 0);
 		const auto stopSecondClient = vstd::makeScopeGuard([&]()
 		{
@@ -5491,6 +5496,151 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_NE(std::find(tempMods.begin(), tempMods.end(), JsonNode(requiredMod)), tempMods.end());
 			EXPECT_TRUE(state["lanSession"]["relaunchToken"].isNull());
 		}
+		const auto restored = [&](const fs::path & settings, const JsonNode & expected)
+		{
+			try
+			{
+				std::ifstream input(settings, std::ios::binary);
+				if(!input)
+					return false;
+				const std::string bytes((std::istreambuf_iterator<char>(input)),
+						std::istreambuf_iterator<char>());
+				const JsonNode state(bytes.data(), bytes.size(), "Recovered GUI LAN guest settings");
+				const auto & name = expected["activePreset"].String();
+				return state["lanSession"].isNull()
+					&& state["activePreset"].isString() && state["activePreset"].String() == name
+					&& state["presets"].toCompactString() == expected["presets"].toCompactString()
+					&& state["presets"][LanModSessionState::temporaryPresetName()].isNull();
+			}
+			catch(const std::exception &)
+			{
+				return false; // The recovery process may be replacing the settings file.
+			}
+		};
+
+		// Before starting gameplay, exercise a second session on the same host
+		// using the cached guest's actual data/config directories. Its first
+		// process is killed, a normal startup recovers the personal preset,
+		// and a fresh one-shot token resumes the unchanged host offer.
+		if(guiJoined && secondGuiJoined && std::getenv("VCMI_LAN_TEST_START_MAP"))
+		{
+			const auto archiveBefore = LanModArchiveCache::findVerifiedArchive(
+				secondUserData, requiredMod, cachedOffer->second.sha256);
+			ASSERT_TRUE(archiveBefore);
+			const auto archiveWriteTime = fs::last_write_time(*archiveBefore);
+			const auto joinsBefore = std::count(host.observedGuestNames.begin(),
+				host.observedGuestNames.end(), secondGuiGuestName);
+
+			::kill(secondGuiPid, SIGKILL);
+			int childStatus = 0;
+			pid_t waited;
+			do
+			{
+				waited = ::waitpid(secondGuiPid, &childStatus, 0);
+			}
+			while(waited == -1 && errno == EINTR);
+			ASSERT_EQ(waited, secondGuiPid);
+			secondGuiPid = -1;
+			ASSERT_TRUE(WIFSIGNALED(childStatus));
+
+			pid_t recoveryPid = ::fork();
+			if(recoveryPid == 0)
+			{
+				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
+				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
+				::setenv("SDL_VIDEODRIVER", "dummy", 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(recoveryPid, 0);
+			const auto stopRecovery = vstd::makeScopeGuard([&]()
+			{
+				if(recoveryPid > 0)
+				{
+					::kill(recoveryPid, SIGKILL);
+					int status = 0;
+					while(::waitpid(recoveryPid, &status, 0) == -1 && errno == EINTR) {}
+				}
+			});
+			const auto recoveryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(!restored(secondModSettings, secondOriginal)
+				&& std::chrono::steady_clock::now() < recoveryDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(100));
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			}
+			ASSERT_TRUE(restored(secondModSettings, secondOriginal))
+				<< "Cached GUI guest did not recover its personal preset before a second session";
+			::kill(recoveryPid, SIGKILL);
+			int recoveryStatus = 0;
+			while(::waitpid(recoveryPid, &recoveryStatus, 0) == -1 && errno == EINTR) {}
+			recoveryPid = -1;
+
+			PreviewGuest roomAfterCrash(true);
+			network->getContext().restart();
+			network->connectToRemote(roomAfterCrash, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(roomAfterCrash.error.empty()) << roomAfterCrash.error;
+			const auto * vacantRoom = dynamic_cast<LobbyModSyncPreview *>(roomAfterCrash.response.get());
+			ASSERT_NE(vacantRoom, nullptr);
+			EXPECT_EQ(std::count(vacantRoom->participantNames.begin(), vacantRoom->participantNames.end(),
+				secondGuiGuestName), 0);
+			EXPECT_EQ(std::count(vacantRoom->participantNames.begin(), vacantRoom->participantNames.end(),
+				guiGuestName), 1);
+			ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(vacantRoom->mods, vacantRoom->archives),
+				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+			roomAfterCrash.connection->close();
+
+			const auto repeatAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+				absentFromSecondGuest, vacantRoom->archives, secondUserData);
+			ASSERT_EQ(repeatAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+			EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
+				repeatAvailability, vacantRoom->archives), 0U);
+			const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+				absentFromSecondGuest, expectedCachedRoot, secondUserData);
+			ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
+			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
+
+			JsonNode repeatStaged = secondOriginal;
+			LanModSessionState::begin(repeatStaged);
+			LanModSessionState::applyInstalledOnlyPlan(repeatStaged, installed);
+			LanModSessionState::setStagedMods(repeatStaged, expectedCachedRoot);
+			LanModSessionState::setRejoinTarget(repeatStaged,
+				{"127.0.0.1", static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
+					ModVerificationInfo::fingerprintLanHostOffer(vacantRoom->mods, vacantRoom->archives)});
+			const auto repeatToken = LanRelaunchToken::generate();
+			ASSERT_NE(repeatToken, secondToken);
+			LanModSessionState::prepareControlledRelaunch(repeatStaged, repeatToken);
+			ASSERT_TRUE(LanModRecoveryJournal::persist(secondModSettings, secondOriginalBytes));
+			ASSERT_TRUE(AtomicModSettings::replace(secondModSettings, repeatStaged.toCompactString()));
+
+			// Remove the first process's log so later gameplay assertions must
+			// refer to the newly relaunched real client.
+			fs::remove(secondLogs / "VCMI_Client_log.txt");
+			secondGuiPid = launchCachedGuest(repeatToken);
+			ASSERT_GT(secondGuiPid, 0);
+			const auto repeatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
+				secondGuiGuestName) <= joinsBefore && std::chrono::steady_clock::now() < repeatDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+			}
+			ASSERT_GT(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
+				secondGuiGuestName), joinsBefore)
+				<< "The second real GUI session did not rejoin from its own persistent cache";
+			const auto archiveAfter = LanModArchiveCache::findVerifiedArchive(
+				secondUserData, requiredMod, cachedOffer->second.sha256);
+			ASSERT_TRUE(archiveAfter);
+			EXPECT_EQ(*archiveAfter, *archiveBefore);
+			EXPECT_EQ(fs::last_write_time(*archiveAfter), archiveWriteTime);
+			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / requiredMod));
+		}
+
 		// With an owner-supplied map, the same two real GUI clients move from
 		// the lobby into a production-initialized game. Public CI has no such map.
 		if(guiJoined && secondGuiJoined)
@@ -5643,27 +5793,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 		}
 
-		const auto restored = [&](const fs::path & settings, const JsonNode & expected)
-		{
-			try
-			{
-				std::ifstream input(settings, std::ios::binary);
-				if(!input)
-					return false;
-				const std::string bytes((std::istreambuf_iterator<char>(input)),
-						std::istreambuf_iterator<char>());
-				const JsonNode state(bytes.data(), bytes.size(), "Recovered GUI LAN guest settings");
-				const auto & name = expected["activePreset"].String();
-				return state["lanSession"].isNull()
-					&& state["activePreset"].isString() && state["activePreset"].String() == name
-					&& state["presets"].toCompactString() == expected["presets"].toCompactString()
-					&& state["presets"][LanModSessionState::temporaryPresetName()].isNull();
-			}
-			catch(const std::exception &)
-			{
-				return false; // The recovery process may be replacing the settings file.
-			}
-		};
 
 		// When the map reached gameplay, exercise normal socket loss in both
 		// real GUI clients instead of simulating another crash. Leaving as host
