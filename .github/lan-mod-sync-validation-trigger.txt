@@ -1,2 +1,2 @@
-Checkpoint: 99e51efbf9a2044121e0b3ea95c3a141323b636e
-Reason: M5 compile the second real cached GUI guest session after crash recovery and unchanged host preview; then play with both guests. CI #46813478644 passed 104/104 on d025533. Licensed-data GUI execution remains open.
+Checkpoint: a767eb7de78228cf5fef44b9dd8a81d8c45c7904
+Reason: M2 compile both pending remote preview and final guest-registration cancellation fixes; run committed LAN regressions. CI #46822107038 passed 104/104 on 459a5a3. Licensed-data GUI execution remains open.
