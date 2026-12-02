@@ -305,10 +305,16 @@ void CServerHandler::connectToServer(const std::string & addr, const ui16 port)
 
 void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 {
-	assert(getState() == EClientState::CONNECTING);
 	std::unique_lock<std::mutex> interfaceLock;
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
+
+	if(lobbyPreviewMode && getState() == EClientState::CONNECTION_CANCELLED)
+	{
+		finishCancelledLobbyPreview();
+		return;
+	}
+	assert(getState() == EClientState::CONNECTING);
 
 	if (isServerLocal())
 	{
@@ -385,11 +391,17 @@ void CServerHandler::onTimer()
 
 void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netConnection)
 {
-	assert(getState() == EClientState::CONNECTING);
-
 	std::unique_lock<std::mutex> interfaceLock;
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
+
+	if(lobbyPreviewMode && getState() == EClientState::CONNECTION_CANCELLED)
+	{
+		finishCancelledLobbyPreview();
+		netConnection->close();
+		return;
+	}
+	assert(getState() == EClientState::CONNECTING);
 
 	networkConnection = netConnection;
 
@@ -1192,13 +1204,13 @@ public:
 	}
 };
 
-void CServerHandler::onPacketReceived(const std::shared_ptr<INetworkConnection> &, const std::vector<std::byte> & message)
+void CServerHandler::onPacketReceived(const std::shared_ptr<INetworkConnection> & connection, const std::vector<std::byte> & message)
 {
 	std::unique_lock<std::mutex> interfaceLock;
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	if(getState() == EClientState::DISCONNECTING)
+	if(connection != networkConnection || !logicConnection || getState() == EClientState::DISCONNECTING)
 		return;
 
 	auto pack = logicConnection->retrievePack(message);
@@ -1416,6 +1428,35 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 	connectToServer(addr, port);
 }
 
+
+bool CServerHandler::cancelLobbyPreview()
+{
+	if(!lobbyPreviewMode)
+		return false;
+
+	// Keep the join screen open until an outstanding TCP connect completes.
+	// Its callback has no attempt ID, so a new connect must not start yet.
+	setState(EClientState::CONNECTION_CANCELLED);
+	if(networkConnection)
+		finishCancelledLobbyPreview();
+	return true;
+}
+
+void CServerHandler::finishCancelledLobbyPreview()
+{
+	lobbyPreviewMode = false;
+	lobbyPreviewCapabilityAdvertised = false;
+	lobbyPreviewAutoJoinAfterRelaunch = false;
+	lobbyPreviewExpectedHostModsSha256.clear();
+	onLobbyPreviewJoin = {};
+	const auto oldConnection = std::move(networkConnection);
+	logicConnection.reset();
+	setState(EClientState::NONE);
+	if(oldConnection)
+		oldConnection->close();
+	if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
+		ENGINE->windows().popWindows(1);
+}
 
 bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives)
 {

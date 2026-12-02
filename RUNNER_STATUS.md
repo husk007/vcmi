@@ -31,8 +31,8 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. Validate compilation of the repeated cached GUI session fixture in the scoped CI.
-2. Run `utils/lan_gui_acceptance.py` with owned Heroes III data to verify real cached guest crash/rejoin, both graphical guests completing a round, exact preset restoration on host disconnect, and retained SHA-256 cache.
+1. M2: validate cancellation of a pending TCP lobby preview (including post-relaunch) without reopening the room or accepting stale packets. The client now waits for pending connect callbacks before allowing another join; CODE_ONLY.
+2. CI #46822107038 is building the repeated cached GUI session fixture. Run `utils/lan_gui_acceptance.py` with owned Heroes III data for graphical gameplay and restoration.
 
 ## Evidence/reporting discipline
 

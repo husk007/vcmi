@@ -150,6 +150,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	void requestNextLanArchiveChunk();
 	void reportLanArchiveProgress();
 	void finishLanArchiveDownload(bool success, bool cancelledByPlayer = false, bool connectionLost = false);
+	void finishCancelledLobbyPreview();
 
 	void threadRunNetwork();
 	void waitForServerShutdown();
@@ -278,6 +279,7 @@ public:
 
 	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {});
 	void onLobbyPreviewResponse(LobbyModsCheck & pack);
+	bool cancelLobbyPreview();
 	bool beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives);
 	bool isLanArchiveDownloading() const { return lanArchiveDownloading; }
 	void onLanArchiveGuestRegistered();

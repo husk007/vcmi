@@ -819,6 +819,8 @@ CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16
 
 void CSimpleJoinScreen::connectToServer()
 {
+	if(GAME->server().getState() == EClientState::CONNECTION_CANCELLED)
+		return;
 	if(textTitle)
 		textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnecting"));
 	if(buttonOk)
@@ -831,7 +833,10 @@ void CSimpleJoinScreen::connectToServer()
 void CSimpleJoinScreen::leaveScreen()
 {
 	textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverClosing"));
-	GAME->server().setState(EClientState::CONNECTION_CANCELLED);
+	if(buttonOk)
+		buttonOk->block(true);
+	if(buttonCancel)
+		buttonCancel->block(true);
 	if(LIBRARY && LIBRARY->modh)
 	{
 		try
@@ -856,13 +861,17 @@ void CSimpleJoinScreen::leaveScreen()
 			logGlobal->error("Unable to restore LAN mod preset after cancelling join: %s", e.what());
 		}
 	}
+	if(GAME->server().cancelLobbyPreview())
+		return;
+	GAME->server().setState(EClientState::CONNECTION_CANCELLED);
 	close();
 }
 
 void CSimpleJoinScreen::onChange(const std::string & newText)
 {
 	if(buttonOk)
-		buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
+		buttonOk->block(GAME->server().getState() == EClientState::CONNECTION_CANCELLED
+			|| inputAddress->getText().empty() || inputPort->getText().empty());
 }
 
 void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)
