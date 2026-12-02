@@ -3685,6 +3685,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const int port = std::stoi(portText);
 	ASSERT_GT(port, 0);
 	ASSERT_LE(port, 65535);
+	const char * hostText = std::getenv("VCMI_LAN_TEST_SERVER_HOST");
+	const std::string hostAddress = hostText && *hostText ? hostText : "127.0.0.1";
 
 	auto network = INetworkHandler::createHandler();
 	struct HostClient final : INetworkClientListener
@@ -3810,7 +3812,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 	} host;
 
-	network->connectToRemote(host, "127.0.0.1", static_cast<std::uint16_t>(port));
+	network->connectToRemote(host, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
 	ASSERT_TRUE(host.joined) << "Real VCMI host did not accept a lobby player: " << host.error;
 	const auto originalHostId = host.peer->connectionID;
@@ -3854,8 +3856,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	} legacy(false), optIn(true);
 
 	network->getContext().restart();
-	network->connectToRemote(legacy, "127.0.0.1", static_cast<std::uint16_t>(port));
-	network->connectToRemote(optIn, "127.0.0.1", static_cast<std::uint16_t>(port));
+	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
+	network->connectToRemote(optIn, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
 
 	ASSERT_TRUE(legacy.error.empty()) << legacy.error;
@@ -4085,7 +4087,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	} guest;
 
 	network->getContext().restart();
-	network->connectToRemote(guest, "127.0.0.1", static_cast<std::uint16_t>(port));
+	network->connectToRemote(guest, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
 	ASSERT_TRUE(guest.joined) << "Real VCMI server rejected guest after compatible LAN preview: " << guest.error;
 	EXPECT_NE(guest.assignedClientId, host.peer->connectionID);
@@ -4119,11 +4121,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		secondGuest.archiveOnly = true;
 		secondGuest.uuid = "00000000-0000-4000-8000-000000000003";
 		network->getContext().restart();
-		network->connectToRemote(firstTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+		network->connectToRemote(firstTransfer, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
 		ASSERT_TRUE(firstTransfer.joined) << "Real VCMI server refused first archive-only connection: " << firstTransfer.error;
 		network->getContext().restart();
-		network->connectToRemote(secondGuest, "127.0.0.1", static_cast<std::uint16_t>(port));
+		network->connectToRemote(secondGuest, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
 		ASSERT_TRUE(secondGuest.joined) << "Real VCMI server refused second archive-only connection: " << secondGuest.error;
 		EXPECT_NE(firstTransfer.assignedClientId, secondGuest.assignedClientId);
@@ -4144,7 +4146,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		interrupted.archiveOnly = true;
 		interrupted.uuid = "00000000-0000-4000-8000-000000000005";
 		network->getContext().restart();
-		network->connectToRemote(interrupted, "127.0.0.1", static_cast<std::uint16_t>(port));
+		network->connectToRemote(interrupted, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
 		ASSERT_TRUE(interrupted.joined) << "Interrupted downloader could not register: " << interrupted.error;
 		LobbyQueryLanModArchiveChunk firstRequest;
@@ -4166,7 +4168,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		retry.archiveOnly = true;
 		retry.uuid = interrupted.uuid;
 		network->getContext().restart();
-		network->connectToRemote(retry, "127.0.0.1", static_cast<std::uint16_t>(port));
+		network->connectToRemote(retry, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
 		ASSERT_TRUE(retry.joined) << "Interrupted downloader could not reconnect: " << retry.error;
 		retry.peer->sendPack(firstRequest);
@@ -4184,7 +4186,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// Registered archive-only connections must not consume game player slots.
 		PreviewGuest duringTransfer(true);
 		network->getContext().restart();
-		network->connectToRemote(duringTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+		network->connectToRemote(duringTransfer, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
 		ASSERT_TRUE(duringTransfer.error.empty()) << duringTransfer.error;
 		const auto * unchangedLobby = dynamic_cast<LobbyModSyncPreview *>(duringTransfer.response.get());
@@ -4379,7 +4381,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 				PreviewGuest updatedPreview(true);
 				network->getContext().restart();
-				network->connectToRemote(updatedPreview, "127.0.0.1", static_cast<std::uint16_t>(port));
+				network->connectToRemote(updatedPreview, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(4));
 				ASSERT_TRUE(updatedPreview.error.empty()) << updatedPreview.error;
 				const auto * updatedLobby = dynamic_cast<LobbyModSyncPreview *>(updatedPreview.response.get());
@@ -4457,7 +4459,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 	PreviewGuest afterJoin(true);
 	network->getContext().restart();
-	network->connectToRemote(afterJoin, "127.0.0.1", static_cast<std::uint16_t>(port));
+	network->connectToRemote(afterJoin, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
 	ASSERT_TRUE(afterJoin.error.empty()) << afterJoin.error;
 	const auto * occupiedLobby = dynamic_cast<LobbyModSyncPreview *>(afterJoin.response.get());
@@ -4537,7 +4539,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		localOnly.activate.insert(stagedModId);
 	ASSERT_TRUE(localOnly.downloadOrUpdate.empty());
 	ASSERT_EQ(localOnly.activate.count(stagedModId), 1);
-	const LanRejoinTarget savedHost{"127.0.0.1", static_cast<std::uint16_t>(port),
+	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};
 	beforeRelaunch.prepareInstalledOnlyLanSession(localOnly, savedHost);
@@ -4651,8 +4653,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			PreviewGuest legacyAtCapacity(false);
 			PreviewGuest optInAtCapacity(true);
 			network->getContext().restart();
-			network->connectToRemote(legacyAtCapacity, "127.0.0.1", static_cast<std::uint16_t>(port));
-			network->connectToRemote(optInAtCapacity, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->connectToRemote(legacyAtCapacity, hostAddress, static_cast<std::uint16_t>(port));
+			network->connectToRemote(optInAtCapacity, hostAddress, static_cast<std::uint16_t>(port));
 			network->getContext().run_for(std::chrono::seconds(4));
 			ASSERT_TRUE(legacyAtCapacity.error.empty()) << legacyAtCapacity.error;
 			ASSERT_TRUE(optInAtCapacity.error.empty()) << optInAtCapacity.error;
@@ -4677,13 +4679,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				overflow.uuid = "00000000-0000-4000-8000-000000000099";
 				overflow.playerName = "LAN overflow guest";
 				network->getContext().restart();
-				network->connectToRemote(overflow, "127.0.0.1", static_cast<std::uint16_t>(port));
+				network->connectToRemote(overflow, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(3));
 				EXPECT_FALSE(overflow.joined) << "Full mapped lobby accepted a fourth player";
 
 				PreviewGuest afterRejectedJoin(true);
 				network->getContext().restart();
-				network->connectToRemote(afterRejectedJoin, "127.0.0.1", static_cast<std::uint16_t>(port));
+				network->connectToRemote(afterRejectedJoin, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(3));
 				ASSERT_TRUE(afterRejectedJoin.error.empty()) << afterRejectedJoin.error;
 				const auto * stillFull = dynamic_cast<LobbyModSyncPreview *>(afterRejectedJoin.response.get());
@@ -4704,7 +4706,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					fullLobbyTransfer.archiveOnly = true;
 					fullLobbyTransfer.uuid = "00000000-0000-4000-8000-000000000098";
 					network->getContext().restart();
-					network->connectToRemote(fullLobbyTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+					network->connectToRemote(fullLobbyTransfer, hostAddress, static_cast<std::uint16_t>(port));
 					network->getContext().run_for(std::chrono::seconds(4));
 					ASSERT_TRUE(fullLobbyTransfer.joined) << fullLobbyTransfer.error;
 					EXPECT_EQ(fullLobbyTransfer.assignedHostId, originalHostId);
@@ -4724,7 +4726,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 					PreviewGuest duringFullTransfer(true);
 					network->getContext().restart();
-					network->connectToRemote(duringFullTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+					network->connectToRemote(duringFullTransfer, hostAddress, static_cast<std::uint16_t>(port));
 					network->getContext().run_for(std::chrono::seconds(4));
 					ASSERT_TRUE(duringFullTransfer.error.empty()) << duringFullTransfer.error;
 					const auto * fullLobby = dynamic_cast<LobbyModSyncPreview *>(duringFullTransfer.response.get());
@@ -5121,7 +5123,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		LanModSessionState::applyInstalledOnlyPlan(staged, installed);
 		const std::string guiGuestName = "LAN GUI relaunch guest";
 		LanModSessionState::setRejoinTarget(staged,
-			{"127.0.0.1", static_cast<std::uint16_t>(port), true, {guiGuestName}, false,
+			{hostAddress, static_cast<std::uint16_t>(port), true, {guiGuestName}, false,
 				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)});
 		const std::string token = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(staged, token);
@@ -5216,7 +5218,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				}
 			});
 			network->getContext().restart();
-			network->connectToRemote(desktopTransfer, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->connectToRemote(desktopTransfer, hostAddress, static_cast<std::uint16_t>(port));
 			network->getContext().run_for(std::chrono::seconds(4));
 			ASSERT_TRUE(desktopTransfer.joined) << desktopTransfer.error;
 			const auto & offer = cachedOffer->second;
@@ -5274,7 +5276,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		LanModSessionState::applyInstalledOnlyPlan(secondStaged, installed);
 		LanModSessionState::setStagedMods(secondStaged, expectedCachedRoot);
 		LanModSessionState::setRejoinTarget(secondStaged,
-			{"127.0.0.1", static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
+			{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
 				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)});
 		const std::string secondToken = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(secondStaged, secondToken);
@@ -5307,7 +5309,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			staleFingerprint[0] = staleFingerprint[0] == '0' ? '1' : '0';
 			const std::string rejectedName = "LAN GUI stale offer guest";
 			LanModSessionState::setRejoinTarget(rejectedStaged,
-				{"127.0.0.1", static_cast<std::uint16_t>(port), true, {rejectedName}, false, staleFingerprint});
+				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, staleFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
 			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
 			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
@@ -5466,7 +5468,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// present in the lobby simultaneously, not merely that they connected once.
 			PreviewGuest bothGraphicalGuests(true);
 			network->getContext().restart();
-			network->connectToRemote(bothGraphicalGuests, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->connectToRemote(bothGraphicalGuests, hostAddress, static_cast<std::uint16_t>(port));
 			network->getContext().run_for(std::chrono::seconds(4));
 			ASSERT_TRUE(bothGraphicalGuests.error.empty()) << bothGraphicalGuests.error;
 			const auto * liveRoom = dynamic_cast<LobbyModSyncPreview *>(bothGraphicalGuests.response.get());
@@ -5582,7 +5584,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 			PreviewGuest roomAfterCrash(true);
 			network->getContext().restart();
-			network->connectToRemote(roomAfterCrash, "127.0.0.1", static_cast<std::uint16_t>(port));
+			network->connectToRemote(roomAfterCrash, hostAddress, static_cast<std::uint16_t>(port));
 			network->getContext().run_for(std::chrono::seconds(4));
 			ASSERT_TRUE(roomAfterCrash.error.empty()) << roomAfterCrash.error;
 			const auto * vacantRoom = dynamic_cast<LobbyModSyncPreview *>(roomAfterCrash.response.get());
@@ -5610,7 +5612,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LanModSessionState::applyInstalledOnlyPlan(repeatStaged, installed);
 			LanModSessionState::setStagedMods(repeatStaged, expectedCachedRoot);
 			LanModSessionState::setRejoinTarget(repeatStaged,
-				{"127.0.0.1", static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
+				{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
 					ModVerificationInfo::fingerprintLanHostOffer(vacantRoom->mods, vacantRoom->archives)});
 			const auto repeatToken = LanRelaunchToken::generate();
 			ASSERT_NE(repeatToken, secondToken);

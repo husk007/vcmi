@@ -74,7 +74,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
     def test_licensed_acceptance_checks_real_mod_loading_in_isolated_paths(self):
         workspace = self.base / "session"
         config = workspace / "config"
-        env = acceptance_environment(workspace, config)
+        with patch.dict("os.environ", {"VCMI_LAN_TEST_SERVER_HOST": "192.0.2.2"}):
+            env = acceptance_environment(workspace, config)
+        self.assertEqual(env["VCMI_LAN_TEST_SERVER_HOST"], "127.0.0.1")
         self.assertEqual(env["VCMI_LAN_TEST_GUI_CLIENT"], "1")
         self.assertEqual(env["VCMI_LAN_TEST_COMPLETE_H3_DATA"], "1")
         self.assertEqual(env["XDG_CONFIG_HOME"], str(config))

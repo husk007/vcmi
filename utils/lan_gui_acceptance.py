@@ -173,6 +173,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
         "XDG_CONFIG_HOME": str(host_config),
         "XDG_DATA_HOME": str(workspace / "share"),
         "XDG_CACHE_HOME": str(workspace / "cache"),
+        "VCMI_LAN_TEST_SERVER_HOST": "127.0.0.1",
         "VCMI_LAN_TEST_REQUIRED_MOD": "lan-ci-fixture",
         "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
