@@ -2913,7 +2913,11 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 			fs::create_directory_symlink(fs::absolute(installedData / folder), userData / folder);
 	}
 	const std::string rootId = "lan-ci-staged";
+	const std::string privateRoot = "lan-ci-extra";
+	const std::string privateSubmod = privateRoot + ".units";
 	ASSERT_FALSE(fs::exists(userData / "Mods" / rootId));
+	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "mod.json"));
+	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "Mods" / "units" / "mod.json"));
 
 	const fs::path archive = sandbox / "host.zip";
 	zipFile writer = zipOpen(archive.string().c_str(), APPEND_STATUS_CREATE);
@@ -2934,12 +2938,17 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 	auto & personal = original["presets"]["personal"];
 	personal["mods"].Vector().emplace_back("vcmi");
 	personal["mods"].Vector().emplace_back("core");
-	personal["settings"].Struct();
-	personal["settings"]["lan-ci-extra"]["units"].Bool() = false;
+	personal["mods"].Vector().emplace_back(privateRoot);
+	personal["settings"][privateRoot]["units"].Bool() = true;
+	original["presets"]["alternate"] = personal;
+	original["presets"]["alternate"]["settings"][privateRoot]["units"].Bool() = false;
+	original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
 	JsonNode session = original;
 	LanModSessionState::begin(session);
 	ModSyncPlan plan;
 	plan.activate.insert(rootId);
+	plan.deactivate.insert(privateRoot);
+	plan.deactivate.insert(privateSubmod);
 	LanModSessionState::applyInstalledOnlyPlan(session, plan);
 	LanModSessionState::setStagedMods(session, {{rootId, *digest}});
 	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
@@ -3022,6 +3031,7 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 		return state && (*state)["activePreset"].isString()
 			&& (*state)["activePreset"].String() == LanModSessionState::temporaryPresetName()
 			&& (*state)["lanSession"]["relaunchToken"].isNull()
+			&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
 			&& logContains(resumedLog, "Mounted verified LAN host mod: " + rootId)
 			&& (!fullGameData || logContains(resumedLog, "Loading mod: OK (" + rootId + ")"));
 	});
@@ -3031,6 +3041,8 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 		std::istreambuf_iterator<char>());
 	ASSERT_TRUE(loaded) << "Controlled vcmiclient failed to mount the cached host mod (or parse it with complete game data)"
 		<< "\nControlled process output:\n" << controlledLog.substr(0, 16384);
+	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateRoot + ")"));
+	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
 
 	// A crashed client must recover exactly the previous preset on the next
 	// ordinary startup. The ZIP stays cached, but must no longer be mounted.
@@ -3041,8 +3053,9 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 		const auto state = settingsState();
 		return state && (*state)["lanSession"].isNull()
 			&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
-			&& (*state)["presets"]["personal"].toCompactString() == original["presets"]["personal"].toCompactString()
-			&& (!fullGameData || logContains(recoveryLog, "Loading mod: OK (vcmi)"));
+			&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
+			&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
+				&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
 	});
 	stop(second);
 	EXPECT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
