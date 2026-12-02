@@ -1,2 +1,2 @@
-Checkpoint: 38716f05e6e4622d03ff88768ed7671c4f89ff6b
-Reason: M1/M2 reject groups with more local players than free map slots before changing the guest preset or downloading archives; verify the negotiated preview and production TCP rejection in LanModSyncTest.*. Previous CI #46764117731 passed 104/104 on cfa5788.
+Checkpoint: 5b77b997375d9331b9f98c0f9559247384c1ec8b
+Reason: M4/M5 compile and validate real host TCP download to an isolated desktop guest cache, zero-byte reuse planning, full preset restoration, and stale-offer rejoin rejection. Previous CI #46774505322 passed 104/104 on 62e89c8; licensed-data GUI execution remains open.
