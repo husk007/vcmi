@@ -1,4 +1,5 @@
 """Checks that the opt-in two-GUI acceptance setup never changes personal game data."""
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +11,7 @@ import zipfile
 
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
-                                      stage_host_runtime)
+                                      stage_host_runtime, manual_session, verify_manual_guest)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -149,6 +150,57 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                                f"[  SKIPPED ] {parsed_mod} (0 ms)\n"
                                                f"[       OK ] {installed} (100 ms)"))
         self.assertFalse(required_gui_tests_passed("[==========] 0 tests ran. (0 ms total)"))
+
+    def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
+        host = self.base / "host"
+        guest = self.base / "guest"
+        host_data, host_config, _ = manual_session(self.owned, host, "host")
+        guest_data, guest_config, baseline = manual_session(self.owned, guest, "guest")
+        self.assertTrue((host_data / "Mods" / "lan-ci-extra" / "mod.json").is_file())
+        self.assertTrue((guest_data / "Mods" / "lan-ci-fixture" / "mod.json").is_file())
+        self.assertFalse((guest_data / "Mods" / "lan-ci-extra").exists())
+        self.assertFalse((guest_data / "lan-mod-archives").exists())
+        original = json.loads(baseline.read_text())
+        self.assertNotIn("lan-ci-fixture", original["presets"]["personal"]["mods"])
+        self.assertIn("lan-ci-fixture", original["presets"]["alternate"]["mods"])
+        self.assertIn("lan-guest-private", original["presets"]["personal"]["mods"])
+        self.assertNotIn("lanSession", original)
+        self.assertNotEqual(host_config, guest_config)
+        self.assertEqual(manual_session(self.owned, guest, "guest"),
+                         (guest_data, guest_config, baseline))
+        with self.assertRaisesRegex(ValueError, "matching manual LAN profile"):
+            manual_session(self.owned, guest, "host")
+        with self.assertRaisesRegex(ValueError, "outside the owned"):
+            manual_session(self.owned, self.owned / "sandbox", "guest")
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            manual_session(self.owned, self.base / "missing", "guest", existing_only=True)
+        self.assertFalse((self.owned / "sandbox").exists())
+
+    def test_manual_guest_verification_checks_restoration_and_hash(self):
+        data, config, baseline = manual_session(self.owned, self.base / "guest", "guest")
+        payload = b"host archive fixture"
+        digest = hashlib.sha256(payload).hexdigest()
+        with self.assertRaisesRegex(ValueError, "not present"):
+            verify_manual_guest(data, config, baseline, digest)
+        cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+        cache.mkdir(parents=True)
+        archive = cache / (digest + ".zip")
+        archive.write_bytes(payload)
+        first = verify_manual_guest(data, config, baseline, digest)
+        self.assertTrue(first["preset_restored"])
+        self.assertEqual(first["sha256"], digest)
+        self.assertEqual(first["bytes"], len(payload))
+        self.assertEqual(verify_manual_guest(data, config, baseline, digest), first)
+        archive.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify_manual_guest(data, config, baseline, digest)
+        archive.write_bytes(payload)
+        settings = config / "vcmi" / "modSettings.json"
+        current = json.loads(settings.read_text())
+        current["activePreset"] = "alternate"
+        settings.write_text(json.dumps(current))
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            verify_manual_guest(data, config, baseline, digest)
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):
         (self.owned / "Data" / "H3sprite.lod").unlink()
