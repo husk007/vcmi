@@ -131,6 +131,14 @@ jobs:
             ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --keep
           The test isolates settings, Mods, cache and logs in a temporary directory.
           Keep that directory for evidence; do not share original game resources.
+          For a real two-device test, launch the same kit on each machine:
+            ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role host --workspace "$HOME/lan-acceptance-host"
+            ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest"
+          Finish the first match; save the host server log before restarting it.
+          Reuse the same host/guest workspaces for the second match and save its log.
+          On the guest, copy both host logs and check the printed host digest:
+            ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest" --verify-only --expected-sha256 HOST_DIGEST --first-host-log first.log --repeat-host-log repeat.log
+          The checker validates restoration, cached SHA-256 and archive payload totals.
           A successful automated round is not proof of a complete LAN match.
           TXT
           test -z "$(find "$kit" -type l -print -quit)"
@@ -356,6 +364,34 @@ jobs:
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           }
+
+      - name: Verify real host archive transfer telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          host_log="$RUNNER_TEMP/lan-host-cache/vcmi/VCMI_Server_log.txt"
+          test -s "$host_log"
+          # The manual M5 checker consumes these production log records. Exercise
+          # their actual format against the independent server, not just mock logs.
+          python3 - "$host_log" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+          offers = set(re.findall(r"LAN archive offer: root=([a-z0-9_-]+) sha256=([0-9a-f]{64})(?![0-9a-f])", log))
+          chunks = re.findall(r"LAN archive payload: root=([a-z0-9_-]+) sha256=([0-9a-f]{64}) bytes=([0-9]+)", log)
+          if log.count("LAN archive payload:") != len(chunks):
+              raise SystemExit("Malformed production archive payload telemetry")
+          for root in ("lan-ci-fixture", "lan-ci-extra"):
+              matching = [(digest, int(size)) for name, digest, size in chunks if name == root]
+              if not matching or any((root, digest) not in offers or not 0 < size <= 65536
+                                     for digest, size in matching):
+                  raise SystemExit(f"Missing or invalid production archive telemetry for {root}")
+              print(f"{root}: {len(matching)} chunks, {sum(size for _, size in matching)} payload bytes")
+          # This is aggregate telemetry from the headless suite, not a separate
+          # first/repeat GUI match or proof of zero bytes in that match.
+          PY
 
       - name: Publish tested Linux GUI acceptance kit
         uses: actions/upload-artifact@v4
