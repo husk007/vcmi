@@ -309,9 +309,9 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	if(lobbyPreviewMode && getState() == EClientState::CONNECTION_CANCELLED)
+	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && !lanArchiveDownloading && serverMode == EServerMode::LOCAL)
 	{
-		finishCancelledLobbyPreview();
+		finishCancelledRemoteJoin();
 		return;
 	}
 	assert(getState() == EClientState::CONNECTING);
@@ -395,10 +395,10 @@ void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netCon
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	if(lobbyPreviewMode && getState() == EClientState::CONNECTION_CANCELLED)
+	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && !lanArchiveDownloading && serverMode == EServerMode::LOCAL)
 	{
-		finishCancelledLobbyPreview();
 		netConnection->close();
+		finishCancelledRemoteJoin();
 		return;
 	}
 	assert(getState() == EClientState::CONNECTING);
@@ -1429,20 +1429,20 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 }
 
 
-bool CServerHandler::cancelLobbyPreview()
+bool CServerHandler::cancelPendingRemoteJoin()
 {
-	if(!lobbyPreviewMode)
+	if(getState() != EClientState::CONNECTING || isServerLocal() || lanArchiveDownloading || serverMode != EServerMode::LOCAL)
 		return false;
 
 	// Keep the join screen open until an outstanding TCP connect completes.
 	// Its callback has no attempt ID, so a new connect must not start yet.
 	setState(EClientState::CONNECTION_CANCELLED);
 	if(networkConnection)
-		finishCancelledLobbyPreview();
+		finishCancelledRemoteJoin();
 	return true;
 }
 
-void CServerHandler::finishCancelledLobbyPreview()
+void CServerHandler::finishCancelledRemoteJoin()
 {
 	lobbyPreviewMode = false;
 	lobbyPreviewCapabilityAdvertised = false;
