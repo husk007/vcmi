@@ -18,24 +18,7 @@ import tempfile
 import time
 
 
-def stage_fixture(assets: Path, workspace: Path) -> tuple[Path, Path]:
-    assets = assets.expanduser().resolve(strict=True)
-    if not assets.is_dir():
-        raise ValueError("assets must be an existing VCMI user-data directory")
-    source_dirs = {p.name.lower(): p for p in assets.iterdir() if p.is_dir()}
-    game_data = source_dirs.get("data")
-    if game_data is None or not any(p.suffix.lower() == ".lod" for p in game_data.iterdir() if p.is_file()):
-        raise ValueError("assets must contain Data/ with the owner's original Heroes III .lod archives")
-    if workspace.exists():
-        raise ValueError("workspace must not already exist")
-    user_data = workspace / "share" / "vcmi"
-    user_data.mkdir(parents=True)
-    # Link read-only game resources, not personal Mods, Saves or configuration.
-    for name in ("data", "maps", "mp3", "video", "music"):
-        source = source_dirs.get(name)
-        if source:
-            (user_data / source.name).symlink_to(source, target_is_directory=True)
-
+def write_fixture_mods(user_data: Path):
     mods = user_data / "Mods"
     first = mods / "lan-ci-fixture"
     second = mods / "lan-ci-extra"
@@ -56,6 +39,27 @@ def stage_fixture(assets: Path, workspace: Path) -> tuple[Path, Path]:
     payload = b"".join(hashlib.sha256(f"vcmi-lan-fixture-{i}".encode()).digest() for i in range(2200))
     (first / "assets" / "payload.bin").write_bytes(payload)
     (second / "assets" / "payload.bin").write_bytes(payload)
+
+
+def stage_fixture(assets: Path, workspace: Path) -> tuple[Path, Path]:
+    assets = assets.expanduser().resolve(strict=True)
+    if not assets.is_dir():
+        raise ValueError("assets must be an existing VCMI user-data directory")
+    source_dirs = {p.name.lower(): p for p in assets.iterdir() if p.is_dir()}
+    game_data = source_dirs.get("data")
+    if game_data is None or not any(p.suffix.lower() == ".lod" for p in game_data.iterdir() if p.is_file()):
+        raise ValueError("assets must contain Data/ with the owner's original Heroes III .lod archives")
+    if workspace.exists():
+        raise ValueError("workspace must not already exist")
+    user_data = workspace / "share" / "vcmi"
+    user_data.mkdir(parents=True)
+    # Link read-only game resources, not personal Mods, Saves or configuration.
+    for name in ("data", "maps", "mp3", "video", "music"):
+        source = source_dirs.get(name)
+        if source:
+            (user_data / source.name).symlink_to(source, target_is_directory=True)
+
+    write_fixture_mods(user_data)
 
     host_config = workspace / "config"
     settings = host_config / "vcmi" / "modSettings.json"
@@ -284,6 +288,33 @@ def run(args: argparse.Namespace) -> int:
 
 
 
+def write_guest_fixture(data: Path, settings: Path):
+    # One required root is installed but disabled; the other is genuinely absent.
+    # Neither the cache nor a controlled relaunch token is pre-populated.
+    shutil.rmtree(data / "Mods" / "lan-ci-extra")
+    private = data / "Mods" / "lan-guest-private"
+    private.mkdir()
+    (private / "mod.json").write_text(json.dumps({
+        "name": "LAN guest personal fixture", "version": "1.0",
+        "author": "VCMI LAN integration tests", "modType": "Mechanics",
+        "keepDisabled": True, "settings": {}
+    }), encoding="utf-8")
+    original = {
+        "activePreset": "personal",
+        "presets": {
+            "personal": {
+                "mods": ["vcmi", "core", "lan-guest-private"],
+                "settings": {"lan-ci-extra": {"units": False}}
+            },
+            "alternate": {
+                "mods": ["vcmi", "core", "lan-ci-fixture"],
+                "settings": {}
+            }
+        }
+    }
+    settings.write_text(json.dumps(original), encoding="utf-8")
+
+
 def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False):
     """Prepare a persistent, isolated profile for a real player on a LAN device."""
     assets = assets.expanduser().resolve(strict=True)
@@ -306,30 +337,7 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
         raise ValueError("manual profile does not exist")
     data, config = stage_fixture(assets, workspace)
     if role == "guest":
-        # One required root is installed but disabled; the other is genuinely absent.
-        # Neither the cache nor a controlled relaunch token is pre-populated.
-        shutil.rmtree(data / "Mods" / "lan-ci-extra")
-        private = data / "Mods" / "lan-guest-private"
-        private.mkdir()
-        (private / "mod.json").write_text(json.dumps({
-            "name": "LAN guest personal fixture", "version": "1.0",
-            "author": "VCMI LAN integration tests", "modType": "Mechanics",
-            "keepDisabled": True, "settings": {}
-        }), encoding="utf-8")
-        original = {
-            "activePreset": "personal",
-            "presets": {
-                "personal": {
-                    "mods": ["vcmi", "core", "lan-guest-private"],
-                    "settings": {"lan-ci-extra": {"units": False}}
-                },
-                "alternate": {
-                    "mods": ["vcmi", "core", "lan-ci-fixture"],
-                    "settings": {}
-                }
-            }
-        }
-        settings.write_text(json.dumps(original), encoding="utf-8")
+        write_guest_fixture(data, settings)
     baseline.write_bytes(settings.read_bytes())
     marker.write_text(json.dumps(identity), encoding="utf-8")
     return data, config, baseline
@@ -389,6 +397,58 @@ def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_dig
         raise ValueError(f"expected {archive_bytes} first-session and 0 repeat payload bytes; "
                          f"host logs show {first} and {repeat}")
     return {"first_host_payload_bytes": first, "repeat_host_payload_bytes": repeat}
+
+
+def prepare_android_fixture(workspace: Path) -> dict:
+    """Generate separate host/guest overlays, without accessing any owned game data."""
+    workspace = workspace.expanduser().resolve()
+    workspace.mkdir(parents=True, exist_ok=False)
+    host = workspace / "host"
+    guest = workspace / "guest"
+    for data in (host, guest):
+        write_fixture_mods(data)
+        (data / "config").mkdir()
+    host_settings = host / "config" / "modSettings.json"
+    host_settings.write_text(json.dumps({
+        "activePreset": "default",
+        "presets": {"default": {
+            "mods": ["vcmi", "lan-ci-fixture", "lan-ci-extra"],
+            "settings": {"lan-ci-extra": {"units": True}}
+        }}
+    }), encoding="utf-8")
+    write_guest_fixture(guest, guest / "config" / "modSettings.json")
+
+    # Publish only the missing root. The other root must be activated locally,
+    # and the guest must begin without any cache or pre-staged archive.
+    root = "lan-ci-extra"
+    subprocess.run([
+        sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
+        root, "--user-data", str(host), "--confirm-redistributable"
+    ], check=True)
+    archive = host / "lan-mod-shares" / (root + ".zip")
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    evidence = {"root": root, "sha256": digest, "bytes": archive.stat().st_size,
+                "android_package": "is.xyz.vcmi.lanacceptance",
+                "android_relative_data": "files/vcmi-data"}
+    (workspace / "expected.json").write_text(json.dumps(evidence, indent=2) + "\n",
+                                              encoding="utf-8")
+    (workspace / "README.txt").write_text(
+        "Use only the isolated VCMI LAN acceptance APK, never the ordinary installation.\n"
+        "On both phones import your own game assets first, then exit/force-stop the app.\n"
+        "Use adb -s SERIAL shell ls to inspect the acceptance app data directory.\n"
+        "Typical path: /sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/vcmi-data\n"
+        "Use fresh test profiles without existing private mods, cache or LAN sessions.\n"
+        "Copy the CONTENTS of host/ to the host data directory, guest/ to the guest.\n"
+        "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
+        "The host already has the explicitly redistributable test ZIP; no shell publisher\n"
+        "is required on the phone. Start both apps and capture the guest modSettings.json\n"
+        "after initialization, before joining. Keep this as baseline.json.\n"
+        "Play and finish two LAN matches using the same profiles. Preserve the first\n"
+        "restored guest preset and both complete host server logs separately.\n"
+        "Use expected.json with --android-data verification; observe gameplay separately.\n",
+        encoding="utf-8")
+    return evidence
 
 
 def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
@@ -506,7 +566,20 @@ def main() -> int:
     parser.add_argument("--first-restored", type=Path,
                         help="guest modSettings.json after the first match and restoration")
     parser.add_argument("--root-mod-id", help="one initially missing host root mod ID")
+    parser.add_argument("--prepare-android-fixture", type=Path,
+                        help="generate new host/guest test overlays without original game assets")
     args = parser.parse_args()
+    if args.prepare_android_fixture:
+        if any((args.android_data, args.bin_dir, args.assets_dir, args.manual_role,
+                args.workspace, args.verify_only, args.baseline, args.first_restored,
+                args.root_mod_id, args.expected_sha256, args.first_host_log, args.repeat_host_log)):
+            parser.error("--prepare-android-fixture is a separate generation mode")
+        try:
+            print(json.dumps(prepare_android_fixture(args.prepare_android_fixture), indent=2))
+            return 0
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"Android LAN fixture setup failed: {error}", file=sys.stderr)
+            return 1
     if args.android_data:
         if not all((args.baseline, args.first_restored, args.root_mod_id, args.expected_sha256,
                     args.first_host_log, args.repeat_host_log)):
