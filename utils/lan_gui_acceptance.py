@@ -367,11 +367,11 @@ def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_diges
 
 
 def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_digest: str,
-                                 archive_bytes: int) -> dict:
+                                 archive_bytes: int, root_id: str = "lan-ci-extra") -> dict:
     """Compare complete server logs from two separate, single-guest matches."""
     if first_log.resolve(strict=True) == repeat_log.resolve(strict=True):
         raise ValueError("first and repeat host logs must be separate files")
-    offer = re.compile(r"LAN archive offer: root=lan-ci-extra sha256=([0-9a-f]{64})(?![0-9a-f])")
+    offer = re.compile(r"LAN archive offer: root=" + re.escape(root_id) + r" sha256=([0-9a-f]{64})(?![0-9a-f])")
     payload = re.compile(r"LAN archive payload: root=([a-z0-9_-]+) sha256=([0-9a-f]{64}) bytes=([0-9]+)")
     def read_log(path):
         content = path.read_text(encoding="utf-8", errors="replace")
@@ -380,7 +380,7 @@ def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_dig
         records = payload.findall(content)
         if content.count("LAN archive payload:") != len(records):
             raise ValueError(f"incomplete archive payload log: {path}")
-        if any(root != "lan-ci-extra" or digest != expected_digest
+        if any(root != root_id or digest != expected_digest
                or not 0 < int(size) <= 65536 for root, digest, size in records):
             raise ValueError(f"unexpected archive payload in single-guest match: {path}")
         return sum(int(size) for _, _, size in records)
@@ -389,6 +389,49 @@ def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_dig
         raise ValueError(f"expected {archive_bytes} first-session and 0 repeat payload bytes; "
                          f"host logs show {first} and {repeat}")
     return {"first_host_payload_bytes": first, "repeat_host_payload_bytes": repeat}
+
+
+def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
+                            first_log: Path, repeat_log: Path, root_id: str,
+                            expected_digest: str) -> dict:
+    """Check two completed single-guest Android rounds using a read-only data directory."""
+    if not re.fullmatch(r"[a-z0-9_-]+", root_id):
+        raise ValueError("expected a canonical root mod ID")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise ValueError("expected a lowercase host SHA-256")
+    repeat_restored = data / "config" / "modSettings.json"
+    if len({p.resolve(strict=True) for p in (baseline, first_restored, repeat_restored)}) != 3:
+        raise ValueError("three separate preset snapshots are required")
+    original, first, repeat = (json.loads(p.read_text(encoding="utf-8"))
+                               for p in (baseline, first_restored, repeat_restored))
+    for settings in (original, first, repeat):
+        if (not isinstance(settings, dict) or settings.get("lanSession") is not None
+                or not isinstance(settings.get("presets"), dict)
+                or settings.get("activePreset") not in settings["presets"]):
+            raise ValueError("invalid or unrestored personal preset")
+    for settings in (first, repeat):
+        if (settings["activePreset"] != original["activePreset"]
+                or settings["presets"] != original["presets"]):
+            raise ValueError("guest personal preset was not fully restored in both rounds")
+    if not (data / "Mods").is_dir():
+        raise ValueError("guest data directory must include Mods")
+    if any(p.name.lower() == root_id for p in (data / "Mods").iterdir()):
+        raise ValueError("host-only mod appeared in the guest's private installed Mods")
+    cache = data / "lan-mod-archives"
+    folder = cache / hashlib.sha256(root_id.encode("utf-8")).hexdigest()
+    archive = folder / (expected_digest + ".zip")
+    if (cache.is_symlink() or folder.is_symlink() or archive.is_symlink()
+            or not archive.is_file()):
+        raise ValueError("expected host archive is not present in the persistent guest cache")
+    with archive.open("rb") as source:
+        actual_digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual_digest != expected_digest:
+        raise ValueError("cached host archive SHA-256 does not match")
+    evidence = {"preset_restored_after_both_rounds": True, "root": root_id,
+                "sha256": actual_digest, "bytes": archive.stat().st_size}
+    evidence.update(verify_manual_host_transfers(first_log, repeat_log, expected_digest,
+                                                 evidence["bytes"], root_id))
+    return evidence
 
 
 def run_manual(args: argparse.Namespace) -> int:
@@ -434,9 +477,9 @@ def run_manual(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, required=True,
+    parser.add_argument("--bin-dir", type=Path,
                         help="full VCMI build bin/ with vcmitest, vcmiserver and vcmiclient")
-    parser.add_argument("--assets-dir", type=Path, required=True,
+    parser.add_argument("--assets-dir", type=Path,
                         help="your legally installed VCMI data directory containing Data/")
     parser.add_argument("--start-map",
                         help="override the automatically generated three-human map with an owned "
@@ -457,7 +500,34 @@ def main() -> int:
                         help="complete VCMI_Server_log.txt copied after the first single-guest match")
     parser.add_argument("--repeat-host-log", type=Path,
                         help="complete VCMI_Server_log.txt copied after the repeat match")
+    parser.add_argument("--android-data", type=Path,
+                        help="read-only Android acceptance app data root after the repeat match")
+    parser.add_argument("--baseline", type=Path, help="guest modSettings.json before the first match")
+    parser.add_argument("--first-restored", type=Path,
+                        help="guest modSettings.json after the first match and restoration")
+    parser.add_argument("--root-mod-id", help="one initially missing host root mod ID")
     args = parser.parse_args()
+    if args.android_data:
+        if not all((args.baseline, args.first_restored, args.root_mod_id, args.expected_sha256,
+                    args.first_host_log, args.repeat_host_log)):
+            parser.error("--android-data requires --baseline, --first-restored, --root-mod-id, "
+                         "--expected-sha256 and both host logs")
+        if args.manual_role or args.verify_only or args.workspace:
+            parser.error("--android-data is a separate read-only verification mode")
+        try:
+            evidence = verify_android_evidence(args.android_data, args.baseline, args.first_restored,
+                                               args.first_host_log, args.repeat_host_log,
+                                               args.root_mod_id, args.expected_sha256)
+            print(json.dumps(evidence, indent=2))
+            print("Preset, cache and recorded transfer evidence verified; gameplay must be witnessed separately.")
+            return 0
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Android LAN evidence failed: {error}", file=sys.stderr)
+            return 1
+    if args.baseline or args.first_restored or args.root_mod_id:
+        parser.error("Android evidence options require --android-data")
+    if not args.bin_dir or not args.assets_dir:
+        parser.error("--bin-dir and --assets-dir are required for desktop acceptance")
     if bool(args.first_host_log) != bool(args.repeat_host_log) or (args.first_host_log and not args.verify_only):
         parser.error("both host logs require --verify-only")
     if args.manual_role and not args.workspace:
