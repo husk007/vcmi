@@ -609,17 +609,24 @@ TEST(LanModSyncTest, LanLobbyPreviewShowsOnlyActionsActuallyAvailableToGuest)
 	using Action = LanModPreviewAction;
 	using Status = ModVerificationStatus;
 	using Archive = LanArchivePreviewState;
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::FULL_MATCH, Archive::UNAVAILABLE, false), Action::NONE);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::DISABLED, Archive::UNAVAILABLE, false), Action::ENABLE);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::EXCESSIVE, Archive::UNAVAILABLE, false), Action::DISABLE);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, true), Action::USE_CACHE);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::OFFERED_BY_HOST, true), Action::DOWNLOAD);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::UNAVAILABLE, true), Action::MANUAL);
-	// An incomplete offer cannot be presented as a usable download or cached Join path.
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::OFFERED_BY_HOST, false), Action::MANUAL);
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, false), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::FULL_MATCH, Archive::UNAVAILABLE, false, false), Action::NONE);
+	// Installed-only preparation is usable without a host archive.
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::DISABLED, Archive::UNAVAILABLE, false, true), Action::ENABLE);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::EXCESSIVE, Archive::UNAVAILABLE, false, true), Action::DISABLE);
+	// Mixed preparation can activate/deactivate local mods along with host packages.
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::DISABLED, Archive::UNAVAILABLE, true, false), Action::ENABLE);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::EXCESSIVE, Archive::UNAVAILABLE, true, false), Action::DISABLE);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, true, false), Action::USE_CACHE);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::OFFERED_BY_HOST, true, false), Action::DOWNLOAD);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::UNAVAILABLE, true, false), Action::MANUAL);
+	// A busy/full/incompatible room, unsupported relaunch platform or incomplete
+	// offer cannot promise automatic preparation of any part of the mod set.
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::DISABLED, Archive::UNAVAILABLE, false, false), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::EXCESSIVE, Archive::UNAVAILABLE, false, false), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::OFFERED_BY_HOST, false, false), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, false, false), Action::MANUAL);
 	// Private versions are never silently replaced by host archives.
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::VERSION_MISMATCH, Archive::OFFERED_BY_HOST, true), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::VERSION_MISMATCH, Archive::OFFERED_BY_HOST, true, false), Action::MANUAL);
 }
 
 TEST(LanModSyncTest, GuestPreparesOnlyCompleteHostArchiveOffersWithoutPrivateVersionConflicts)

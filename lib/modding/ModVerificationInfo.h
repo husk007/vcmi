@@ -127,7 +127,7 @@ struct DLL_LINKAGE ModVerificationInfo
 		const LanArchivePreview & availability, const std::vector<TModID> & installedMods);
 	/// Label one host/guest mismatch with the action actually available in the LAN preview.
 	static LanModPreviewAction getLanPreviewAction(ModVerificationStatus status,
-		LanArchivePreviewState archiveState, bool completeUsableHostOffer);
+		LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable);
 	/// Total bytes of host archives not already verified in the guest cache, counted once per root mod.
 	static std::uint64_t estimateUncachedArchiveBytes(const LanArchivePreview & availability, const ModArchiveManifest & hostArchives);
 	/// Canonical mod IDs, active submod versions and archive digests shown before trusting a LAN host's content.

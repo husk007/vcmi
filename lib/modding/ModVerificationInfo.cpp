@@ -371,16 +371,16 @@ bool ModVerificationInfo::canPrepareMissingHostArchives(const ModListVerificatio
 }
 
 LanModPreviewAction ModVerificationInfo::getLanPreviewAction(
-	ModVerificationStatus status, LanArchivePreviewState archiveState, bool completeUsableHostOffer)
+	ModVerificationStatus status, LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable)
 {
 	switch(status)
 	{
 		case ModVerificationStatus::FULL_MATCH:
 			return LanModPreviewAction::NONE;
 		case ModVerificationStatus::DISABLED:
-			return LanModPreviewAction::ENABLE;
+			return installedOnlyPreparationAvailable || completeUsableHostOffer ? LanModPreviewAction::ENABLE : LanModPreviewAction::MANUAL;
 		case ModVerificationStatus::EXCESSIVE:
-			return LanModPreviewAction::DISABLE;
+			return installedOnlyPreparationAvailable || completeUsableHostOffer ? LanModPreviewAction::DISABLE : LanModPreviewAction::MANUAL;
 		case ModVerificationStatus::VERSION_MISMATCH:
 			return LanModPreviewAction::MANUAL; // Never overlay a private installed version.
 		case ModVerificationStatus::NOT_INSTALLED:

@@ -66,6 +66,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::function<void()> onCancelCallback;
 	std::function<void()> onDownloadCallback;
 	bool directJoinAllowed = false;
+	bool installedOnlyLanJoinAllowed = false;
 	bool cachedLanJoinCandidate = false;
 	bool cachedLanJoinPrepared = false;
 	std::string cachedLanHostFingerprint;
