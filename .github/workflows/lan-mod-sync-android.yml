@@ -48,11 +48,18 @@ jobs:
           test ! -e "$kit/fixture/guest/lan-mod-archives"
 
       - name: Set up Java
+        id: java
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
+
+      - name: Select reachable official Maven Central endpoint
+        shell: bash
+        env:
+          GRADLE_CACHE_HIT: ${{ steps.java.outputs.cache-hit }}
+        run: bash CI/android/select_maven_central.sh "$GRADLE_CACHE_HIT"
 
       - name: Install Android command-line tools and SDK packages
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3

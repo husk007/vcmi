@@ -2,7 +2,10 @@
 buildscript {
 	repositories {
 		google()
-		mavenCentral()
+		mavenCentral {
+			if (System.getenv('VCMI_LAN_ACCEPTANCE_MAVEN_REPO1') == 'true')
+				url = uri('https://repo1.maven.org/maven2')
+		}
 		maven {
 			url 'https://www.jitpack.io'
 		}

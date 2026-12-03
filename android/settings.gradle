@@ -5,7 +5,10 @@ dependencyResolutionManagement {
 	repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
 	repositories {
 		google()
-		mavenCentral()
+		mavenCentral {
+			if (System.getenv('VCMI_LAN_ACCEPTANCE_MAVEN_REPO1') == 'true')
+				url = uri('https://repo1.maven.org/maven2')
+		}
 	}
 }
 rootProject.name = "VCMI"
