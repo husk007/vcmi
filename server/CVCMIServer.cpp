@@ -143,7 +143,11 @@ void CVCMIServer::onPacketReceived(const std::shared_ptr<INetworkConnection> & c
 {
 	std::shared_ptr<GameConnection> c = findConnection(connection);
 	if (c == nullptr)
-		throw std::out_of_range("Unknown connection received in CVCMIServer::findConnection");
+	{
+		// A queued receive may complete after a preview or archive socket was retired.
+		logNetwork->debug("Ignoring packet from a closed server connection");
+		return;
+	}
 
 	auto pack = c->retrievePack(message);
 	CVCMIServerPackVisitor visitor(*this, this->gh, c);
@@ -441,6 +445,30 @@ void CVCMIServer::handleReceivedPack(std::shared_ptr<GameConnection> connection,
 
 void CVCMIServer::announcePack(CPackForLobby & pack)
 {
+	const auto isTransientLanConnection = [this](const std::shared_ptr<GameConnection> & connection)
+	{
+		return connection->connectionID == GameConnectionID::INVALID
+			|| (connection->connectionID != hostClientId && connection->uuid.starts_with("vcmi-lan-archive:"));
+	};
+
+	// A successful game start ends all outstanding previews and archive transfers.
+	// These sockets have no players and must not enter gameplay serialization.
+	if(dynamic_cast<LobbyStartGame *>(&pack))
+	{
+		for(auto it = activeConnections.begin(); it != activeConnections.end();)
+		{
+			if(!isTransientLanConnection(*it))
+			{
+				++it;
+				continue;
+			}
+			auto transient = *it;
+			it = activeConnections.erase(it);
+			lanHostArchiveTransfers.erase(transient->connectionID);
+			transient->getConnection()->close();
+		}
+	}
+
 	// Archive-only clients register without player names. Their acknowledgement
 	// must reach the downloader, but it must not impersonate a new lobby player
 	// or force a lobby-state refresh on the host and its actual guests.
@@ -458,13 +486,10 @@ void CVCMIServer::announcePack(CPackForLobby & pack)
 		}
 	}
 
-	for(auto activeConnection : activeConnections)
+	for(const auto & activeConnection : activeConnections)
 	{
-		// FIXME: we need to avoid sending something to client that not yet get answer for LobbyClientConnected
-		// Until UUID set we only pass LobbyClientConnected to this client
-		//if(c->uuid == uuid && !dynamic_cast<LobbyClientConnected *>(pack.get()))
-		//	continue;
-		activeConnection->sendPack(pack);
+		if(!isTransientLanConnection(activeConnection))
+			activeConnection->sendPack(pack);
 	}
 
 	ApplyOnServerAfterAnnounceNetPackVisitor applier(*this);

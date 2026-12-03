@@ -26,9 +26,9 @@ Older runs repeatedly failed `git ls-remote` in the task's local container becau
 
 ## Next executable tasks
 
-1. M2/M5: Android [CI #47023001948](https://github.com/husk007/vcmi/actions/runs/47023001948) passed on `6b2d9f5` (native client, Java, signed ARM64 APK; cancel/failure personal preset reload compiled). [Latest APK kit](https://github.com/husk007/vcmi/actions/runs/47023001948/artifacts/15682160967) expires 2026-12-10 03:24 UTC; BUILD_PASS, not device runtime. iOS manual restart unchanged.
-2. M2/M5: handle remote LAN TCP failure and disconnect after preview but before lobby registration, including host capacity races. Clear pending preview/connection, restore preset and return to menu. Strengthened host refusal test passed CI #47030512306 (107/107); client compiled, GUI recovery untested. Android checkpoint requested with the matching host/guest overlays and verifier bundled in the same artifact.
-3. M5: use the new Android kit (or `utils/lan_gui_acceptance.py --prepare-android-fixture NEW_DIR`) with owned assets and two devices; verify first/repeat matches, zero repeat payload, exact restoration, cancel/interruption and rejected join. Other-branch post-start stall is not evidence for this branch.
+1. M2/M5: Android [CI #47023001948](https://github.com/husk007/vcmi/actions/runs/47023001948) passed on `6b2d9f5` (native client, Java, signed ARM64 APK; cancel/failure personal preset reload compiled). BUILD_PASS, not device runtime. iOS manual restart unchanged.
+2. M2/M5: handle remote LAN TCP failure and disconnect after preview but before lobby registration, including host capacity races. Clear pending preview/connection, restore preset and return to menu. Strengthened host refusal test passed CI #47030512306 (107/107); client compiled, GUI recovery untested. Android [CI #47037750643](https://github.com/husk007/vcmi/actions/runs/47037750643) passed on `db8cc70`; [complete APK + fixtures kit](https://github.com/husk007/vcmi/actions/runs/47037750643/artifacts/15686813732) expires 2026-12-10 05:11 UTC.
+3. M5: use the new Android kit (or `utils/lan_gui_acceptance.py --prepare-android-fixture NEW_DIR`) with owned assets and two devices; verify first/repeat matches, zero repeat payload, exact restoration, cancel/interruption and rejected join. Host-start race fix: preview and archive-only sockets receive no lobby broadcasts and are retired before initialized gameplay is sent; extended independent-server match test, CODE_ONLY until checkpoint.
 
 ## Evidence/reporting discipline
 

@@ -3957,6 +3957,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	{
 		explicit PreviewGuest(bool optIn) : wantsModSync(optIn) {}
 		bool wantsModSync;
+		bool disconnected = false;
 		std::string error;
 		NetworkConnectionPtr connection;
 		std::unique_ptr<GameConnection> peer;
@@ -3981,6 +3982,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override
 		{
+			disconnected = true;
 			if(!response)
 				error = reason;
 		}
@@ -4106,6 +4108,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
 		bool archiveOnly = false;
+		bool disconnected = false;
 		std::size_t otherJoinNotifications = 0;
 		std::string uuid = "00000000-0000-4000-8000-000000000002";
 		std::string playerName = "LAN integration guest";
@@ -4132,6 +4135,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override
 		{
+			disconnected = true;
 			if(!joined)
 				error = reason;
 		}
@@ -4949,6 +4953,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				playingGuest = &rejoinedPlayer;
 			}
 			auto & playingConcurrentPlayer = *playingGuest;
+
+			// A guest may still be previewing or preparing mods while the host starts.
+			PreviewGuest pendingPreview(true);
+			JoinGuest pendingArchive;
+			pendingArchive.archiveOnly = true;
+			pendingArchive.uuid = "00000000-0000-4000-8000-000000000096";
+			network->getContext().restart();
+			network->connectToRemote(pendingPreview, hostAddress, static_cast<std::uint16_t>(port));
+			network->connectToRemote(pendingArchive, hostAddress, static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_NE(dynamic_cast<LobbyModSyncPreview *>(pendingPreview.response.get()), nullptr);
+			ASSERT_TRUE(pendingArchive.joined) << pendingArchive.error;
+			ASSERT_FALSE(pendingPreview.disconnected);
+			ASSERT_FALSE(pendingArchive.disconnected);
+
 			// The real client prepares the selected map before starting gameplay.
 			LobbyPrepareStartGame prepareSelectedMap;
 			host.peer->sendPack(prepareSelectedMap);
@@ -4965,6 +4984,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "Prepared LAN guest did not receive the initialized game state";
 			EXPECT_TRUE(playingConcurrentPlayer.receivedInitializedStart)
 				<< "Second LAN guest did not receive the initialized game state";
+			network->getContext().restart();
+			const auto retireDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+			while((!pendingPreview.disconnected || !pendingArchive.disconnected)
+				&& std::chrono::steady_clock::now() < retireDeadline)
+				network->getContext().run_one_for(std::chrono::milliseconds(50));
+			EXPECT_TRUE(pendingPreview.disconnected) << "Preview socket stayed open after gameplay start";
+			EXPECT_TRUE(pendingArchive.disconnected) << "Archive-only guest stayed connected after gameplay start";
+			EXPECT_FALSE(pendingArchive.receivedStartPreparation);
+			EXPECT_FALSE(pendingArchive.receivedInitializedStart);
 			EXPECT_EQ(host.initializedPlayableHeroes, 3U);
 			EXPECT_EQ(resumedConnection.initializedPlayableHeroes, 3U);
 			EXPECT_EQ(playingConcurrentPlayer.initializedPlayableHeroes, 3U)
