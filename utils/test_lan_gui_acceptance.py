@@ -12,7 +12,8 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
-                                      verify_manual_host_transfers, verify_android_evidence)
+                                      verify_manual_host_transfers, verify_android_evidence,
+                                      prepare_android_fixture)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -224,6 +225,41 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             verify_manual_host_transfers(first, repeat, digest, 65659)
         with self.assertRaisesRegex(ValueError, "separate files"):
             verify_manual_host_transfers(first, first, digest, 65659)
+
+    def test_android_fixture_publishes_only_missing_root_and_isolates_profiles(self):
+        workspace = self.base / "android-fixture"
+        evidence = prepare_android_fixture(workspace)
+        host = workspace / "host"
+        guest = workspace / "guest"
+        root = evidence["root"]
+        archive = host / "lan-mod-shares" / (root + ".zip")
+        self.assertEqual(root, "lan-ci-extra")
+        self.assertGreater(evidence["bytes"], 65536)
+        self.assertEqual(evidence["bytes"], archive.stat().st_size)
+        self.assertEqual(evidence["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+        self.assertEqual(json.loads((workspace / "expected.json").read_text()), evidence)
+        self.assertEqual(list((host / "lan-mod-shares").iterdir()), [archive])
+        with zipfile.ZipFile(archive) as package:
+            self.assertIsNone(package.testzip())
+            self.assertIn(root + "/Mods/units/mod.json", package.namelist())
+            self.assertTrue(all(name.startswith(root + "/") for name in package.namelist()))
+        installed = Path("Mods/lan-ci-fixture/assets/payload.bin")
+        self.assertEqual((host / installed).read_bytes(), (guest / installed).read_bytes())
+        self.assertFalse((guest / "Mods" / root).exists())
+        self.assertFalse((guest / "lan-mod-shares").exists())
+        self.assertFalse((guest / "lan-mod-archives").exists())
+        self.assertFalse((guest / "lan-mod-staged").exists())
+        host_settings = json.loads((host / "config/modSettings.json").read_text())
+        guest_settings = json.loads((guest / "config/modSettings.json").read_text())
+        self.assertIn(root, host_settings["presets"]["default"]["mods"])
+        self.assertNotIn("lan-ci-fixture", guest_settings["presets"]["personal"]["mods"])
+        self.assertIn("lan-ci-fixture", guest_settings["presets"]["alternate"]["mods"])
+        self.assertTrue((guest / "Mods/lan-guest-private/mod.json").is_file())
+        self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
+                             or p.is_symlink() for p in workspace.rglob("*")))
+        with self.assertRaises(FileExistsError):
+            prepare_android_fixture(workspace)
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), evidence["sha256"])
 
     def test_android_evidence_checks_both_restorations_and_actual_transfer(self):
         data = self.base / "android-data"
