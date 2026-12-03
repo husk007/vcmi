@@ -1,1 +1,1 @@
-Checkpoint after 6b2d9f5d58fccd3a08a77878955790df41d2c1ed: validate remote LAN failure between preview and actual registration, real host refusal disconnect regression, and accumulated client relaunch fixes.
+Checkpoint after f89431e94a1639175de2262c443b31c810b7905d: validate retirement of preview and archive-only peers at real host game start while registered peers continue gameplay.
