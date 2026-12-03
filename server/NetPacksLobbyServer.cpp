@@ -158,6 +158,14 @@ void ClientPermissionsCheckerNetPackVisitor::visitLobbyClientConnected(LobbyClie
 
 void ApplyOnServerNetPackVisitor::visitLobbyClientConnected(LobbyClientConnected & pack)
 {
+	// A downloader reconnecting to a restarted server must not become its host.
+	if(pack.uuid.starts_with("vcmi-lan-archive:") && srv.hostClientId == GameConnectionID::INVALID)
+	{
+		connection->getConnection()->close();
+		result = false;
+		return;
+	}
+
 	// A lobby preview is only a snapshot: a seat may be taken before the
 	// guest's subsequent TCP join. Enforce selected-map capacity at the actual
 	// registration boundary as well, including clients without LAN mod sync.

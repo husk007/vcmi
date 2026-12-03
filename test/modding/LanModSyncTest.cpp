@@ -3995,6 +3995,44 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	network->getContext().restart();
 	network->getContext().run_for(std::chrono::seconds(2));
 
+	// A guest may reconnect to download after the original host has restarted.
+	// An archive-only registration must not claim the new server's host identity.
+	struct EarlyArchiveGuest final : INetworkClientListener
+	{
+		NetworkConnectionPtr connection;
+		std::unique_ptr<GameConnection> peer;
+		bool disconnected = false;
+		bool acknowledged = false;
+		std::string error;
+
+		void onConnectionFailed(const std::string & reason) override { error = reason; }
+		void onConnectionEstablished(const NetworkConnectionPtr & ready) override
+		{
+			connection = ready;
+			peer = std::make_unique<GameConnection>(ready);
+			peer->enterLobbyConnectionMode();
+			LobbyClientConnected join;
+			join.uuid = "vcmi-lan-archive:00000000-0000-4000-8000-000000000009";
+			join.mode = EStartMode::NEW_GAME;
+			peer->sendPack(join);
+		}
+		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { disconnected = true; }
+		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> & bytes) override
+		{
+			auto packet = peer->retrievePack(bytes);
+			if(dynamic_cast<LobbyClientConnected *>(packet.get()))
+				acknowledged = true;
+		}
+	} earlyArchive;
+
+	network->getContext().restart();
+	network->connectToRemote(earlyArchive, hostAddress, static_cast<std::uint16_t>(port));
+	network->getContext().run_for(std::chrono::seconds(4));
+	ASSERT_TRUE(earlyArchive.error.empty()) << earlyArchive.error;
+	ASSERT_NE(earlyArchive.connection, nullptr);
+	EXPECT_TRUE(earlyArchive.disconnected) << "Archive-only guest must wait for the real host";
+	EXPECT_FALSE(earlyArchive.acknowledged) << "Archive-only guest must not register as host";
+
 	network->getContext().restart();
 	network->connectToRemote(host, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
