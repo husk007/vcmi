@@ -5544,7 +5544,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto secondCacheHome = sandbox / "second-cache";
 		const char * secondRequiredMod = std::getenv("VCMI_LAN_TEST_SECOND_MOD");
 		ASSERT_NE(secondRequiredMod, nullptr);
-		const auto stageIsolatedGuestData = [&](const fs::path & dataHome, bool installedRequiredMod)
+		ASSERT_NE(secondSubmod, nullptr);
+		const std::string cachedRootId = secondRequiredMod;
+		const std::string cachedSubmodId = secondSubmod;
+		ASSERT_TRUE(cachedSubmodId.starts_with(cachedRootId + "."));
+		const auto cachedSubmodSetting = cachedSubmodId.substr(cachedRootId.size() + 1);
+		const auto stageIsolatedGuestData = [&](const fs::path & dataHome, bool installAllRequiredMods)
 		{
 			const auto userData = dataHome / "vcmi";
 			fs::create_directories(userData / "Mods");
@@ -5560,7 +5565,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			for(const auto & modId : {std::string(requiredMod), std::string(secondRequiredMod)})
 			{
-				if(!installedRequiredMod && modId == requiredMod)
+				if(!installAllRequiredMods && modId == cachedRootId)
 					continue; // The second GUI must load this root from its own verified cache.
 				const auto source = sharedUserData / "Mods" / modId;
 				if(!fs::is_directory(source))
@@ -5580,23 +5585,25 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-shares"));
 		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "lan-mod-shares"));
 		ASSERT_FALSE(fs::is_symlink(firstDataHome / "vcmi" / "Mods" / requiredMod));
-		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "Mods" / requiredMod));
+		ASSERT_TRUE(fs::is_regular_file(secondDataHome / "vcmi" / "Mods" / requiredMod / "mod.json"));
+		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "Mods" / cachedRootId));
 		ASSERT_NE(fs::canonical(firstDataHome), fs::canonical(secondDataHome));
 
 		// Populate the second desktop's own cache over the live host TCP connection,
 		// not by copying the publisher's local ZIP into the guest.
-		const auto cachedOffer = syncedMods->archives.find(requiredMod);
+		const auto cachedOffer = syncedMods->archives.find(cachedRootId);
 		ASSERT_NE(cachedOffer, syncedMods->archives.end());
 		const auto secondUserData = secondDataHome / "vcmi";
 		const ModListVerificationStatus absentFromSecondGuest = {
-			{requiredMod, ModVerificationStatus::NOT_INSTALLED}
+			{cachedRootId, ModVerificationStatus::NOT_INSTALLED},
+			{cachedSubmodId, ModVerificationStatus::NOT_INSTALLED}
 		};
-		const ModArchiveHashes expectedCachedRoot = {{requiredMod, cachedOffer->second.sha256}};
+		const ModArchiveHashes expectedCachedRoot = {{cachedRootId, cachedOffer->second.sha256}};
 		const auto uncachedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 			absentFromSecondGuest, expectedCachedRoot, secondUserData);
-		ASSERT_TRUE(uncachedPlan.downloadOrUpdate.contains(requiredMod));
+		ASSERT_TRUE(uncachedPlan.downloadOrUpdate.contains(cachedRootId));
 		ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(
-			secondUserData, requiredMod, cachedOffer->second.sha256));
+			secondUserData, cachedRootId, cachedOffer->second.sha256));
 		{
 			JoinGuest desktopTransfer;
 			desktopTransfer.archiveOnly = true;
@@ -5622,7 +5629,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			while(received < offer.bytes)
 			{
 				LobbyQueryLanModArchiveChunk request;
-				request.rootId = requiredMod;
+				request.rootId = cachedRootId;
 				request.sha256 = offer.sha256;
 				request.offset = static_cast<std::int64_t>(received);
 				desktopTransfer.peer->sendPack(request);
@@ -5631,7 +5638,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(desktopTransfer.archiveChunk, nullptr);
 				const auto & chunk = *desktopTransfer.archiveChunk;
 				ASSERT_TRUE(chunk.granted);
-				ASSERT_EQ(chunk.rootId, requiredMod);
+				ASSERT_EQ(chunk.rootId, cachedRootId);
 				ASSERT_EQ(chunk.sha256, offer.sha256);
 				ASSERT_EQ(chunk.offset, received);
 				ASSERT_EQ(chunk.totalBytes, offer.bytes);
@@ -5648,25 +5655,30 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(received, offer.bytes);
 			ASSERT_GT(received, 64U * 1024U);
 			ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
-				secondUserData, requiredMod, offer.sha256, receivedZip));
+				secondUserData, cachedRootId, offer.sha256, receivedZip));
 			ASSERT_TRUE(fs::remove(receivedZip));
 		}
 		const auto cachedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
 			absentFromSecondGuest, syncedMods->archives, secondUserData);
-		ASSERT_EQ(cachedAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+		ASSERT_EQ(cachedAvailability.at(cachedRootId), LanArchivePreviewState::VERIFIED_IN_CACHE);
 		EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
 			cachedAvailability, syncedMods->archives), 0U);
 		const auto secondCachePlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 			absentFromSecondGuest, expectedCachedRoot, secondUserData);
 		ASSERT_TRUE(secondCachePlan.downloadOrUpdate.empty());
-		ASSERT_TRUE(secondCachePlan.reuseCachedArchive.contains(requiredMod));
+		ASSERT_TRUE(secondCachePlan.reuseCachedArchive.contains(cachedRootId));
+
+		ASSERT_EQ(secondCachePlan.reuseCachedArchive.size(), 1U);
+		ASSERT_TRUE(secondCachePlan.activate.contains(cachedSubmodId));
+		ModSyncPlan secondInstalled = installed;
+		secondInstalled.activate.insert(secondCachePlan.activate.begin(), secondCachePlan.activate.end());
 
 		JsonNode secondOriginal = original;
 		secondOriginal["activePreset"].String() = "second-personal";
 		secondOriginal["presets"]["second-personal"] = secondOriginal["presets"]["personal"];
 		JsonNode secondStaged = secondOriginal;
 		LanModSessionState::begin(secondStaged);
-		LanModSessionState::applyInstalledOnlyPlan(secondStaged, installed);
+		LanModSessionState::applyInstalledOnlyPlan(secondStaged, secondInstalled);
 		LanModSessionState::setStagedMods(secondStaged, expectedCachedRoot);
 		LanModSessionState::setRejoinTarget(secondStaged,
 			{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
@@ -5889,6 +5901,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_EQ(state["activePreset"].String(), LanModSessionState::temporaryPresetName());
 			const auto & tempMods = state["presets"][LanModSessionState::temporaryPresetName()]["mods"].Vector();
 			EXPECT_NE(std::find(tempMods.begin(), tempMods.end(), JsonNode(requiredMod)), tempMods.end());
+			EXPECT_TRUE(state["presets"][LanModSessionState::temporaryPresetName()]["settings"][cachedRootId][cachedSubmodSetting].Bool());
 			EXPECT_TRUE(state["lanSession"]["relaunchToken"].isNull());
 		}
 		const auto restored = [&](const fs::path & settings, const JsonNode & expected)
@@ -5920,7 +5933,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		if(guiJoined && secondGuiJoined && std::getenv("VCMI_LAN_TEST_START_MAP"))
 		{
 			const auto archiveBefore = LanModArchiveCache::findVerifiedArchive(
-				secondUserData, requiredMod, cachedOffer->second.sha256);
+				secondUserData, cachedRootId, cachedOffer->second.sha256);
 			ASSERT_TRUE(archiveBefore);
 			const auto archiveWriteTime = fs::last_write_time(*archiveBefore);
 			const auto joinsBefore = std::count(host.observedGuestNames.begin(),
@@ -5992,17 +6005,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 			const auto repeatAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
 				absentFromSecondGuest, vacantRoom->archives, secondUserData);
-			ASSERT_EQ(repeatAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+			ASSERT_EQ(repeatAvailability.at(cachedRootId), LanArchivePreviewState::VERIFIED_IN_CACHE);
 			EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
 				repeatAvailability, vacantRoom->archives), 0U);
 			const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 				absentFromSecondGuest, expectedCachedRoot, secondUserData);
 			ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
-			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
+			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(cachedRootId));
 
 			JsonNode repeatStaged = secondOriginal;
 			LanModSessionState::begin(repeatStaged);
-			LanModSessionState::applyInstalledOnlyPlan(repeatStaged, installed);
+			LanModSessionState::applyInstalledOnlyPlan(repeatStaged, secondInstalled);
 			LanModSessionState::setStagedMods(repeatStaged, expectedCachedRoot);
 			LanModSessionState::setRejoinTarget(repeatStaged,
 				{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
@@ -6029,11 +6042,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				secondGuiGuestName), joinsBefore)
 				<< "The second real GUI session did not rejoin from its own persistent cache";
 			const auto archiveAfter = LanModArchiveCache::findVerifiedArchive(
-				secondUserData, requiredMod, cachedOffer->second.sha256);
+				secondUserData, cachedRootId, cachedOffer->second.sha256);
 			ASSERT_TRUE(archiveAfter);
 			EXPECT_EQ(*archiveAfter, *archiveBefore);
 			EXPECT_EQ(fs::last_write_time(*archiveAfter), archiveWriteTime);
-			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / requiredMod));
+			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
 		}
 
 		// The generated map can finish a deterministic match. An arbitrary
@@ -6101,11 +6114,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					std::ifstream clientLog(secondLogs / "VCMI_Client_log.txt");
 					const std::string output((std::istreambuf_iterator<char>(clientLog)),
 						std::istreambuf_iterator<char>());
-					EXPECT_NE(output.find("Mounted verified LAN host mod: " + std::string(requiredMod)),
+					EXPECT_NE(output.find("Mounted verified LAN host mod: " + cachedRootId),
 						std::string::npos) << "Second GUI did not mount its previously cached host root";
-					EXPECT_NE(output.find("Loading mod: OK (" + std::string(requiredMod) + ")"),
+					EXPECT_NE(output.find("Loading mod: OK (" + cachedRootId + ")"),
 						std::string::npos) << "Second GUI did not load the cached mod into gameplay";
-					EXPECT_FALSE(fs::exists(secondUserData / "Mods" / requiredMod))
+					EXPECT_NE(output.find("Loading mod: OK (" + cachedSubmodId + ")"),
+						std::string::npos) << "Second GUI did not load the host-required cached submod";
+					EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId))
 						<< "Cached host mod must not be installed over a private version";
 				}
 				// Both GUI guests must remain connected while the production server
@@ -6301,9 +6316,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_TRUE(restoredFirst) << "First GUI did not restore its personal preset after LAN host disconnect";
 			EXPECT_TRUE(restoredSecond) << "Cached-mod GUI did not restore its personal preset after LAN host disconnect";
 			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
-				secondUserData, requiredMod, cachedOffer->second.sha256))
+				secondUserData, cachedRootId, cachedOffer->second.sha256))
 				<< "LAN disconnect must preserve the previously verified host package";
-			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / requiredMod))
+			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId))
 				<< "LAN disconnect must not install the cached host mod over personal files";
 		}
 		else if(guiJoined && secondGuiJoined)
@@ -6359,9 +6374,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_TRUE(restoredFirst) << "First crashed GUI client did not recover its personal preset";
 			EXPECT_TRUE(restoredSecond) << "Second crashed GUI client did not recover its distinct personal preset";
 			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
-				secondUserData, requiredMod, cachedOffer->second.sha256))
+				secondUserData, cachedRootId, cachedOffer->second.sha256))
 				<< "Crash recovery discarded a valid host package needed by the next LAN match";
-			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / requiredMod))
+			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId))
 				<< "Recovery wrote cached content into the user's installed mod directory";
 		}
 		// Generated-map mode requires a complete match and exact restoration;
