@@ -446,7 +446,11 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "after initialization, before joining. Keep this as baseline.json.\n"
         "Play and finish two LAN matches using the same profiles. Preserve the first\n"
         "restored guest preset and both complete host server logs separately.\n"
-        "Use expected.json with --android-data verification; observe gameplay separately.\n"
+        "Android's host runs in the client process: its log is cache/VCMI_Client_log.txt.\n"
+        "Capture after each match before restarting the host; restart the host before round two\n"
+        "so its log covers only that round. Do not clear the guest cache.\n"
+        "Use --capture-android baseline, first, repeat from a computer connected to both phones\n"
+        "or use expected.json with --android-data verification; observe gameplay separately.\n"
         "After preserving both rounds' evidence, start another join. Interrupt the host\n"
         "during the guest's automatic rejoin, or cancel from the guest's connecting screen.\n"
         "The guest must reload its personal mods without a manual restart, return to its\n"
@@ -499,6 +503,113 @@ def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
                 "sha256": actual_digest, "bytes": archive.stat().st_size}
     evidence.update(verify_manual_host_transfers(first_log, repeat_log, expected_digest,
                                                  evidence["bytes"], root_id))
+    return evidence
+
+
+
+ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/vcmi-data"
+
+
+def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
+                             host_serial: str, guest_serial: str) -> dict:
+    """Collect only generated fixture evidence from two real ADB devices."""
+    if phase not in ("baseline", "first", "repeat"):
+        raise ValueError("invalid Android capture phase")
+    if not host_serial or not guest_serial or host_serial == guest_serial:
+        raise ValueError("select two different ADB device serials")
+    expected = json.loads(expected_file.read_text(encoding="utf-8"))
+    root, digest = expected["root"], expected["sha256"]
+    if root != "lan-ci-extra" or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("capture requires the generated Android LAN fixture")
+    size = expected["bytes"]
+    if not isinstance(size, int) or size <= 0:
+        raise ValueError("invalid fixture archive size")
+    identity = {"host": host_serial, "guest": guest_serial, "root": root,
+                "sha256": digest, "bytes": size}
+    workspace = workspace.expanduser().resolve()
+    target = workspace / phase
+    if target.exists():
+        raise ValueError(f"capture already exists: {target}")
+    baseline = workspace / "baseline"
+    first = workspace / "first"
+    if phase != "baseline":
+        if json.loads((baseline / "devices.json").read_text(encoding="utf-8")) != identity:
+            raise ValueError("use the same devices and fixture for every capture")
+        if phase == "repeat" and not first.is_dir():
+            raise ValueError("capture the first match before the repeat match")
+    elif workspace.exists() and any(workspace.iterdir()):
+        raise ValueError("baseline requires a new or empty evidence directory")
+
+    def adb(serial, *args):
+        return subprocess.run(["adb", "-s", serial, *args], check=True,
+                              capture_output=True, text=True).stdout
+
+    def pull(serial, relative, destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        adb(serial, "pull", ANDROID_ACCEPTANCE_DATA + "/" + relative, str(destination))
+        if not destination.is_file():
+            raise ValueError(f"ADB did not collect {relative}")
+
+    for serial in (host_serial, guest_serial):
+        if adb(serial, "get-state").strip() != "device":
+            raise ValueError(f"ADB device not ready: {serial}")
+
+    cache_relative = "lan-mod-archives/" + hashlib.sha256(root.encode()).hexdigest() + "/" + digest + ".zip"
+    remote_cache = ANDROID_ACCEPTANCE_DATA + "/" + cache_relative
+    if phase == "baseline":
+        cache_state = adb(guest_serial, "shell",
+                          f"if [ -e '{remote_cache}' ]; then echo present; else echo absent; fi").strip()
+        if cache_state != "absent":
+            raise ValueError("baseline must start without the expected cached archive")
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".capture-", dir=workspace) as temp:
+        stage = Path(temp) / phase
+        guest = stage / "guest"
+        settings_path = guest / "config/modSettings.json"
+        pull(guest_serial, "config/modSettings.json", settings_path)
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        if settings.get("lanSession") is not None:
+            raise ValueError("guest still has a temporary LAN session; wait for restoration")
+        inventory = adb(guest_serial, "shell", "ls", "-1a", ANDROID_ACCEPTANCE_DATA + "/Mods")
+        installed = {name.lower() for name in inventory.splitlines()}
+        if root in installed or not {"lan-ci-fixture", "lan-guest-private"} <= installed:
+            raise ValueError("unexpected private Mods inventory on the guest")
+        (stage / "mods-inventory.txt").write_text(inventory, encoding="utf-8")
+
+        fixture_files = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
+                         "Mods/lan-guest-private/mod.json")
+        for relative in fixture_files:
+            pull(guest_serial, relative, guest / relative)
+            if phase != "baseline" and (guest / relative).read_bytes() != (baseline / "guest" / relative).read_bytes():
+                raise ValueError(f"original guest fixture changed: {relative}")
+
+        baseline_settings = baseline / "guest/config/modSettings.json"
+        if phase == "baseline":
+            active = settings["presets"][settings["activePreset"]]["mods"]
+            if "lan-ci-fixture" in active or root in active or "lan-guest-private" not in active:
+                raise ValueError("baseline must activate the personal mod and disable both host roots")
+            (stage / "devices.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
+            evidence = {"phase": phase, "fresh_cache": True}
+        else:
+            original = json.loads(baseline_settings.read_text(encoding="utf-8"))
+            if any(settings[key] != original[key] for key in ("activePreset", "presets")):
+                raise ValueError("guest personal preset was not fully restored")
+            archive = guest / cache_relative
+            pull(guest_serial, cache_relative, archive)
+            with archive.open("rb") as source:
+                actual = hashlib.file_digest(source, "sha256").hexdigest()
+            if actual != digest or archive.stat().st_size != size:
+                raise ValueError("guest cache does not match the fixture SHA-256 and size")
+            # Android runs the host in the client process; its server telemetry is in this log.
+            pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
+            evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size}
+            if phase == "repeat":
+                evidence.update(verify_android_evidence(
+                    guest, baseline_settings, first / "guest/config/modSettings.json",
+                    first / "host.log", stage / "host.log", root, digest))
+        (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        stage.rename(target)
     return evidence
 
 
@@ -576,7 +687,30 @@ def main() -> int:
     parser.add_argument("--root-mod-id", help="one initially missing host root mod ID")
     parser.add_argument("--prepare-android-fixture", type=Path,
                         help="generate new host/guest test overlays without original game assets")
+    parser.add_argument("--capture-android", choices=("baseline", "first", "repeat"),
+                        help="collect fixture evidence from two ADB devices after each match")
+    parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
+    parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
+    parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.capture_android:
+        if not all((args.workspace, args.fixture_expected, args.host_serial, args.guest_serial)):
+            parser.error("--capture-android requires --workspace, --fixture-expected and both ADB serials")
+        if any((args.android_data, args.bin_dir, args.assets_dir, args.manual_role, args.verify_only,
+                args.baseline, args.first_restored, args.root_mod_id, args.expected_sha256,
+                args.first_host_log, args.repeat_host_log, args.prepare_android_fixture)):
+            parser.error("--capture-android is a separate read-only device mode")
+        try:
+            print(json.dumps(capture_android_evidence(args.capture_android, args.workspace,
+                                                      args.fixture_expected, args.host_serial,
+                                                      args.guest_serial), indent=2))
+            print("Device evidence collected; gameplay must be witnessed separately.")
+            return 0
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"Android LAN device capture failed: {error}", file=sys.stderr)
+            return 1
+    if args.fixture_expected or args.host_serial or args.guest_serial:
+        parser.error("ADB options require --capture-android")
     if args.prepare_android_fixture:
         if any((args.android_data, args.bin_dir, args.assets_dir, args.manual_role,
                 args.workspace, args.verify_only, args.baseline, args.first_restored,

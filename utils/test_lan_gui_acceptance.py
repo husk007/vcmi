@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,8 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       verify_manual_host_transfers, verify_android_evidence,
-                                      prepare_android_fixture)
+                                      prepare_android_fixture, capture_android_evidence,
+                                      ANDROID_ACCEPTANCE_DATA)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -316,6 +318,81 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "three separate"):
             verify_android_evidence(data, baseline, baseline, first_log, repeat_log, root, digest)
         self.assertEqual(verify(), evidence)
+
+    def test_android_adb_capture_verifies_two_rounds_and_rejects_repeated_payload(self):
+        fixture = self.base / "android-fixture"
+        expected = prepare_android_fixture(fixture)
+        host = fixture / "host"
+        guest = fixture / "guest"
+        expected_file = fixture / "expected.json"
+        workspace = self.base / "android-evidence"
+        devices = {"host-device": host, "guest-device": guest}
+        root, digest = expected["root"], expected["sha256"]
+        relative = "lan-mod-archives/" + hashlib.sha256(root.encode()).hexdigest() + "/" + digest + ".zip"
+        cached = guest / relative
+        host_log = host / "cache/VCMI_Client_log.txt"
+        host_log.parent.mkdir()
+        offer = f"LAN archive offer: root={root} sha256={digest}\n"
+        first_payload = offer
+        remaining = expected["bytes"]
+        while remaining:
+            chunk = min(remaining, 65536)
+            first_payload += f"LAN archive payload: root={root} sha256={digest} bytes={chunk}\n"
+            remaining -= chunk
+        pulled = []
+
+        def fake_adb(command, **kwargs):
+            self.assertEqual(command[:2], ["adb", "-s"])
+            source = devices[command[2]]
+            args = command[3:]
+            output = ""
+            if args == ["get-state"]:
+                output = "device\n"
+            elif args[:1] == ["pull"]:
+                path = args[1].removeprefix(ANDROID_ACCEPTANCE_DATA + "/")
+                pulled.append(path)
+                shutil.copyfile(source / path, args[2])
+            elif args[:3] == ["shell", "ls", "-1a"]:
+                output = "\n".join(p.name for p in (source / "Mods").iterdir())
+            elif args[0] == "shell" and args[1].startswith("if [ -e "):
+                self.assertIn(ANDROID_ACCEPTANCE_DATA + "/" + relative, args[1])
+                output = "present\n" if cached.exists() else "absent\n"
+            else:
+                self.fail(f"unexpected ADB request: {command}")
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+        def capture(phase, h="host-device", g="guest-device"):
+            return capture_android_evidence(phase, workspace, expected_file, h, g)
+
+        with patch("utils.lan_gui_acceptance.subprocess.run", side_effect=fake_adb):
+            with self.assertRaisesRegex(ValueError, "different ADB"):
+                capture("baseline", "guest-device", "guest-device")
+            self.assertTrue(capture("baseline")["fresh_cache"])
+            with self.assertRaisesRegex(ValueError, "first match"):
+                capture("repeat")
+            with self.assertRaisesRegex(ValueError, "same devices"):
+                capture("first", "guest-device", "host-device")
+            cached.parent.mkdir(parents=True)
+            shutil.copyfile(host / "lan-mod-shares" / (root + ".zip"), cached)
+            host_log.write_text(first_payload)
+            self.assertTrue(capture("first")["preset_restored"])
+            with self.assertRaisesRegex(ValueError, "0 repeat payload"):
+                capture("repeat")
+            self.assertFalse((workspace / "repeat").exists())
+            host_log.write_text(offer)
+            evidence = capture("repeat")
+            self.assertEqual(evidence["first_host_payload_bytes"], expected["bytes"])
+            self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
+            self.assertTrue(evidence["preset_restored_after_both_rounds"])
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                capture("repeat")
+        self.assertIn("cache/VCMI_Client_log.txt", pulled)
+        self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
+                            for path in pulled))
+        self.assertEqual((workspace / "first/host.log").read_text(), first_payload)
+        self.assertEqual((workspace / "repeat/host.log").read_text(), offer)
+        self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
+                             for p in workspace.rglob("*")))
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):
         (self.owned / "Data" / "H3sprite.lod").unlink()

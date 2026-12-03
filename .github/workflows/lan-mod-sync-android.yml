@@ -142,6 +142,14 @@ jobs:
           From the extracted kit on a machine with Python 3.11 or newer:
             python3 utils/lan_gui_acceptance.py --android-data guest-evidence --baseline baseline.json --first-restored first-restored.json --first-host-log first.log --repeat-host-log repeat.log --root-mod-id lan-ci-extra --expected-sha256 HOST_DIGEST
           Replace HOST_DIGEST with the sha256 in fixture/expected.json.
+          Alternatively connect both phones over ADB, run adb devices, and collect
+          the evidence directly using this command at each of the three checkpoints:
+            python3 utils/lan_gui_acceptance.py --capture-android baseline --workspace evidence --fixture-expected fixture/expected.json --host-serial HOST_SERIAL --guest-serial GUEST_SERIAL
+          Replace baseline with first after match one and repeat after match two.
+          Capture before restarting the host; restart the host between rounds
+          because Android logs its in-process server to cache/VCMI_Client_log.txt.
+          The collector reads only fixture files, settings, the expected cache ZIP
+          and the host log. It never pulls Data/ or changes either phone.
           Do not reset the guest cache between matches. A successful evidence
           check proves preset restoration and recorded archive byte totals only;
           gameplay and process restarts must be observed separately.
