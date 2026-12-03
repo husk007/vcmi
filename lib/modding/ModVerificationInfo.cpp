@@ -277,6 +277,30 @@ static bool isValidLanModId(const TModID & modId)
 	return true;
 }
 
+void ModVerificationInfo::addLatentLanSubmodMismatches(ModListVerificationStatus & statuses,
+	const ModCompatibilityInfo & hostMods, const std::vector<TModID> & enabledGameplaySubmods)
+{
+	std::set<TModID> activatedRoots;
+	for(const auto & [modId, status] : statuses)
+		if(status == ModVerificationStatus::DISABLED && isValidLanModId(modId))
+			activatedRoots.insert(modId.substr(0, modId.find('.')));
+
+	for(const auto & modId : enabledGameplaySubmods)
+	{
+		const auto dot = modId.find('.');
+		if(dot == modId.npos || !isValidLanModId(modId) || !activatedRoots.contains(modId.substr(0, dot)))
+			continue;
+		if(hostMods.contains(modId))
+			continue;
+		// A required nested submod also needs every ancestor enabled.
+		const auto prefix = modId + '.';
+		if(std::any_of(hostMods.begin(), hostMods.end(),
+			[&prefix](const auto & entry){ return boost::starts_with(entry.first, prefix); }))
+			continue;
+		statuses.emplace(modId, ModVerificationStatus::EXCESSIVE);
+	}
+}
+
 ModArchiveManifest ModVerificationInfo::buildHostArchiveManifest(
 	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
 {

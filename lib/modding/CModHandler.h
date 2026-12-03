@@ -83,6 +83,8 @@ public:
 	void load();
 	void afterLoad();
 
+	/// LAN comparison including gameplay submods that would be activated with a currently disabled root.
+	ModListVerificationStatus verifyLanModList(const ModCompatibilityInfo & hostMods) const;
 	/// Read-only guest preflight using verified archives in the persistent user-data directory.
 	ModSyncPlan planLanModSync(const ModListVerificationStatus & statuses, const ModArchiveHashes & expectedSha256) const;
 	/// Start a recoverable temporary mod preset before applying LAN gameplay changes.

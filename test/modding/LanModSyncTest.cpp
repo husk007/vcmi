@@ -1135,6 +1135,45 @@ TEST(LanModSyncTest, InstalledOnlyHostPlanChangesTemporaryPresetAndRestoresAllPe
 	EXPECT_EQ(config.toCompactString(), original);
 }
 
+TEST(LanModSyncTest, DisabledHostRootDoesNotReactivatePersonalGameplaySubmods)
+{
+	JsonNode config;
+	config["activePreset"].String() = "personal";
+	auto & personal = config["presets"]["personal"];
+	personal["mods"].Vector().emplace_back("vcmi");
+	personal["settings"]["hostmod"]["units"].Bool() = true;
+	personal["settings"]["hostmod"]["units.elite"].Bool() = false;
+	personal["settings"]["hostmod"]["personalrules"].Bool() = true;
+	personal["settings"]["hostmod"]["cosmetic"].Bool() = true;
+	personal["settings"]["othermod"]["rules"].Bool() = true;
+	const auto original = config.toCompactString();
+
+	ModCompatibilityInfo hostMods;
+	hostMods.emplace("hostmod.units.elite", ModVerificationInfo{});
+	ModListVerificationStatus statuses{{"hostmod.units.elite", ModVerificationStatus::DISABLED}};
+	ModVerificationInfo::addLatentLanSubmodMismatches(statuses, hostMods,
+		{"hostmod.units", "hostmod.personalrules", "othermod.rules"});
+	EXPECT_EQ(statuses.count("hostmod.units"), 0); // Required ancestor.
+	EXPECT_EQ(statuses.count("othermod.rules"), 0); // Root remains inactive.
+	ASSERT_EQ(statuses.count("hostmod.personalrules"), 1);
+	EXPECT_EQ(statuses.at("hostmod.personalrules"), ModVerificationStatus::EXCESSIVE);
+
+	const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
+	ASSERT_TRUE(plan.has_value());
+	LanModSessionState::begin(config);
+	LanModSessionState::applyInstalledOnlyPlan(config, *plan);
+	const JsonNode & staged = config;
+	const auto & temporary = staged["presets"][LanModSessionState::temporaryPresetName()];
+	EXPECT_TRUE(vstd::contains(temporary["mods"].Vector(), JsonNode("hostmod")));
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["units"].Bool());
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["units.elite"].Bool());
+	EXPECT_FALSE(temporary["settings"]["hostmod"]["personalrules"].Bool());
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["cosmetic"].Bool());
+	EXPECT_TRUE(temporary["settings"]["othermod"]["rules"].Bool());
+	EXPECT_TRUE(LanModSessionState::restore(config));
+	EXPECT_EQ(config.toCompactString(), original);
+}
+
 TEST(LanModSyncTest, LanRejoinRestoresSelectedEndpointAndPreservesPersonalPreset)
 {
 	JsonNode config;

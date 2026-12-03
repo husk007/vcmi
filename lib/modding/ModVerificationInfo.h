@@ -109,6 +109,9 @@ struct DLL_LINKAGE ModVerificationInfo
 	static JsonNode jsonSerializeList(const ModCompatibilityInfo & input);
 	static ModCompatibilityInfo jsonDeserializeList(const JsonNode & input);
 	static ModListVerificationStatus verifyListAgainstLocalMods(const ModCompatibilityInfo & input);
+	/// Include enabled gameplay submods that would become active when a disabled host root is activated.
+	static void addLatentLanSubmodMismatches(ModListVerificationStatus & statuses,
+		const ModCompatibilityInfo & hostMods, const std::vector<TModID> & enabledGameplaySubmods);
 	/// Stable fingerprint of the host mod list approved before a LAN relaunch.
 	static std::string fingerprintHostMods(const ModCompatibilityInfo & input);
 	/// Bind a previously approved automatic LAN rejoin to the host's gameplay mods

@@ -51,9 +51,32 @@ void CModHandler::beginLanSession()
 	modManager->beginLanSession();
 }
 
+ModListVerificationStatus CModHandler::verifyLanModList(const ModCompatibilityInfo & hostMods) const
+{
+	auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+	std::set<TModID> roots;
+	for(const auto & [modId, status] : statuses)
+		if(status == ModVerificationStatus::DISABLED)
+			roots.insert(modId.substr(0, modId.find('.')));
+
+	const auto installed = getAllMods();
+	std::vector<TModID> enabledGameplaySubmods;
+	for(const auto & root : roots)
+	{
+		for(const auto & [setting, enabled] : modManager->getModSettings(root))
+		{
+			const auto modId = root + '.' + setting;
+			if(enabled && vstd::contains(installed, modId) && getModInfo(modId).affectsGameplay())
+				enabledGameplaySubmods.push_back(modId);
+		}
+	}
+	ModVerificationInfo::addLatentLanSubmodMismatches(statuses, hostMods, enabledGameplaySubmods);
+	return statuses;
+}
+
 bool CModHandler::prepareInstalledOnlyLanSession(const ModCompatibilityInfo & hostMods, const LanRejoinTarget & target)
 {
-	const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+	const auto statuses = verifyLanModList(hostMods);
 	const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
 	if(!plan)
 		throw std::runtime_error("Host requires missing or incompatible mod versions");
@@ -77,7 +100,7 @@ bool CModHandler::prepareInstalledOnlyLanSession(const ModCompatibilityInfo & ho
 bool CModHandler::prepareCachedLanSession(const ModCompatibilityInfo & hostMods,
 	const ModArchiveManifest & archives, const LanRejoinTarget & target)
 {
-	auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+	auto statuses = verifyLanModList(hostMods);
 	const auto installed = getAllMods();
 	const std::filesystem::path userData(VCMIDirs::get().userDataPath().native());
 	ModArchiveHashes staged;

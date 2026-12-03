@@ -1479,7 +1479,7 @@ bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMo
 		|| !LIBRARY || !LIBRARY->modh || serverHostname.empty() || serverPort == 0)
 		return false;
 	const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
-	const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+	const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 	const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, archives, userData);
 	// Enforce the same complete-offer gate as the preview. Never download a
 	// subset of host mods when joining would still be impossible afterwards.
@@ -1773,7 +1773,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
 		if(LanModArchiveCache::hasApprovedHostOffer(userData, selectedHost.approvedHostModsSha256))
 		{
-			const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 			const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives, userData);
 			if(!available.empty() && std::all_of(available.begin(), available.end(),
 				[](const auto & entry){ return entry.second == LanArchivePreviewState::VERIFIED_IN_CACHE; }))
@@ -1786,7 +1786,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		{
 			if(canPreviewLocalPreparation)
 			{
-				const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+				const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 				const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
 				bool relaunchPrepared = false;
 				try
@@ -1847,7 +1847,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		canPreviewLocalPreparation, hostArchives,
 		[this, hostMods, hostArchives, hostIdentity]()
 		{
-			const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 			const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
 				std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 			const auto bytes = ModVerificationInfo::estimateUncachedArchiveBytes(available, hostArchives);

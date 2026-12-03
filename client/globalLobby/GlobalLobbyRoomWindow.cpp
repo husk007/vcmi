@@ -142,7 +142,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	pos.w = 400;
 	pos.h = 400;
 
-	const auto modStatuses = ModVerificationInfo::verifyListAgainstLocalMods(roomDescription.modList);
+	const auto modStatuses = lanPreview ? LIBRARY->modh->verifyLanModList(roomDescription.modList)
+		: ModVerificationInfo::verifyListAgainstLocalMods(roomDescription.modList);
 	const auto localPlan = lanPreview ? ModVerificationInfo::buildInstalledOnlyPlan(modStatuses) : std::nullopt;
 	// Rehash each required root at most once, even when several missing submods
 	// refer to the same host package. Reuse this result for cards and totals.
