@@ -280,6 +280,7 @@ public:
 	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {});
 	void onLobbyPreviewResponse(LobbyModsCheck & pack);
 	bool cancelPendingRemoteJoin();
+	static void restartAfterRestoringLanMods();
 	bool beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives);
 	bool isLanArchiveDownloading() const { return lanArchiveDownloading; }
 	void onLanArchiveGuestRegistered();

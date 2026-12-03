@@ -436,7 +436,11 @@ int main(int argc, char * argv[])
 					catch(const std::exception & error)
 					{
 						logGlobal->error("Unable to rejoin LAN host: %s", error.what());
-						LIBRARY->modh->restoreLanSession();
+						if(LIBRARY->modh->restoreLanSession())
+						{
+							CServerHandler::restartAfterRestoringLanMods();
+							rejoiningLan = true; // Skip the intro while the personal preset reload is pending.
+						}
 					}
 				}
 			}

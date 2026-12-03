@@ -80,7 +80,7 @@
 
 // The LAN preset is already restored on disk. Exit the old asset-loading process
 // through the GUI loop, then launch the normal client with no rejoin token.
-static void restartAfterRestoringLanMods()
+void CServerHandler::restartAfterRestoringLanMods()
 {
 	if(!ENGINE || !LIBRARY || !LIBRARY->modh)
 		return;

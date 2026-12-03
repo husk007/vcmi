@@ -1,1 +1,1 @@
-Checkpoint 0f93b393e339c8689c5eadaede802cf884f5f791: fix native Clang missing-field-initializers failure in run 46988112650.
+Checkpoint after 592a05ff6f0a5607a0f69a4a0382dc76dbb8dba1: compile the platform-aware personal preset reload on cancelled/failed automatic LAN rejoin.

@@ -446,7 +446,12 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "after initialization, before joining. Keep this as baseline.json.\n"
         "Play and finish two LAN matches using the same profiles. Preserve the first\n"
         "restored guest preset and both complete host server logs separately.\n"
-        "Use expected.json with --android-data verification; observe gameplay separately.\n",
+        "Use expected.json with --android-data verification; observe gameplay separately.\n"
+        "After preserving both rounds' evidence, start another join. Interrupt the host\n"
+        "during the guest's automatic rejoin, or cancel from the guest's connecting screen.\n"
+        "The guest must reload its personal mods without a manual restart, return to its\n"
+        "own preset and retain the same cache ZIP. Record the guest process restart and\n"
+        "compare config/modSettings.json with baseline.json.\n",
         encoding="utf-8")
     return evidence
 
