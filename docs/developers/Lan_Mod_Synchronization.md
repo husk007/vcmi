@@ -114,3 +114,16 @@ Open items:
 | Host departs unexpectedly | Restore guest preset; retain verified cached archives |
 | No mod-sync support on one side | Preserve the existing compatibility warning and normal connection behavior |
 | Windows, Linux, Android | Same logical manifest and restore behavior with platform-specific data paths |
+
+### Manual Linux repeat-session evidence
+
+Use the isolated guest profile from `utils/lan_gui_acceptance.py` for both matches.
+After the first match, exit the guest and run the same manual guest command with
+`--verify-only --expected-sha256 HOST_DIGEST --record-first`. This records the
+restored preset and verified archive metadata in the workspace.
+After the repeat match, run `--verify-only --expected-sha256 HOST_DIGEST
+--first-host-log first.log --repeat-host-log repeat.log` without `--record-first`.
+The checker compares both guest snapshots and the archive modification time,
+and verifies the first and repeat server payload totals. Without the first-round
+record, the checker verifies only the current guest restoration. Gameplay must
+still be observed separately.

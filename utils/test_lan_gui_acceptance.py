@@ -13,6 +13,7 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
+                                      capture_manual_guest_round,
                                       verify_manual_host_transfers, verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
                                       ANDROID_ACCEPTANCE_DATA)
@@ -205,6 +206,38 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         settings.write_text(json.dumps(current))
         with self.assertRaisesRegex(ValueError, "not fully restored"):
             verify_manual_guest(data, config, baseline, digest)
+
+    def test_manual_rounds_record_first_restoration_and_unchanged_cache(self):
+        data, config, baseline = manual_session(self.owned, self.base / "guest", "guest")
+        payload = b"host archive fixture"
+        digest = hashlib.sha256(payload).hexdigest()
+        cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+        cache.mkdir(parents=True)
+        archive = cache / (digest + ".zip")
+        archive.write_bytes(payload)
+        settings = config / "vcmi" / "modSettings.json"
+        record = baseline.parent / "first-round-evidence.json"
+        self.assertFalse(capture_manual_guest_round(data, config, baseline, digest)
+                         ["preset_restored_after_both_rounds"])
+        unrestored = json.loads(baseline.read_text())
+        unrestored["activePreset"] = "alternate"
+        settings.write_text(json.dumps(unrestored))
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        self.assertFalse(record.exists())
+        settings.write_bytes(baseline.read_bytes())
+        first = capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        self.assertTrue(first["first_round_recorded"])
+        with self.assertRaises(FileExistsError):
+            capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        repeat = capture_manual_guest_round(data, config, baseline, digest)
+        self.assertTrue(repeat["preset_restored_after_both_rounds"])
+        self.assertTrue(repeat["cache_unchanged_after_repeat"])
+        original = json.loads(record.read_text())
+        original["cache_mtime_ns"] -= 1
+        record.write_text(json.dumps(original))
+        with self.assertRaisesRegex(ValueError, "cache evidence differs"):
+            capture_manual_guest_round(data, config, baseline, digest)
 
     def test_manual_host_logs_measure_first_and_repeat_payloads(self):
         digest = hashlib.sha256(b"fixture").hexdigest()

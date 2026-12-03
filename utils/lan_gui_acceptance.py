@@ -374,6 +374,25 @@ def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_diges
             "cache_mtime_ns": metadata.st_mtime_ns, "archive": str(archive)}
 
 
+def capture_manual_guest_round(data: Path, config: Path, baseline: Path,
+                               expected_digest: str, *, record_first=False) -> dict:
+    """Record the first restored session and compare it with the repeat session."""
+    evidence = verify_manual_guest(data, config, baseline, expected_digest)
+    first_record = baseline.parent / "first-round-evidence.json"
+    if record_first:
+        # Never replace the first-round evidence with a later match.
+        with first_record.open("x", encoding="utf-8") as output:
+            json.dump(evidence, output, indent=2)
+        return dict(evidence, first_round_recorded=True)
+    if first_record.is_file():
+        first = json.loads(first_record.read_text(encoding="utf-8"))
+        if first != evidence:
+            raise ValueError("first and repeat guest cache evidence differs")
+        return dict(evidence, preset_restored_after_both_rounds=True,
+                    cache_unchanged_after_repeat=True)
+    return dict(evidence, preset_restored_after_both_rounds=False)
+
+
 def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_digest: str,
                                  archive_bytes: int, root_id: str = "lan-ci-extra") -> dict:
     """Compare complete server logs from two separate, single-guest matches."""
@@ -617,13 +636,18 @@ def run_manual(args: argparse.Namespace) -> int:
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only)
     if args.verify_only:
-        evidence = verify_manual_guest(data, config, baseline, args.expected_sha256)
+        evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
+                                              record_first=args.record_first)
         if args.first_host_log:
             evidence.update(verify_manual_host_transfers(args.first_host_log, args.repeat_host_log,
                                                         evidence["sha256"], evidence["bytes"]))
         print(json.dumps(evidence, indent=2))
-        print("Disk restoration and cache integrity verified. Host payload totals, if supplied, "
-              "cover the archived logs only; actual gameplay must be witnessed separately.")
+        if args.record_first:
+            print("First-round restoration and cache recorded. Reuse this workspace for the repeat match.")
+        elif not evidence["preset_restored_after_both_rounds"]:
+            print("No first-round guest record; only current restoration was verified.")
+        print("Host payload totals, if supplied, cover the archived logs only; "
+              "actual gameplay must be witnessed separately.")
         return 0
     binaries = args.bin_dir.expanduser().resolve(strict=True)
     client = binaries / "vcmiclient"
@@ -673,6 +697,8 @@ def main() -> int:
                         help="persistent profile path for manual LAN testing; reuse for the second match")
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
+    parser.add_argument("--record-first", action="store_true",
+                        help="with --verify-only, record the guest restoration and cache after the first match")
     parser.add_argument("--expected-sha256",
                         help="host's printed lan-ci-extra digest for --verify-only")
     parser.add_argument("--first-host-log", type=Path,
@@ -693,6 +719,11 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.record_first and (not args.verify_only or args.manual_role != "guest"
+                              or args.first_host_log or args.repeat_host_log
+                              or args.capture_android or args.android_data
+                              or args.prepare_android_fixture):
+        parser.error("--record-first requires desktop --manual-role guest --verify-only without host logs")
     if args.capture_android:
         if not all((args.workspace, args.fixture_expected, args.host_serial, args.guest_serial)):
             parser.error("--capture-android requires --workspace, --fixture-expected and both ADB serials")
