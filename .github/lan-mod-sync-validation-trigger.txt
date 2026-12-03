@@ -1,2 +1,2 @@
-Checkpoint after 2b9a33e6a2cb97215b8f6915d228e1b787367eb6 and the queued-join cancellation fix in this commit: compile the host identity preview and cancellation guard; run the committed LAN suite. Licensed GUI cancellation and play remain separate gates.
+Checkpoint after 495c8c4c53bfbd9c4788760e7de6f6e41172e596: fix the incomplete WindowHandler type reported by CI #47179183213; build the client and execute LanModSyncTest.*. Licensed GUI cancellation and play remain separate gates.
 Full-CTest: no
