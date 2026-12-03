@@ -2949,27 +2949,29 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	}
 }
 
-TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset)
+static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
+	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {})
 {
-	// Exercise the linked client with an actual cached ZIP and one-shot LAN mount.
-	// The public fixture cannot parse all commercial H3Sprite data, so verify
-	// the real mount before gameplay loading. Full data also verifies mod parsing.
-	const char * requiredMod = std::getenv("VCMI_LAN_TEST_REQUIRED_MOD");
-	if(!requiredMod || std::string(requiredMod) != "lan-ci-fixture")
-		GTEST_SKIP() << "Requires the public LAN CI fixture";
-
+	// The public fixture verifies the real mount before gameplay loading.
+	// Full game data also permits checking mod parsing.
 	namespace fs = std::filesystem;
 	const fs::path executable = fs::current_path() / "vcmiclient";
-	if(!fs::is_regular_file(executable))
-		GTEST_SKIP() << "Requires the linked desktop client";
+	ASSERT_TRUE(fs::is_regular_file(executable));
 	const bool fullGameData = std::getenv("VCMI_LAN_TEST_COMPLETE_H3_DATA") != nullptr;
 
 	const fs::path sandbox = fs::temp_directory_path() / ("vcmi-lan-staged-process-" + LanRelaunchToken::generate());
-	const fs::path dataHome = sandbox / "data";
+	const fs::path dataHome = downloadedUserData.empty() ? sandbox / "data" : downloadedUserData.parent_path();
 	const fs::path userData = dataHome / "vcmi";
 	const fs::path configHome = sandbox / "config";
 	const fs::path modSettings = configHome / "vcmi" / "modSettings.json";
-	ASSERT_TRUE(fs::create_directories(userData));
+	if(downloadedUserData.empty())
+		ASSERT_TRUE(fs::create_directories(userData));
+	else
+	{
+		ASSERT_EQ(userData, downloadedUserData);
+		ASSERT_TRUE(fs::is_directory(userData));
+		ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, expectedDigest));
+	}
 	ASSERT_TRUE(fs::create_directories(modSettings.parent_path()));
 	pid_t first = -1;
 	pid_t second = -1;
@@ -2990,33 +2992,45 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 		fs::remove_all(sandbox, error);
 	});
 
-	// Keep the public fixture available without writing to the user's
-	// installation. Only the temporary LAN cache lives in the sandbox.
+	// Keep original game resources available without exposing an installed copy
+	// of the transferred mod to the guest's resource discovery.
 	const fs::path installedData(VCMIDirs::get().userDataPath().native());
-	for(const char * folder : {"Data", "Maps", "Mp3", "Mods"})
+	for(const char * folder : {"Data", "Maps", "Mp3"})
 	{
 		if(fs::is_directory(installedData / folder))
 			fs::create_directory_symlink(fs::absolute(installedData / folder), userData / folder);
 	}
-	const std::string rootId = "lan-ci-staged";
+	ASSERT_TRUE(fs::create_directories(userData / "Mods"));
+	for(const auto & entry : fs::directory_iterator(installedData / "Mods"))
+	{
+		if(entry.is_directory() && entry.path().filename() != rootId)
+			fs::create_directory_symlink(fs::absolute(entry.path()), userData / "Mods" / entry.path().filename());
+	}
 	const std::string privateRoot = "lan-ci-extra";
 	const std::string privateSubmod = privateRoot + ".units";
 	ASSERT_FALSE(fs::exists(userData / "Mods" / rootId));
 	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "mod.json"));
 	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "Mods" / "units" / "mod.json"));
 
-	const fs::path archive = sandbox / "host.zip";
-	zipFile writer = zipOpen(archive.string().c_str(), APPEND_STATUS_CREATE);
-	ASSERT_NE(writer, nullptr);
-	const std::string definition = R"({"name":"LAN staged startup test","author":"VCMI test","version":"1.0","modType":"Mechanics","settings":{}})";
-	ASSERT_EQ(zipOpenNewFileInZip(writer, "lan-ci-staged/mod.json", nullptr,
-		nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, Z_DEFAULT_COMPRESSION), ZIP_OK);
-	ASSERT_EQ(zipWriteInFileInZip(writer, definition.data(), static_cast<unsigned int>(definition.size())), ZIP_OK);
-	ASSERT_EQ(zipCloseFileInZip(writer), ZIP_OK);
-	ASSERT_EQ(zipClose(writer, nullptr), ZIP_OK);
-	const auto digest = ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes);
-	ASSERT_TRUE(digest);
-	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(userData, rootId, *digest, archive));
+	std::optional<std::string> digest;
+	if(downloadedUserData.empty())
+	{
+		const fs::path archive = sandbox / "host.zip";
+		zipFile writer = zipOpen(archive.string().c_str(), APPEND_STATUS_CREATE);
+		ASSERT_NE(writer, nullptr);
+		const std::string definition = R"({"name":"LAN staged startup test","author":"VCMI test","version":"1.0","modType":"Mechanics","settings":{}})";
+		const auto entryName = rootId + "/mod.json";
+		ASSERT_EQ(zipOpenNewFileInZip(writer, entryName.c_str(), nullptr,
+			nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, Z_DEFAULT_COMPRESSION), ZIP_OK);
+		ASSERT_EQ(zipWriteInFileInZip(writer, definition.data(), static_cast<unsigned int>(definition.size())), ZIP_OK);
+		ASSERT_EQ(zipCloseFileInZip(writer), ZIP_OK);
+		ASSERT_EQ(zipClose(writer, nullptr), ZIP_OK);
+		digest = ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes);
+		ASSERT_TRUE(digest);
+		ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(userData, rootId, *digest, archive));
+	}
+	else
+		digest = expectedDigest;
 	ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, rootId, *digest));
 
 	JsonNode original;
@@ -3028,7 +3042,8 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 	personal["settings"][privateRoot]["units"].Bool() = true;
 	original["presets"]["alternate"] = personal;
 	original["presets"]["alternate"]["settings"][privateRoot]["units"].Bool() = false;
-	original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
+	if(rootId != "lan-ci-fixture")
+		original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
 	JsonNode session = original;
 	LanModSessionState::begin(session);
 	ModSyncPlan plan;
@@ -3151,6 +3166,16 @@ TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPre
 		<< "Staged LAN mod leaked into the recovered personal process";
 	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
 	EXPECT_FALSE(fs::exists(userData / "Mods" / rootId));
+}
+
+TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset)
+{
+	const char * requiredMod = std::getenv("VCMI_LAN_TEST_REQUIRED_MOD");
+	if(!requiredMod || std::string(requiredMod) != "lan-ci-fixture")
+		GTEST_SKIP() << "Requires the public LAN CI fixture";
+	if(!std::filesystem::is_regular_file(std::filesystem::current_path() / "vcmiclient"))
+		GTEST_SKIP() << "Requires the linked desktop client";
+	ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery("lan-ci-staged"));
 }
 
 #endif
@@ -4408,7 +4433,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 		const std::vector<JoinGuest *> transferGuests{&firstTransfer, &secondGuest};
 		const std::vector<fs::path> receivedPaths{isolated / "first.zip", isolated / "second.zip"};
-		const std::vector<fs::path> guestDataPaths{isolated / "guest-first", isolated / "guest-second"};
+		const std::vector<fs::path> guestDataPaths{isolated / "guest-first" / "vcmi", isolated / "guest-second" / "vcmi"};
 		std::vector<std::ofstream> outputs(transferGuests.size());
 		std::vector<std::uint64_t> receivedBytes(transferGuests.size(), 0);
 		for(std::size_t i = 0; i < transferGuests.size(); ++i)
@@ -4663,6 +4688,22 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		secondGuest.connection->close();
 		network->getContext().restart();
 		network->getContext().run_for(std::chrono::seconds(2));
+#if defined(__linux__) && !defined(VCMI_MOBILE)
+		if(std::string(requiredMod) == "lan-ci-fixture" && secondMod
+			&& std::string(secondMod) == "lan-ci-extra" && !std::getenv("VCMI_LAN_TEST_GUI_CLIENT"))
+		{
+			// Start the linked desktop client using the very cache populated by
+			// the first live TCP downloader, with no installed copy of this root.
+			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
+				requiredMod, guestDataPaths.front(), archive.sha256));
+			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+				missing, expected, guestDataPaths.front());
+			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());
+			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(requiredMod));
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::milliseconds(250));
+		}
+#endif
 	}
 
 	PreviewGuest afterJoin(true);
