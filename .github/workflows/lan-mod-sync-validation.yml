@@ -2,6 +2,11 @@ name: LAN Mod Sync - Linux validation
 
 on:
   workflow_dispatch:
+    inputs:
+      full_ctest:
+        description: Run the broader CTest release gate after the LAN suite
+        type: boolean
+        default: false
   push:
     branches:
       - feature/lan-mod-sync-and-web-roadmap
@@ -135,6 +140,8 @@ jobs:
             ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role host --workspace "$HOME/lan-acceptance-host"
             ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest"
           Finish the first match; save the host server log before restarting it.
+          After the guest exits, record its first restoration before the second match:
+            ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest" --verify-only --expected-sha256 HOST_DIGEST --record-first
           Reuse the same host/guest workspaces for the second match and save its log.
           On the guest, copy both host logs and check the printed host digest:
             ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest" --verify-only --expected-sha256 HOST_DIGEST --first-host-log first.log --repeat-host-log repeat.log
@@ -400,6 +407,50 @@ jobs:
           path: ${{ runner.temp }}/lan-gui-kit.tar.gz
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
+
+      - name: Select optional broader release validation
+        id: full-ctest
+        shell: bash
+        env:
+          FULL_CTEST_REQUESTED: ${{ inputs.full_ctest }}
+        run: |
+          set -euo pipefail
+          if [[ "$FULL_CTEST_REQUESTED" == true ]] || {
+            [[ "$GITHUB_EVENT_NAME" == push ]] &&
+              grep -Fxq 'Full-CTest: yes' .github/lan-mod-sync-validation-trigger.txt;
+          }; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run broader CTest release gate
+        if: steps.full-ctest.outputs.enabled == 'true'
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/full-ctest-config"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/full-ctest-cache"
+          export SDL_AUDIODRIVER=dummy
+          # The dedicated LAN suite above already exercises the external host.
+          # Run the complete registered suite with its ordinary test environment.
+          # Keep this serial: individual tests share a runtime data directory.
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x720x24' \
+            ctest --preset linux-gcc-test --no-tests=error --parallel 1 --timeout 120 \
+              --output-on-failure --output-junit "$RUNNER_TEMP/lan-full-ctest.xml" \
+              --output-log "$RUNNER_TEMP/lan-full-ctest.log"
+
+      - name: Preserve broader CTest results
+        if: always() && steps.full-ctest.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-full-ctest-results
+          path: |
+            ${{ runner.temp }}/lan-full-ctest.xml
+            ${{ runner.temp }}/lan-full-ctest.log
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Preserve configure/build logs for debugging

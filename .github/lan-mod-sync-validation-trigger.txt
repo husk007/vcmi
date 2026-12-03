@@ -1,1 +1,2 @@
-Checkpoint after 341a040d318ec7794dd73068510e6d8053bfe6eb: compile and package the mixed installed-disabled plus downloaded root/submod two-GUI repeat acceptance scenario. GUI runtime still requires owned assets.
+Checkpoint after e2dea959696c3fc39131e91655895df00712d565: validate first-round restoration evidence and publish the updated Linux kit; execute the broader CTest M0 release gate on the same build. Licensed GUI play remains a separate gate.
+Full-CTest: yes
