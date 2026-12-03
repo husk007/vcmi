@@ -1,1 +1,1 @@
-Checkpoint after 941d7a8cc27e03c5e25ecb25743dce54806e4674: exercise two installed-only LAN joins and exact restoration before the map-enabled gameplay test exits.
+Checkpoint after 2b4401efe101c85b18466fd9fa9c1f2997d8e0d5: exercise a real desktop guest mounting the verified ZIP downloaded from the live VCMI host, crash recovery and cache reuse before the gameplay path.
