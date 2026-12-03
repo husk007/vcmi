@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Exercise the existing LAN integration suite on Windows with isolated host and guest data."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+from lan_gui_acceptance import write_fixture_mods
+from lan_mod_share import active_mod_roots, publish
+
+
+def configure_paths(binaries: Path, data: Path):
+    # Windows resolves dirs.json relative to each executable, not XDG variables.
+    config = data / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    (binaries / "config" / "dirs.json").write_text(json.dumps({
+        "userDataPath": str(data),
+        "userConfigPath": str(config),
+        "userCachePath": str(data / "cache"),
+        "userLogsPath": str(data / "logs"),
+        "userSavePath": str(data / "Saves"),
+    }), encoding="utf-8")
+    return config
+
+
+def run_test(binaries: Path, reports: Path, name: str, pattern: str, env: dict):
+    report = reports / (name + ".xml")
+    with (reports / (name + ".log")).open("w", encoding="utf-8") as output:
+        subprocess.run([
+            str(binaries / "vcmitest.exe"), "--gtest_filter=" + pattern,
+            "--gtest_color=no", "--gtest_output=xml:" + str(report),
+        ], cwd=binaries, env=env, stdout=output, stderr=subprocess.STDOUT,
+           timeout=600, check=True)
+    return ET.parse(report).getroot()
+
+
+def run(args):
+    binaries = args.binaries.resolve(strict=True)
+    archive = args.archive.resolve(strict=True)
+    workspace = args.workspace.resolve()
+    workspace.mkdir(parents=True)
+    reports = workspace / "reports"
+    reports.mkdir()
+    guest_data = workspace / "guest"
+    guest_data.mkdir()
+
+    # Use only the same public fixture as the Linux validation. Never publish
+    # or upload this game's resource files as LAN packages or CI artifacts.
+    subprocess.run(["7z", "x", "-y", str(archive), "-o" + str(guest_data)],
+                   check=True, timeout=300)
+    write_fixture_mods(guest_data)
+    for name in ("config", "Mods", "scripts"):
+        if not (binaries / name).exists():
+            shutil.copytree(Path(name).resolve(strict=True), binaries / name)
+
+    host_data = workspace / "host"
+    shutil.copytree(guest_data, host_data)
+    host_bin = workspace / "host-bin"
+    # Separate executable directories are necessary for independent dirs.json.
+    shutil.copytree(binaries, host_bin, ignore=shutil.ignore_patterns(
+        "*.pdb", "*.lib", "*.exp", "*.ilk", "vcmitest.exe", "test"))
+    guest_config = configure_paths(binaries, guest_data)
+    host_config = configure_paths(host_bin, host_data)
+    settings_path = host_config / "modSettings.json"
+    settings = {
+        "activePreset": "default",
+        "presets": {"default": {
+            "mods": ["vcmi", "lan-ci-fixture", "lan-ci-extra"],
+            "settings": {"lan-ci-extra": {"units": True}},
+        }},
+    }
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    for root in active_mod_roots(settings_path):
+        zip_path, _, _ = publish(root, host_data / "Mods", host_data)
+        if zip_path.stat().st_size <= 65536:
+            raise RuntimeError(f"Expected a multi-chunk fixture: {zip_path}")
+
+    # The independent server must load the same test entities as vcmitest.
+    shutil.copytree(binaries / "test" / "testdata" / "vcmi-test",
+                    host_data / "Mods" / "vcmi-test")
+    settings["presets"]["default"]["mods"].append("vcmi-test")
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("VCMI_LAN_TEST_")}
+    env["SDL_AUDIODRIVER"] = "dummy"
+    with (reports / "client-help.log").open("w", encoding="utf-8") as output:
+        subprocess.run([str(binaries / "VCMI_client.exe"), "--help"],
+                       cwd=binaries, env=env, stdout=output,
+                       stderr=subprocess.STDOUT, timeout=60, check=True)
+
+    run_test(binaries, reports, "generated-map",
+             "TinyH3MBuilderTest.ThreeHumanLanStartMap", env)
+    maps = list((guest_data / "cache").rglob("LanThreeHumanStartMap.h3m"))
+    if len(maps) != 1 or maps[0].stat().st_size == 0:
+        raise RuntimeError("The real vcmitest did not generate the LAN map")
+    for data in (guest_data, host_data):
+        (data / "Maps").mkdir(exist_ok=True)
+        shutil.copyfile(maps[0], data / "Maps" / maps[0].name)
+
+    port = "3030"
+    env.update({
+        "VCMI_LAN_TEST_SERVER_HOST": "127.0.0.1",
+        "VCMI_LAN_TEST_SERVER_PORT": port,
+        "VCMI_LAN_TEST_REQUIRED_MOD": "lan-ci-fixture",
+        "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
+        "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
+        "VCMI_LAN_TEST_START_MAP": "MAPS/LANTHREEHUMANSTARTMAP.H3M",
+    })
+    with (reports / "host.log").open("w", encoding="utf-8") as output:
+        host = subprocess.Popen([str(host_bin / "VCMI_server.exe"), "--port", port],
+                                cwd=host_bin, env=env, stdout=output,
+                                stderr=subprocess.STDOUT)
+        try:
+            # Do not probe by TCP: a connection without players can stop the host.
+            time.sleep(10)
+            if host.poll() is not None:
+                raise RuntimeError(f"Real Windows server exited: {host.returncode}")
+            result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
+            test = next((case for case in result.iter("testcase")
+                         if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"), None)
+            if test is None or test.find("skipped") is not None or test.find("failure") is not None:
+                raise RuntimeError("Required independent-host integration test did not pass")
+        finally:
+            if host.poll() is None:
+                host.terminate()
+                host.wait(timeout=30)
+    for log in (host_data / "logs").glob("*.txt"):
+        shutil.copyfile(log, reports / (log.stem + ".log"))
+    print("Windows headless LAN integration completed; GUI/device LAN acceptance remains open.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binaries", type=Path, required=True)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--workspace", type=Path, required=True)
+    run(parser.parse_args())

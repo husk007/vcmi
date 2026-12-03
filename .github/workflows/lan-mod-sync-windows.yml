@@ -1,0 +1,107 @@
+name: LAN Mod Sync - Windows validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/lan-mod-sync-and-web-roadmap
+    paths:
+      - .github/workflows/lan-mod-sync-windows.yml
+      - .github/lan-mod-sync-windows-trigger.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lan-mod-sync-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    if: github.ref == 'refs/heads/feature/lan-mod-sync-and-web-roadmap'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    env:
+      VCMI_ENABLE_LTO: 'OFF'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out VCMI and pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Detect Visual Studio
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $version = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationVersion
+          "MSBUILD_VS_VERSION=$(($version -split '\.')[0])" >> $env:GITHUB_ENV
+          $installPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+          $process = Start-Process -FilePath $installer -ArgumentList "modify --installPath `"$installPath`" --add Microsoft.VisualStudio.Component.VC.v142.x86.x64 --quiet --norestart" -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) { throw "MSVC v142 installer returned $($process.ExitCode)" }
+
+      - name: Set up MSVC v142 x64
+        uses: step-security/msvc-dev-cmd@main
+        with:
+          arch: x64
+          toolset: '14.29'
+
+      - name: Restore pinned VCMI Conan dependencies
+        run: |
+          set -euo pipefail
+          pipx install conan
+          source CI/install_conan_dependencies.sh dependencies-windows-x64
+          conan profile detect
+          conan install . --output-folder=conan-generated --build=never \
+            --profile=dependencies/conan_profiles/msvc-x64 \
+            --conf="tools.cmake.cmaketoolchain:generator=Ninja" \
+            --conf="tools.microsoft.msbuild:vs_version=${MSBUILD_VS_VERSION}" \
+            -s "&:build_type=RelWithDebInfo" -o "&:target_pre_windows10=True"
+          sed 's#/[^/]*$##' conan-generated/_runtime_libs.txt | sort -u >> "$GITHUB_PATH"
+
+      - name: Set up compiler cache
+        uses: step-security/ccache-action@v1
+        with:
+          variant: sccache
+          key: lan-msvc-x64-${{ github.ref_name }}
+          restore-keys: lan-msvc-x64-
+          max-size: '5G'
+          create-symlink: false
+
+      - name: Configure real Windows client, server and vcmitest
+        run: |
+          cmake --preset windows-msvc-ninja-release \
+            -DENABLE_TEST=ON -DENABLE_MMAI=OFF -DENABLE_DISCORD=OFF \
+            -DENABLE_EDITOR=OFF -DENABLE_LAUNCHER=OFF -DENABLE_PCH=OFF \
+            -DENABLE_STRICT_COMPILATION=OFF -DENABLE_DEBUG_CONSOLE=ON \
+            -DENABLE_COPY_CONAN_RUNTIME_DLLS=ON
+
+      - name: Build actual Windows executables
+        run: cmake --build --preset windows-msvc-ninja-release --target vcmiclient vcmiserver vcmitest --parallel 2
+
+      - name: Prepare the public VCMI test data
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/vcmi-mods/vcmi-test-data/releases/download/v2.0/heroes3.7z \
+            --output "$RUNNER_TEMP/heroes3.7z"
+
+      - name: Run real Windows host and guest integration tests
+        shell: pwsh
+        run: |
+          python utils/lan_windows_validation.py --binaries out/build/windows-msvc-ninja-release/bin --archive "$env:RUNNER_TEMP/heroes3.7z" --workspace "$env:RUNNER_TEMP/lan-windows-test"
+
+      - name: Publish test reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-windows-validation-evidence
+          path: |
+            ${{ runner.temp }}/lan-windows-test/reports/*.log
+            ${{ runner.temp }}/lan-windows-test/reports/*.xml
+          if-no-files-found: warn
+          retention-days: 7
