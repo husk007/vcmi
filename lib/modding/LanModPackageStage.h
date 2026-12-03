@@ -70,10 +70,11 @@ inline std::optional<std::filesystem::path> stageVerifiedArchive(
 		return rejectArchive(rootId, digest, "invalid root mod ID");
 	const auto cached = LanModArchiveCache::findVerifiedArchive(userData, rootId, digest);
 	const auto identity = LanModArchiveCache::archivePath(userData, rootId, digest);
-	if(!cached || !identity)
+	const auto data = LanModArchiveCache::persistentDataPath(userData);
+	if(!cached || !identity || !data)
 		return rejectArchive(rootId, digest, "no verified archive in the cache");
 
-	const fs::path parent = userData / "lan-mod-staged" / identity->parent_path().filename();
+	const fs::path parent = *data / "lan-mod-staged" / identity->parent_path().filename();
 	const fs::path finalRoot = parent / std::string(digest);
 	const fs::path modFolder = finalRoot / "Mods" / std::string(rootId);
 	std::error_code error;

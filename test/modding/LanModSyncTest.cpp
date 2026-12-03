@@ -559,6 +559,21 @@ TEST(LanModSyncTest, VerifiedCachedZipStagesSideBySideWithoutTouchingPrivateMod)
 	ASSERT_TRUE(makeZip(good, "hostmod/mod.json"));
 	const auto digest = ModArchiveDigest::sha256File(good, LanModArchiveCache::maxArchiveBytes);
 	ASSERT_TRUE(digest);
+#ifdef _WIN32
+	// Exercise cache publication and ZIP extraction beyond the legacy Win32 path limit.
+	const auto longGuest = base / std::string(110, 'l');
+	const auto longData = LanModArchiveCache::persistentDataPath(longGuest);
+	ASSERT_TRUE(longData);
+	const auto cleanupLongGuest = vstd::makeScopeGuard([&](){ std::error_code ec; fs::remove_all(*longData, ec); });
+	const auto longCached = LanModArchiveCache::publishVerifiedArchive(longGuest, "hostmod", *digest, good);
+	ASSERT_TRUE(longCached);
+	EXPECT_GT(longCached->native().size(), static_cast<std::size_t>(MAX_PATH));
+	EXPECT_EQ(LanModArchiveCache::findVerifiedArchive(longGuest, "hostmod", *digest), longCached);
+	EXPECT_EQ(LanModArchiveCache::publishVerifiedArchive(longGuest, "hostmod", *digest, good), longCached);
+	const auto longStaged = LanModPackageStage::stageVerifiedArchive(longGuest, "hostmod", *digest);
+	ASSERT_TRUE(longStaged);
+	EXPECT_TRUE(fs::is_regular_file(*longStaged / "mod.json"));
+#endif
 	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(base / "guest", "hostmod", *digest, good));
 	const auto staged = LanModPackageStage::stageVerifiedArchive(base / "guest", "hostmod", *digest);
 	ASSERT_TRUE(staged);

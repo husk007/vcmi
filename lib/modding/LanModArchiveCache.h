@@ -44,6 +44,34 @@ inline bool isAllowedArchiveSize(const std::filesystem::path & archive)
     return !error && size > 0 && size <= maxArchiveBytes;
 }
 
+/// Keep cache and staging paths usable by Win32 even beyond MAX_PATH.
+inline std::optional<std::filesystem::path> persistentDataPath(const std::filesystem::path & userDataPath)
+{
+    if(userDataPath.empty())
+        return std::nullopt;
+#ifdef _WIN32
+    // Extended-length paths must be absolute and use backslashes, not dot components.
+    auto path = userDataPath;
+    path.make_preferred();
+    if(path.native().starts_with(L"\\\\?\\"))
+        return path;
+    std::error_code error;
+    path = std::filesystem::absolute(path, error);
+    if(error)
+        return std::nullopt;
+    path = path.lexically_normal();
+    path.make_preferred();
+    const auto & native = path.native();
+    if(native.starts_with(L"\\\\.\\"))
+        return std::nullopt;
+    if(native.starts_with(L"\\\\"))
+        return std::filesystem::path(L"\\\\?\\UNC\\" + native.substr(2));
+    return std::filesystem::path(L"\\\\?\\" + native);
+#else
+    return userDataPath;
+#endif
+}
+
 /// Cache path for a canonical root mod ID and archive digest, below the persistent user data directory.
 inline std::optional<std::filesystem::path> archivePath(const std::filesystem::path & userDataPath,
     std::string_view rootModId, std::string_view expectedSha256)
@@ -66,7 +94,10 @@ inline std::optional<std::filesystem::path> archivePath(const std::filesystem::p
         archiveName.push_back(hex[ModArchiveDigest::hexDigit(digit)]);
     archiveName += ".zip";
 
-    return userDataPath / "lan-mod-archives" / identity.finish() / archiveName;
+    const auto data = persistentDataPath(userDataPath);
+    if(!data)
+        return std::nullopt;
+    return *data / "lan-mod-archives" / identity.finish() / archiveName;
 }
 
 /// Cache metadata must not follow symlinks outside the user's persistent archive store.
@@ -81,7 +112,7 @@ inline std::optional<std::filesystem::path> findVerifiedArchive(const std::files
     std::string_view rootModId, std::string_view expectedSha256)
 {
     const auto candidate = archivePath(userDataPath, rootModId, expectedSha256);
-    if(!candidate || !isTrustedCacheDirectory(userDataPath / "lan-mod-archives")
+    if(!candidate || !isTrustedCacheDirectory(candidate->parent_path().parent_path())
         || !isTrustedCacheDirectory(candidate->parent_path())
         || !isAllowedArchiveSize(*candidate)
         || !ModArchiveDigest::matchesFileSha256(*candidate, expectedSha256, maxArchiveBytes))
@@ -321,7 +352,7 @@ inline std::optional<std::filesystem::path> publishVerifiedArchive(const std::fi
         return existing;
 
     std::error_code error;
-    const auto cacheRoot = userDataPath / "lan-mod-archives";
+    const auto cacheRoot = destination->parent_path().parent_path();
     // Reject linked cache roots before creating the mod-specific directory.
     std::filesystem::create_directories(cacheRoot, error);
     if(error)
@@ -347,8 +378,8 @@ inline std::optional<std::filesystem::path> publishVerifiedArchive(const std::fi
     if(error && error != std::errc::no_such_file_or_directory)
         return std::nullopt;
 
-    std::filesystem::path temporary = *destination;
-    temporary += "." + LanRelaunchToken::generate() + ".part";
+    // A sibling temporary name does not repeat the digest in an already deep path.
+    const auto temporary = destination->parent_path() / (".part-" + LanRelaunchToken::generate());
     error.clear();
     const bool copied = detail::copyStagedArchiveBounded(stagedArchive, temporary, maxArchiveBytes);
     if(!copied)

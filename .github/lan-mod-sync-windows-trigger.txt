@@ -1,0 +1,3 @@
+Checkpoint: Windows archive publication regression after CI #47200950159
+Base: e469f15f1645a076aa376af898c4b8268dfdbbb4
+Validate real Windows host/guest LAN cache publication, reuse and staging; include pending M1/M2 action alignment.
