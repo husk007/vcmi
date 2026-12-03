@@ -5077,6 +5077,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_TRUE(resumedConnection.notifiedGameplayTurns.contains(firstPlayer));
 			EXPECT_TRUE(playingConcurrentPlayer.notifiedGameplayTurns.contains(firstPlayer));
 
+			// Keep the started game idle across two 10-second TCP heartbeat intervals
+			// before sending gameplay requests. A prepared guest must not stall when
+			// the player spends time reading the map before taking the first turn.
+			const auto idleDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(22);
+			while(std::chrono::steady_clock::now() < idleDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(100));
+				ASSERT_FALSE(resumedConnection.disconnected) << "Prepared guest disconnected during gameplay idle";
+				ASSERT_FALSE(playingConcurrentPlayer.disconnected) << "Second guest disconnected during gameplay idle";
+			}
+
 			// A live turn must accept an actual gameplay request, not just broadcast
 			// a turn-start packet. Prefer the relaunched guest when its turn is active.
 			struct ActiveTurnClient
