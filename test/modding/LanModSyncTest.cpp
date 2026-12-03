@@ -4750,6 +4750,50 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};
+	// The map-enabled CI path returns after gameplay, so exercise a complete
+	// installed-only join and rollback before the second join starts the match.
+	{
+		ModsPresetState firstPreparation(true);
+		firstPreparation.prepareInstalledOnlyLanSession(localOnly, savedHost);
+		const auto firstToken = LanRelaunchToken::generate();
+		firstPreparation.prepareControlledRelaunch(firstToken);
+		ModManager firstManager(JsonNode(), true, {}, firstToken);
+		const auto firstTarget = firstManager.consumeLanRejoinTarget();
+		ASSERT_TRUE(firstTarget.has_value());
+		EXPECT_TRUE(localOnly.matchesResolvedHostMods(syncedMods->mods, firstManager.getActiveMods()));
+		EXPECT_TRUE(localOnly.downloadOrUpdate.empty());
+		EXPECT_TRUE(localOnly.reuseCachedArchive.empty());
+
+		PreviewGuest firstPreview(true);
+		network->getContext().restart();
+		network->connectToRemote(firstPreview, firstTarget->hostname, firstTarget->port);
+		network->getContext().run_for(std::chrono::seconds(4));
+		ASSERT_TRUE(firstPreview.error.empty()) << firstPreview.error;
+		const auto * firstLobby = dynamic_cast<LobbyModSyncPreview *>(firstPreview.response.get());
+		ASSERT_NE(firstLobby, nullptr);
+		ASSERT_TRUE(firstLobby->acceptingPlayers);
+		EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(firstLobby->mods, firstLobby->archives),
+			firstTarget->approvedHostModsSha256);
+		firstPreview.connection->close();
+
+		JoinGuest firstPreparedConnection;
+		network->getContext().restart();
+		network->connectToRemote(firstPreparedConnection, firstTarget->hostname, firstTarget->port);
+		network->getContext().run_for(std::chrono::seconds(4));
+		ASSERT_TRUE(firstPreparedConnection.joined) << firstPreparedConnection.error;
+		EXPECT_EQ(firstPreparedConnection.assignedHostId, originalHostId);
+		firstPreparedConnection.connection->close();
+		network->getContext().restart();
+		network->getContext().run_for(std::chrono::seconds(2));
+
+		firstManager.restoreLanSession();
+		ModsPresetState firstRestored(true);
+		EXPECT_EQ(firstRestored.getActivePreset(), personalName);
+		EXPECT_EQ(firstRestored.exportCurrentPreset().toCompactString(), personalPreset);
+		EXPECT_EQ(firstRestored.getAllPresets(), personalPresets);
+		EXPECT_EQ(firstRestored.getActiveMods(), personalMods);
+	}
+
 	beforeRelaunch.prepareInstalledOnlyLanSession(localOnly, savedHost);
 	const auto token = LanRelaunchToken::generate();
 	beforeRelaunch.prepareControlledRelaunch(token);

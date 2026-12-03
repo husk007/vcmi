@@ -1,1 +1,1 @@
-Checkpoint after 0de008a9a84ddccf73ed16a2c83099c03a5e0d7a: validate stale archive reconnect before host registration and continued real LAN gameplay after two TCP heartbeat intervals.
+Checkpoint after 941d7a8cc27e03c5e25ecb25743dce54806e4674: exercise two installed-only LAN joins and exact restoration before the map-enabled gameplay test exits.
