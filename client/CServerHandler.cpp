@@ -1753,7 +1753,6 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	roomDescription.playerLimit = canPreviewLocalPreparation ? extendedPreview->humanPlayerSlots : 0;
 	roomDescription.modList = pack.mods;
 	roomDescription.hostAccountDisplayName = pack.hostAccountDisplayName;
-	roomDescription.description = "";
 
 	for(const auto & name : pack.participantNames)
 	{
@@ -1766,6 +1765,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	const LanRejoinTarget selectedHost{serverHostname, serverPort, canPreviewLocalPreparation,
 		localPlayerNames, screenType == ESelectionScreen::loadGame,
 		canPreviewLocalPreparation ? ModVerificationInfo::fingerprintLanHostOffer(hostMods, hostArchives) : std::string{}};
+	roomDescription.description = selectedHost.displayEndpoint();
+	const std::string hostIdentity = pack.hostAccountDisplayName.empty() ? roomDescription.description
+		: pack.hostAccountDisplayName + " (" + roomDescription.description + ")";
 	if(canPreviewLocalPreparation)
 	{
 		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
@@ -1843,14 +1845,14 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				ENGINE->windows().popWindows(1);
 		},
 		canPreviewLocalPreparation, hostArchives,
-		[this, hostMods, hostArchives]()
+		[this, hostMods, hostArchives, hostIdentity]()
 		{
 			const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
 			const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
 				std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 			const auto bytes = ModVerificationInfo::estimateUncachedArchiveBytes(available, hostArchives);
 			std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadConsent")
-				+ "\n" + std::to_string((bytes + 1023) / 1024) + " KiB";
+				+ "\n" + hostIdentity + "\n" + std::to_string((bytes + 1023) / 1024) + " KiB";
 			// Trust approval must identify the actual host packages, not just their combined size.
 			// Include cached archives too: a cache hit alone does not authorize first-time execution.
 			for(const auto & description : ModVerificationInfo::describeLanArchiveConsent(hostMods, available, hostArchives))

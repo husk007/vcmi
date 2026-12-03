@@ -19,4 +19,10 @@ struct LanRejoinTarget
 	std::vector<std::string> playerNames{};
 	bool loadGame = false;
 	std::string approvedHostModsSha256{};
+
+	std::string displayEndpoint() const
+	{
+		return (hostname.find(':') == std::string::npos ? hostname : "[" + hostname + "]")
+			+ ":" + std::to_string(port);
+	}
 };

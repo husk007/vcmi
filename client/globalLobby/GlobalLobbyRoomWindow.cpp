@@ -226,9 +226,14 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	if(!roomDescription.description.empty())
 	{
 		MetaString subtitleText;
-		subtitleText.appendTextID("vcmi.lobby.preview.subtitle");
-		subtitleText.replaceRawString(roomDescription.description);
-		subtitleText.replaceRawString(roomDescription.hostAccountDisplayName);
+		if(roomDescription.hostAccountDisplayName.empty())
+			subtitleText.appendRawString(roomDescription.description);
+		else
+		{
+			subtitleText.appendTextID("vcmi.lobby.preview.subtitle");
+			subtitleText.replaceRawString(roomDescription.description);
+			subtitleText.replaceRawString(roomDescription.hostAccountDisplayName);
+		}
 
 		labelSubtitle = std::make_shared<CLabel>( pos.w / 2, 40, FONT_MEDIUM, ETextAlignment::CENTER, Colors::YELLOW, subtitleText.toString(&GAME->translator()), 400);
 	}

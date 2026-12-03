@@ -32,6 +32,7 @@
 #include "../../lib/modding/AtomicModSettings.h"
 #include "../../lib/modding/LanModRecoveryJournal.h"
 #include "../../lib/modding/LanRelaunchToken.h"
+#include "../../lib/modding/LanRejoinTarget.h"
 #include "../../lib/modding/LanRelaunchTokenFormat.h"
 #include "../../clientapp/LanRelaunchProcess.h"
 #include "../../lib/modding/ModArchiveDigest.h"
@@ -452,6 +453,12 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	ASSERT_NE(optInPreview, nullptr);
 	EXPECT_EQ(legacyPreview->mods.size(), 1);
 	EXPECT_EQ(legacyPreview->mods.at("hostmod").version, CModVersion(1, 2, 3));
+	EXPECT_EQ(optInPreview->hostAccountDisplayName, "LAN host");
+	EXPECT_EQ(optInPreview->hostAccountDisplayName, legacyPreview->hostAccountDisplayName);
+	EXPECT_EQ(optInPreview->participantNames, legacyPreview->participantNames);
+	const LanRejoinTarget selectedHost{"127.0.0.1", port, true};
+	EXPECT_EQ(selectedHost.displayEndpoint(), "127.0.0.1:" + std::to_string(port));
+	EXPECT_EQ((LanRejoinTarget{"::1", port, true}).displayEndpoint(), "[::1]:" + std::to_string(port));
 	EXPECT_EQ(optInPreview->mods.size(), legacyPreview->mods.size());
 	EXPECT_EQ(optInPreview->mods.at("hostmod").name, legacyPreview->mods.at("hostmod").name);
 	EXPECT_EQ(optInPreview->mods.at("hostmod").version, legacyPreview->mods.at("hostmod").version);
