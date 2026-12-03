@@ -1,1 +1,1 @@
-Checkpoint after 04078fa3315f8b579a0c2102feea9d2f0e6ab880: validate preview disconnect before host registration and silent archive-only departure, then continue real LAN gameplay.
+Checkpoint after 0de008a9a84ddccf73ed16a2c83099c03a5e0d7a: validate stale archive reconnect before host registration and continued real LAN gameplay after two TCP heartbeat intervals.
