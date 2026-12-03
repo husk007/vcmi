@@ -12,7 +12,7 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
-                                      verify_manual_host_transfers)
+                                      verify_manual_host_transfers, verify_android_evidence)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -224,6 +224,62 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             verify_manual_host_transfers(first, repeat, digest, 65659)
         with self.assertRaisesRegex(ValueError, "separate files"):
             verify_manual_host_transfers(first, first, digest, 65659)
+
+    def test_android_evidence_checks_both_restorations_and_actual_transfer(self):
+        data = self.base / "android-data"
+        (data / "Mods").mkdir(parents=True)
+        (data / "config").mkdir()
+        settings = {"activePreset": "personal", "presets": {
+            "personal": {"mods": ["vcmi", "private"], "settings": {"private": {"units": False}}},
+            "alternate": {"mods": ["vcmi", "installed"], "settings": {}}
+        }}
+        baseline = self.base / "before.json"
+        restored = self.base / "first-restored.json"
+        repeat_settings = data / "config" / "modSettings.json"
+        for path in (baseline, restored, repeat_settings):
+            path.write_text(json.dumps(settings))
+        root = "android-fixture"
+        payload = b"actual archive bytes"
+        digest = hashlib.sha256(payload).hexdigest()
+        folder = data / "lan-mod-archives" / hashlib.sha256(root.encode()).hexdigest()
+        folder.mkdir(parents=True)
+        archive = folder / (digest + ".zip")
+        archive.write_bytes(payload)
+        first_log = self.base / "first.log"
+        repeat_log = self.base / "repeat.log"
+        offer = f"LAN archive offer: root={root} sha256={digest}\n"
+        chunk = f"LAN archive payload: root={root} sha256={digest} bytes={len(payload)}\n"
+        first_log.write_text(offer + chunk)
+        repeat_log.write_text(offer)
+
+        def verify():
+            return verify_android_evidence(data, baseline, restored, first_log, repeat_log, root, digest)
+
+        evidence = verify()
+        self.assertTrue(evidence["preset_restored_after_both_rounds"])
+        self.assertEqual(evidence["first_host_payload_bytes"], len(payload))
+        self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
+        self.assertEqual(evidence["sha256"], digest)
+        repeat_log.write_text(offer + chunk)
+        with self.assertRaisesRegex(ValueError, "0 repeat payload"):
+            verify()
+        repeat_log.write_text(offer)
+        settings["presets"]["personal"]["settings"]["private"]["units"] = True
+        restored.write_text(json.dumps(settings))
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            verify()
+        restored.write_bytes(baseline.read_bytes())
+        archive.write_bytes(b"corrupted")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            verify()
+        archive.write_bytes(payload)
+        (data / "Mods" / root).mkdir()
+        with self.assertRaisesRegex(ValueError, "private installed Mods"):
+            verify()
+        (data / "Mods" / root).rmdir()
+        with self.assertRaisesRegex(ValueError, "three separate"):
+            verify_android_evidence(data, baseline, baseline, first_log, repeat_log, root, digest)
+        self.assertEqual(verify(), evidence)
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):
         (self.owned / "Data" / "H3sprite.lod").unlink()
