@@ -28,8 +28,9 @@ Older runs repeatedly failed `git ls-remote` in the task's local container becau
 
 ## Next executable tasks
 
-1. M2/M5: Android ARM64 [CI #46998477207](https://github.com/husk007/vcmi/actions/runs/46998477207) passed on `fe1d63d` (native client, Java, signed APK, app ID and private relaunch activity). [APK kit](https://github.com/husk007/vcmi/actions/runs/46998477207/artifacts/15669797159) expires 2026-12-10 00:16 UTC; BUILD_PASS, not device runtime. The Android connecting-screen Cancel path used the old mobile-only restart guard; now shares the existing platform-aware reload path with lobby disconnects. Synchronous startup rejoin failure also reloads the restored personal mods. CODE_ONLY; Android checkpoint requested. iOS manual restart unchanged.
-2. M5: `utils/lan_gui_acceptance.py --prepare-android-fixture NEW_DIR` generates isolated host/guest overlays; verify first/repeat matches, zero repeat payload, exact restoration, then cancel/interruption during automatic rejoin and verify a personal-mod restart. Full owned assets and two devices still required. Other-branch post-start connection stall is not evidence for this branch.
+1. M2/M5: Android [CI #47023001948](https://github.com/husk007/vcmi/actions/runs/47023001948) passed on `6b2d9f5` (native client, Java, signed ARM64 APK; cancel/failure personal preset reload compiled). [Latest APK kit](https://github.com/husk007/vcmi/actions/runs/47023001948/artifacts/15682160967) expires 2026-12-10 03:24 UTC; BUILD_PASS, not device runtime. iOS manual restart unchanged.
+2. M2/M5: handle remote LAN TCP failure and disconnect after preview but before lobby registration, including host capacity races. Clear pending preview/connection, restore preset and return to menu. Strengthened host refusal test and device acceptance steps; CODE_ONLY. Linux checkpoint requested. Latest APK predates this patch.
+3. M5: use `utils/lan_gui_acceptance.py --prepare-android-fixture NEW_DIR` with owned assets and two devices; verify first/repeat matches, zero repeat payload, exact restoration, cancel/interruption and rejected join. Other-branch post-start stall is not evidence for this branch.
 
 ## Evidence/reporting discipline
 

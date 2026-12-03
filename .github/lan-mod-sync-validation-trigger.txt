@@ -1,2 +1,1 @@
-Checkpoint: 848775d7bedd97b3ee19f88f7d624b87c3b3d034
-Reason: M2/M4 compile no-replace cache/journal publication and guest preparation UI (unlocked verification, cancellation identity and clickable Prepare row). CI #46934721935 passed 106/106 with production archive telemetry on older head; GUI acceptance remains open.
+Checkpoint after 6b2d9f5d58fccd3a08a77878955790df41d2c1ed: validate remote LAN failure between preview and actual registration, real host refusal disconnect regression, and accumulated client relaunch fixes.

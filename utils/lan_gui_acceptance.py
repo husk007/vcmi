@@ -451,7 +451,10 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "during the guest's automatic rejoin, or cancel from the guest's connecting screen.\n"
         "The guest must reload its personal mods without a manual restart, return to its\n"
         "own preset and retain the same cache ZIP. Record the guest process restart and\n"
-        "compare config/modSettings.json with baseline.json.\n",
+        "compare config/modSettings.json with baseline.json.\n"
+        "If a host becomes full after the preview, the guest must leave the connecting\n"
+        "screen on registration rejection, restore its personal preset and be able to\n"
+        "select a host again. Verify the same behavior if TCP fails after preview.\n",
         encoding="utf-8")
     return evidence
 

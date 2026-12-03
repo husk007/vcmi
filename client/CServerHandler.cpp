@@ -332,12 +332,13 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			return;
 		}
 		setState(EClientState::NONE);
-		if(lobbyPreviewMode)
+		if(lobbyPreviewMode || (serverMode == EServerMode::LOCAL && loadMode == ELoadMode::MULTI && !hotseatMode))
 		{
-			// A failed TCP preview must not leave a blocked Join screen behind.
+			// Both the preview and the subsequent registration use the connecting screen.
 			lobbyPreviewMode = false;
 			lobbyPreviewCapabilityAdvertised = false;
 			lobbyPreviewAutoJoinAfterRelaunch = false;
+			lobbyPreviewExpectedHostModsSha256.clear();
 			onLobbyPreviewJoin = {};
 			if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 				ENGINE->windows().popWindows(1);
@@ -1234,6 +1235,10 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		return;
 	}
 
+	const bool pendingRemoteLanJoin = getState() == EClientState::CONNECTING
+		&& !isServerLocal() && serverMode == EServerMode::LOCAL
+		&& loadMode == ELoadMode::MULTI && !hotseatMode;
+
 	waitForServerShutdown();
 
 	if(getState() == EClientState::DISCONNECTING)
@@ -1249,14 +1254,16 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		finishLanArchiveDownload(false, false, true);
 		return;
 	}
-	if(lobbyPreviewMode)
+	if(lobbyPreviewMode || pendingRemoteLanJoin)
 	{
-		// The query connection has no game lobby screen. An unexpected disconnect
-		// must not dispatch LobbyClientDisconnected to a nonexistent lobby.
-		// Restore a temporary mod preset if a post-relaunch preview has failed.
+		// A host can reject registration after a successful preview (e.g. the last
+		// seat was taken). No lobby exists until LobbyClientConnected arrives.
+		if(!lobbyPreviewMode)
+			logNetwork->warn("LAN join disconnected before lobby registration: %s", errorMessage);
 		lobbyPreviewMode = false;
 		lobbyPreviewCapabilityAdvertised = false;
 		lobbyPreviewAutoJoinAfterRelaunch = false;
+		lobbyPreviewExpectedHostModsSha256.clear();
 		onLobbyPreviewJoin = {};
 		logicConnection.reset();
 		networkConnection.reset();
@@ -1270,7 +1277,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 			}
 			catch(const std::exception & e)
 			{
-				logNetwork->error("Unable to restore LAN mod preset after preview disconnection: %s", e.what());
+				logNetwork->error("Unable to restore LAN mod preset after pre-lobby disconnection: %s", e.what());
 			}
 		}
 		if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())

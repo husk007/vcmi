@@ -4824,7 +4824,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->getContext().restart();
 				network->connectToRemote(overflow, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_NE(overflow.connection, nullptr) << "Overflow guest never reached the host TCP registration";
 				EXPECT_FALSE(overflow.joined) << "Full mapped lobby accepted a fourth player";
+				EXPECT_FALSE(overflow.error.empty()) << "Rejected registration must close the established guest connection";
 
 				PreviewGuest afterRejectedJoin(true);
 				network->getContext().restart();
