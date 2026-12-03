@@ -1,2 +1,2 @@
-Checkpoint after 495c8c4c53bfbd9c4788760e7de6f6e41172e596: fix the incomplete WindowHandler type reported by CI #47179183213; build the client and execute LanModSyncTest.*. Licensed GUI cancellation and play remain separate gates.
+Checkpoint after df5f73b4413f341a073583d6e85ec03ef9f96674: validate latent gameplay submod suppression during LAN installed-only activation and exact preset restoration, together with the recent join eligibility and Windows-path changes.
 Full-CTest: no
