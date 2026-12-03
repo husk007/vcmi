@@ -30,6 +30,23 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Test and prepare isolated Android acceptance profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest utils/test_lan_mod_share.py utils/test_lan_gui_acceptance.py
+          kit="$RUNNER_TEMP/lan-android-kit"
+          mkdir -p "$kit/utils"
+          python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture"
+          cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
+          python3 "$kit/utils/lan_gui_acceptance.py" --help > /dev/null
+          test -z "$(find "$kit" -type l -print -quit)"
+          test -z "$(find "$kit" -type f \( -iname '*.lod' -o -iname '*.snd' -o -iname '*.vid' -o -iname '*.h3c' \) -print -quit)"
+          test -s "$kit/fixture/expected.json"
+          test -s "$kit/fixture/host/config/modSettings.json"
+          test -s "$kit/fixture/guest/config/modSettings.json"
+          test ! -e "$kit/fixture/guest/lan-mod-archives"
+
       - name: Set up Java
         uses: actions/setup-java@v6
         with:
@@ -111,13 +128,23 @@ jobs:
           application ID (is.xyz.vcmi.lanacceptance). Do not use for private data.
           Install the same APK on two ARM64 phones, and import your own licensed
           Heroes III data separately into each test app. No commercial data is bundled.
-          Host: enable LAN mod sync and share only redistributable test mods.
-          Guest: keep one required mod installed but disabled, another absent;
-          save the original preset and submod selections. Join, approve the new
-          mod, check automatic relaunch and play a full match. After disconnect,
-          check exact restoration. Repeat without uninstalling or clearing data;
-          inspect host archive-payload logs for zero transferred archive bytes.
-          Preserve logs and settings evidence (not commercial resources).
+          Follow fixture/README.txt to copy the separate host/guest overlays
+          into fresh acceptance profiles AFTER importing owned game data and
+          stopping the apps. Do not copy these profiles into ordinary VCMI.
+          The host archive is already published; no Python is needed on the host.
+          Use fixture/expected.json for the expected root and digest.
+          Save the guest's initialized modSettings.json as baseline.json, then
+          save first-restored.json after the first match. Preserve the complete
+          host server logs separately as first.log and repeat.log. After the
+          second match copy the guest data needed by the checker (config, Mods
+          and lan-mod-archives) to a local guest-evidence/ directory. Do not copy
+          Data/ or other original game assets.
+          From the extracted kit on a machine with Python 3.11 or newer:
+            python3 utils/lan_gui_acceptance.py --android-data guest-evidence --baseline baseline.json --first-restored first-restored.json --first-host-log first.log --repeat-host-log repeat.log --root-mod-id lan-ci-extra --expected-sha256 HOST_DIGEST
+          Replace HOST_DIGEST with the sha256 in fixture/expected.json.
+          Do not reset the guest cache between matches. A successful evidence
+          check proves preset restoration and recorded archive byte totals only;
+          gameplay and process restarts must be observed separately.
           A verified APK or manifest is not evidence that the game ran on a phone.
           TXT
 
