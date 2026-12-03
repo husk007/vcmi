@@ -146,6 +146,11 @@ jobs:
           On the guest, copy both host logs and check the printed host digest:
             ./run-acceptance.sh --assets-dir "$HOME/.local/share/vcmi" --manual-role guest --workspace "$HOME/lan-acceptance-guest" --verify-only --expected-sha256 HOST_DIGEST --first-host-log first.log --repeat-host-log repeat.log
           The checker validates restoration, cached SHA-256 and archive payload totals.
+          With a fresh guest profile, accept a host archive, then cancel near the end
+          of verification. If the preview has closed, a queued auto-join must not
+          restart the client or close the next screen. Reopen the preview and check
+          that any fully verified archive remains reusable and the personal preset
+          still matches its baseline. Repeat until cancellation wins before rejoin.
           A successful automated round is not proof of a complete LAN match.
           TXT
           test -z "$(find "$kit" -type l -print -quit)"

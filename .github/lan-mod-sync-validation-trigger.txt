@@ -1,2 +1,2 @@
-Checkpoint after e2dea959696c3fc39131e91655895df00712d565: validate first-round restoration evidence and publish the updated Linux kit; execute the broader CTest M0 release gate on the same build. Licensed GUI play remains a separate gate.
-Full-CTest: yes
+Checkpoint after 2b9a33e6a2cb97215b8f6915d228e1b787367eb6 and the queued-join cancellation fix in this commit: compile the host identity preview and cancellation guard; run the committed LAN suite. Licensed GUI cancellation and play remain separate gates.
+Full-CTest: no

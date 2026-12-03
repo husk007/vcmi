@@ -424,7 +424,9 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 
 void GlobalLobbyRoomWindow::joinApprovedLanSession(const std::string & hostFingerprint)
 {
-	if(cachedLanJoinCandidate && cachedLanJoinPrepared && cachedLanHostFingerprint == hostFingerprint)
+	// Popped windows remain alive in WindowHandler::disposed until the next render.
+	if(ENGINE && ENGINE->windows().isTopWindow(this)
+		&& cachedLanJoinCandidate && cachedLanJoinPrepared && cachedLanHostFingerprint == hostFingerprint)
 		onJoin();
 }
 
@@ -438,6 +440,7 @@ bool GlobalLobbyRoomWindow::joinIfCompatible()
 
 void GlobalLobbyRoomWindow::onClose()
 {
+	cachedLanJoinCandidate = false;
 	if(onCancelCallback)
 	{
 		if(lanTransferInProgress)
