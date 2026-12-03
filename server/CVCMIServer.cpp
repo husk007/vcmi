@@ -443,13 +443,14 @@ void CVCMIServer::handleReceivedPack(std::shared_ptr<GameConnection> connection,
 	}
 }
 
+bool CVCMIServer::isTransientLanConnection(const std::shared_ptr<GameConnection> & connection) const
+{
+	return connection->connectionID == GameConnectionID::INVALID
+		|| (connection->connectionID != hostClientId && connection->uuid.starts_with("vcmi-lan-archive:"));
+}
+
 void CVCMIServer::announcePack(CPackForLobby & pack)
 {
-	const auto isTransientLanConnection = [this](const std::shared_ptr<GameConnection> & connection)
-	{
-		return connection->connectionID == GameConnectionID::INVALID
-			|| (connection->connectionID != hostClientId && connection->uuid.starts_with("vcmi-lan-archive:"));
-	};
 
 	// A successful game start ends all outstanding previews and archive transfers.
 	// These sockets have no players and must not enter gameplay serialization.
@@ -587,12 +588,16 @@ void CVCMIServer::clientConnected(std::shared_ptr<GameConnection> c, const std::
 	}
 }
 
-void CVCMIServer::clientDisconnected(std::shared_ptr<GameConnection> connection)
+bool CVCMIServer::clientDisconnected(std::shared_ptr<GameConnection> connection)
 {
 	assert(vstd::contains(activeConnections, connection));
 	logGlobal->trace("Received disconnection request");
 	lanHostArchiveTransfers.erase(connection->connectionID);
 	vstd::erase(activeConnections, connection);
+
+	// A preview may disconnect before the host has registered. It is not the host.
+	if(isTransientLanConnection(connection))
+		return false;
 
 	std::vector<PlayerConnectionID> disconnectedPlayerIds;
 	for(const auto & playerEntry : playerNames)
@@ -614,7 +619,7 @@ void CVCMIServer::clientDisconnected(std::shared_ptr<GameConnection> connection)
 	if(activeConnections.empty() || hostClientId == connection->connectionID)
 	{
 		setState(EServerState::SHUTDOWN);
-		return;
+		return true;
 	}
 
 	if(gh && getState() == EServerState::GAMEPLAY)
@@ -631,6 +636,7 @@ void CVCMIServer::clientDisconnected(std::shared_ptr<GameConnection> connection)
 		for(const auto & playerId : disconnectedPlayerIds)
 			connectedPlayerIDs.erase(playerId);
 	}
+	return true;
 }
 
 void CVCMIServer::setPlayerConnectedId(PlayerSettings & pset, PlayerConnectionID player) const

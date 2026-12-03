@@ -1,1 +1,1 @@
-Checkpoint after f89431e94a1639175de2262c443b31c810b7905d: validate retirement of preview and archive-only peers at real host game start while registered peers continue gameplay.
+Checkpoint after 04078fa3315f8b579a0c2102feea9d2f0e6ab880: validate preview disconnect before host registration and silent archive-only departure, then continue real LAN gameplay.

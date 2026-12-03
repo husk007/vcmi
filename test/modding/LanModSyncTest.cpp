@@ -3943,16 +3943,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 	} host;
 
-	network->connectToRemote(host, hostAddress, static_cast<std::uint16_t>(port));
-	network->getContext().run_for(std::chrono::seconds(4));
-	ASSERT_TRUE(host.joined) << "Real VCMI host did not accept a lobby player: " << host.error;
-	const auto originalHostId = host.peer->connectionID;
-
-	// Use the same UDP negotiation as CSimpleJoinScreen before the real TCP
-	// preview. This also crosses the veth link in the isolated CI fixture.
-	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
-	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
-
 	struct PreviewGuest final : INetworkClientListener
 	{
 		explicit PreviewGuest(bool optIn) : wantsModSync(optIn) {}
@@ -3991,7 +3981,32 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(!response)
 				response = peer->retrievePack(bytes);
 		}
-	} legacy(false), optIn(negotiatedPreview);
+	};
+
+	// A LAN preview can finish while the local host client is still starting.
+	PreviewGuest beforeHost(true);
+	network->connectToRemote(beforeHost, hostAddress, static_cast<std::uint16_t>(port));
+	network->getContext().run_for(std::chrono::seconds(4));
+	const auto * startingPreview = dynamic_cast<LobbyModSyncPreview *>(beforeHost.response.get());
+	ASSERT_NE(startingPreview, nullptr);
+	EXPECT_FALSE(startingPreview->acceptingPlayers);
+	EXPECT_TRUE(startingPreview->participantNames.empty());
+	beforeHost.connection->close();
+	network->getContext().restart();
+	network->getContext().run_for(std::chrono::seconds(2));
+
+	network->getContext().restart();
+	network->connectToRemote(host, hostAddress, static_cast<std::uint16_t>(port));
+	network->getContext().run_for(std::chrono::seconds(4));
+	ASSERT_TRUE(host.joined) << "Real VCMI host did not accept a lobby player: " << host.error;
+	const auto originalHostId = host.peer->connectionID;
+
+	// Use the same UDP negotiation as CSimpleJoinScreen before the real TCP
+	// preview. This also crosses the veth link in the isolated CI fixture.
+	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
+	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
+
+	PreviewGuest legacy(false), optIn(negotiatedPreview);
 
 	network->getContext().restart();
 	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
@@ -4110,6 +4125,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		bool archiveOnly = false;
 		bool disconnected = false;
 		std::size_t otherJoinNotifications = 0;
+		std::set<GameConnectionID> departureNotifications;
 		std::string uuid = "00000000-0000-4000-8000-000000000002";
 		std::string playerName = "LAN integration guest";
 		std::vector<std::string> additionalPlayerNames;
@@ -4212,6 +4228,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				}
 				return;
 			}
+			if(const auto * departed = dynamic_cast<LobbyClientDisconnected *>(packet.get()))
+			{
+				departureNotifications.insert(departed->clientId);
+				return;
+			}
 			if(const auto * accepted = dynamic_cast<LobbyClientConnected *>(packet.get()))
 			{
 				// A downloader must not announce a phantom lobby guest to an
@@ -4310,6 +4331,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		interrupted.connection->close(); // No LobbyClientDisconnected packet.
 		network->getContext().restart();
 		network->getContext().run_for(std::chrono::seconds(2));
+		EXPECT_FALSE(guest.departureNotifications.contains(interrupted.assignedClientId))
+			<< "An interrupted downloader must not be announced as a departing player";
 
 		JoinGuest retry;
 		retry.archiveOnly = true;

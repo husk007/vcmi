@@ -119,7 +119,7 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 	{
 		LobbyModSyncPreview preview;
 		static_cast<LobbyModsCheck &>(preview) = std::move(lms);
-		preview.acceptingPlayers = srv.getState() == EServerState::LOBBY;
+		preview.acceptingPlayers = srv.getState() == EServerState::LOBBY && srv.hostClientId != GameConnectionID::INVALID;
 		if(preview.acceptingPlayers && !srv.si->playerInfos.empty())
 		{
 			// Once a map is selected, only unassigned human-playable slots can
@@ -228,8 +228,7 @@ void ClientPermissionsCheckerNetPackVisitor::visitLobbyClientDisconnected(LobbyC
 void ApplyOnServerNetPackVisitor::visitLobbyClientDisconnected(LobbyClientDisconnected & pack)
 {
 	connection->getConnection()->close();
-	srv.clientDisconnected(connection);
-	result = true;
+	result = srv.clientDisconnected(connection);
 }
 
 void ApplyOnServerAfterAnnounceNetPackVisitor::visitLobbyClientDisconnected(LobbyClientDisconnected & pack)

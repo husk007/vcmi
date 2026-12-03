@@ -48,6 +48,7 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 	EServerState state = EServerState::LOBBY;
 
 	std::shared_ptr<GameConnection> findConnection(const std::shared_ptr<INetworkConnection> &);
+	bool isTransientLanConnection(const std::shared_ptr<GameConnection> & connection) const;
 
 	GameConnectionID currentClientId;
 	PlayerConnectionID currentPlayerId;
@@ -114,7 +115,8 @@ public:
 	void updateStartInfoOnMapChange(std::shared_ptr<CMapInfo> mapInfo, std::shared_ptr<CMapGenOptions> mapGenOpt = {});
 
 	void clientConnected(std::shared_ptr<GameConnection> c, const std::vector<std::string> & names, const std::string & uuid, EStartMode mode);
-	void clientDisconnected(std::shared_ptr<GameConnection> c);
+	/// Return whether the disconnection must be announced to lobby players.
+	bool clientDisconnected(std::shared_ptr<GameConnection> c);
 
 	void announceMessage(const MetaString & txt);
 	void announceMessage(const std::string & txt);
