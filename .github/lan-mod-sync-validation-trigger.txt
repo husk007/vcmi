@@ -1,1 +1,1 @@
-Checkpoint after 2b4401efe101c85b18466fd9fa9c1f2997d8e0d5: exercise a real desktop guest mounting the verified ZIP downloaded from the live VCMI host, crash recovery and cache reuse before the gameplay path.
+Checkpoint after 341a040d318ec7794dd73068510e6d8053bfe6eb: compile and package the mixed installed-disabled plus downloaded root/submod two-GUI repeat acceptance scenario. GUI runtime still requires owned assets.
