@@ -52,6 +52,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Install Android command-line tools and SDK packages
         uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
@@ -84,7 +85,26 @@ jobs:
             -DANDROID_GRADLE_PROPERTIES='applicationIdSuffix=.lanacceptance;applicationLabel=VCMI LAN acceptance;applicationVariant=daily;signingConfig=dailySigning'
 
       - name: Compile native client and package signed APK
-        run: cmake --build --preset android-conan-ninja-release --parallel 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/lan-android-build-$attempt.log"
+            if cmake --build --preset android-conan-ninja-release --parallel 2 2>&1 | tee "$log"; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eq '^FAILED:.*clientapp/CMakeFiles/android_deploy' "$log" || ! grep -Fq 'Received status code 429 from server: Too Many Requests' "$log"; then
+              exit "$status"
+            fi
+            if grep '^FAILED:' "$log" | grep -qv 'clientapp/CMakeFiles/android_deploy'; then
+              exit "$status"
+            fi
+            delay=$((attempt * 60))
+            echo "::warning::Maven rate limited Android packaging; retrying incremental build in ${delay}s"
+            sleep "$delay"
+          done
 
       - name: Verify installable package and relaunch component
         shell: bash
