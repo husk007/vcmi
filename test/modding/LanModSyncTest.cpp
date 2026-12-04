@@ -2903,7 +2903,7 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 
 
 #if !defined(VCMI_MOBILE)
-static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {})
+static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {}, bool repeat = false)
 {
 	// Exercise the linked desktop executable, not a simulated ModManager.
 	// Use only the tiny redistributable test mod created by the CI workflow.
@@ -2921,11 +2921,18 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 	const fs::path modSettings = fs::path(recoveryConfig) / "modSettings.json";
 	ASSERT_TRUE(fs::is_regular_file(executable));
 	ASSERT_TRUE(fs::is_directory(modSettings.parent_path()));
-	ASSERT_FALSE(fs::exists(modSettings));
+	ASSERT_EQ(fs::is_regular_file(modSettings), repeat);
 	ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
 	const fs::path userData = modSettings.parent_path().parent_path();
 	const fs::path processLog = userData / "logs" / "VCMI_Client_log.txt";
-	const fs::path controlledLog = processLog.parent_path() / "controlled-client.log";
+	const fs::path controlledLog = processLog.parent_path()
+		/ (repeat ? "repeat-controlled-client.log" : "controlled-client.log");
+	if(repeat)
+	{
+		ASSERT_TRUE(staged);
+		ASSERT_TRUE(fs::is_regular_file(processLog));
+		fs::rename(processLog, processLog.parent_path() / "first-recovered-client.log");
+	}
 	const auto logContains = [](const fs::path & path, const std::string & needle)
 	{
 		std::ifstream file(path, std::ios::binary);
@@ -2943,6 +2950,7 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 	}
 #else
 	ASSERT_FALSE(staged);
+	ASSERT_FALSE(repeat);
 	ASSERT_TRUE(downloadedDigest.empty());
 	const fs::path executable = fs::current_path() / "vcmiclient";
 	if(!fs::is_regular_file(executable))
@@ -2971,6 +2979,21 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 	original["presets"]["alternate"] = original["presets"]["personal"];
 	original["presets"]["alternate"]["settings"]["lan-ci-extra"]["units"].Bool() = true;
 #endif
+	std::string originalBytes = original.toCompactString();
+#ifdef _WIN32
+	if(repeat)
+	{
+		// Start the second session from the settings actually restored by the first client.
+		std::ifstream input(modSettings, std::ios::binary);
+		ASSERT_TRUE(input.good());
+		originalBytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+		const JsonNode recovered(originalBytes.data(), originalBytes.size(), "Recovered Windows LAN settings");
+		ASSERT_TRUE(recovered["lanSession"].isNull());
+		ASSERT_EQ(recovered["activePreset"].String(), "personal");
+		ASSERT_EQ(recovered["presets"].toCompactString(), original["presets"].toCompactString());
+		original = recovered;
+	}
+#endif
 	JsonNode session = original;
 	LanModSessionState::begin(session);
 	ModSyncPlan installedOnly;
@@ -2991,8 +3014,8 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 	LanModSessionState::prepareControlledRelaunch(session, token);
 	// Match the production sequence: original settings, durable recovery backup,
 	// then the temporary LAN preset. A crash must recover the original bytes.
-	const std::string originalBytes = original.toCompactString();
-	ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
+	if(!repeat)
+		ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
 	ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
 	ASSERT_TRUE(AtomicModSettings::replace(modSettings, session.toCompactString()));
 
@@ -4959,6 +4982,32 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());
 			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(requiredMod));
 			RecordProperty("windowsTcpMountRecovery", "passed");
+
+			// A new lobby preview must reuse the recovered guest's existing archive.
+			PreviewGuest repeatPreview(true);
+			network->getContext().restart();
+			network->connectToRemote(repeatPreview, hostAddress, static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(repeatPreview.error.empty()) << repeatPreview.error;
+			const auto * repeatLobby = dynamic_cast<LobbyModSyncPreview *>(repeatPreview.response.get());
+			ASSERT_NE(repeatLobby, nullptr);
+			ASSERT_TRUE(repeatLobby->acceptingPlayers);
+			ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(repeatLobby->mods, repeatLobby->archives),
+				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+			const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(
+				missing, repeatLobby->archives, guestDataPaths.front());
+			ASSERT_EQ(availability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+			ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, repeatLobby->archives), 0U);
+			const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+				missing, {{requiredMod, repeatLobby->archives.at(requiredMod).sha256}}, guestDataPaths.front());
+			ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
+			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
+			repeatPreview.connection->close();
+
+			// No archive chunk is requested between the first recovery and this second launch.
+			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(
+				true, repeatLobby->archives.at(requiredMod).sha256, true));
+			RecordProperty("windowsRepeatCacheMountRecovery", "passed");
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
 		}

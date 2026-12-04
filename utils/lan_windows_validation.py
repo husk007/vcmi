@@ -180,9 +180,10 @@ def run(args):
                     raise RuntimeError(f"Required Windows integration test did not pass: {required}")
             live_host_test = next(case for case in result.iter("testcase")
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
-            evidence = live_host_test.find("./properties/property[@name='windowsTcpMountRecovery']")
-            if evidence is None or evidence.get("value") != "passed":
-                raise RuntimeError("Windows client did not mount and recover the actual TCP-downloaded archive")
+            for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery"):
+                evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
+                if evidence is None or evidence.get("value") != "passed":
+                    raise RuntimeError(f"Required Windows TCP/cache mount and recovery evidence missing: {property_name}")
             cases = list(result.iter("testcase"))
             failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
             skipped = sum(case.find("skipped") is not None for case in cases)
