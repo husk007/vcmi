@@ -322,7 +322,9 @@ bool ZipArchive::extractLimited(const boost::filesystem::path & where, const std
 	const bool isUtf8Filename = (info.flag & ZIP_UTF8_FILENAME_FLAG) != 0;
 
 	const boost::filesystem::path relativeName = zipFilenameToFilesystemPath(file, isUtf8Filename);
-	const boost::filesystem::path fullName = where / relativeName;
+	boost::filesystem::path fullName = where / relativeName;
+	// ZIP names use '/', but Win32 extended-length paths require native separators.
+	fullName.make_preferred();
 	const boost::filesystem::path fullPath = fullName.parent_path();
 
 	boost::filesystem::create_directories(fullPath);
