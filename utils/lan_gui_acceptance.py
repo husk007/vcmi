@@ -552,7 +552,11 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "compare config/modSettings.json with baseline.json.\n"
         "If a host becomes full after the preview, the guest must leave the connecting\n"
         "screen on registration rejection, restore its personal preset and be able to\n"
-        "select a host again. Verify the same behavior if TCP fails after preview.\n",
+        "select a host again. Verify the same behavior if TCP fails after preview.\n"
+        "Also interrupt the host during active gameplay, after the guest's first turn.\n"
+        "The guest must leave gameplay without waiting for a reply from the lost host,\n"
+        "reload its personal preset and retain the verified cache ZIP. Compare the full\n"
+        "modSettings.json with baseline.json, then rejoin the restarted host.\n",
         encoding="utf-8")
     return evidence
 

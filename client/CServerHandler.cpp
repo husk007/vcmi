@@ -558,21 +558,24 @@ void CServerHandler::sendClientDisconnecting()
 
 	setState(EClientState::DISCONNECTING);
 	mapToStart = nullptr;
-	LobbyClientDisconnected lcd;
-	lcd.clientId = logicConnection->connectionID;
-	logNetwork->info("Connection has been requested to be closed.");
-	if(isServerLocal())
+	if(networkConnection)
 	{
-		lcd.shutdownServer = true;
-		logNetwork->info("Sent closing signal to the server");
+		LobbyClientDisconnected lcd;
+		lcd.clientId = logicConnection->connectionID;
+		logNetwork->info("Connection has been requested to be closed.");
+		if(isServerLocal())
+		{
+			lcd.shutdownServer = true;
+			logNetwork->info("Sent closing signal to the server");
+		}
+		else
+		{
+			logNetwork->info("Sent leaving signal to the server");
+		}
+		sendLobbyPack(lcd);
+		networkConnection->close();
+		networkConnection.reset();
 	}
-	else
-	{
-		logNetwork->info("Sent leaving signal to the server");
-	}
-	sendLobbyPack(lcd);
-	networkConnection->close();
-	networkConnection.reset();
 	logicConnection.reset();
 	waitForServerShutdown();
 
@@ -1290,6 +1293,10 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 
 	if(client)
 	{
+		// The transport has already failed. Do not send LobbyClientDisconnected
+		// during endGameplay; finish local teardown and LAN preset restoration.
+		auto lostConnection = std::move(networkConnection);
+		lostConnection->close();
 		endGameplay();
 		GAME->mainmenu()->menu->switchToTab("main");
 		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
