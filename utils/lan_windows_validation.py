@@ -92,6 +92,13 @@ def run(args):
     recovery_bin = workspace / "recovery-bin"
     shutil.copytree(host_bin, recovery_bin)
     recovery_config = configure_paths(recovery_bin, recovery_data)
+    # A separate guest starts without the host's root, then mounts its published ZIP.
+    staged_data = workspace / "staged-guest"
+    shutil.copytree(guest_data, staged_data)
+    shutil.rmtree(staged_data / "Mods" / "lan-ci-fixture")
+    staged_bin = workspace / "staged-bin"
+    shutil.copytree(host_bin, staged_bin)
+    staged_config = configure_paths(staged_bin, staged_data)
     guest_config = configure_paths(binaries, guest_data)
     host_config = configure_paths(host_bin, host_data)
     settings_path = host_config / "modSettings.json"
@@ -103,10 +110,15 @@ def run(args):
         }},
     }
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    staged_archive = None
     for root in active_mod_roots(settings_path):
         zip_path, _, _ = publish(root, host_data / "Mods", host_data)
         if zip_path.stat().st_size <= 65536:
             raise RuntimeError(f"Expected a multi-chunk fixture: {zip_path}")
+        if root == "lan-ci-fixture":
+            staged_archive = zip_path
+    if staged_archive is None:
+        raise RuntimeError("The host did not publish the staged guest's required mod")
 
     # The independent server must load the same test entities as vcmitest.
     shutil.copytree(binaries / "test" / "testdata" / "vcmi-test",
@@ -147,6 +159,9 @@ def run(args):
         "VCMI_LAN_TEST_START_MAP": "MAPS/LANTHREEHUMANSTARTMAP.H3M",
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN": str(recovery_bin),
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG": str(recovery_config),
+        "VCMI_LAN_TEST_WINDOWS_STAGED_BIN": str(staged_bin),
+        "VCMI_LAN_TEST_WINDOWS_STAGED_CONFIG": str(staged_config),
+        "VCMI_LAN_TEST_WINDOWS_STAGED_ARCHIVE": str(staged_archive),
     })
     with (reports / "host.log").open("w", encoding="utf-8") as output:
         host = subprocess.Popen([str(host_bin / "VCMI_server.exe"), "--port", port],
@@ -159,7 +174,8 @@ def run(args):
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
             result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
             for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
-                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash"):
+                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
+                             "RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset"):
                 test = next((case for case in result.iter("testcase")
                              if case.get("name") == required), None)
                 if (test is None or test.find("skipped") is not None
@@ -177,7 +193,7 @@ def run(args):
                 host.wait(timeout=30)
             # Preserve the engine's rejection reason even when vcmitest fails.
             for role, data in (("host", host_data), ("guest", guest_data),
-                               ("recovery", recovery_data)):
+                               ("recovery", recovery_data), ("staged", staged_data)):
                 for log in (data / "logs").iterdir() if (data / "logs").is_dir() else ():
                     if log.is_file() and log.suffix.lower() in (".txt", ".log"):
                         shutil.copyfile(log, reports / (role + "-" + log.stem + ".log"))

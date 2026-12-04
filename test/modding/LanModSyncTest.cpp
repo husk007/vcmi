@@ -2903,7 +2903,7 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 
 
 #if !defined(VCMI_MOBILE)
-TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash)
+static void verifyDesktopClientRecoveryAfterCrash(bool staged)
 {
 	// Exercise the linked desktop executable, not a simulated ModManager.
 	// Use only the tiny redistributable test mod created by the CI workflow.
@@ -2913,8 +2913,8 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 
 	namespace fs = std::filesystem;
 #ifdef _WIN32
-	const char * recoveryBin = std::getenv("VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN");
-	const char * recoveryConfig = std::getenv("VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG");
+	const char * recoveryBin = std::getenv(staged ? "VCMI_LAN_TEST_WINDOWS_STAGED_BIN" : "VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN");
+	const char * recoveryConfig = std::getenv(staged ? "VCMI_LAN_TEST_WINDOWS_STAGED_CONFIG" : "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG");
 	if(!recoveryBin || !recoveryConfig)
 		GTEST_SKIP() << "Requires the isolated Windows recovery profile";
 	const fs::path executable = fs::path(recoveryBin) / "VCMI_client.exe";
@@ -2923,7 +2923,29 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	ASSERT_TRUE(fs::is_directory(modSettings.parent_path()));
 	ASSERT_FALSE(fs::exists(modSettings));
 	ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
+	const fs::path userData = modSettings.parent_path().parent_path();
+	const fs::path processLog = userData / "logs" / "VCMI_Client_log.txt";
+	const fs::path controlledLog = processLog.parent_path() / "controlled-client.log";
+	const auto logContains = [](const fs::path & path, const std::string & needle)
+	{
+		std::ifstream file(path, std::ios::binary);
+		const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		return content.find(needle) != std::string::npos;
+	};
+	std::optional<std::string> stagedDigest;
+	if(staged)
+	{
+		const char * hostArchive = std::getenv("VCMI_LAN_TEST_WINDOWS_STAGED_ARCHIVE");
+		ASSERT_NE(hostArchive, nullptr);
+		ASSERT_FALSE(fs::exists(userData / "Mods" / requiredMod));
+		const fs::path archive(hostArchive);
+		stagedDigest = ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes);
+		ASSERT_TRUE(stagedDigest.has_value());
+		ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(userData, requiredMod, *stagedDigest, archive));
+		ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, requiredMod, *stagedDigest));
+	}
 #else
+	ASSERT_FALSE(staged);
 	const fs::path executable = fs::current_path() / "vcmiclient";
 	if(!fs::is_regular_file(executable))
 		GTEST_SKIP() << "Requires a linked vcmiclient executable";
@@ -2955,7 +2977,12 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	LanModSessionState::begin(session);
 	ModSyncPlan installedOnly;
 	installedOnly.activate.insert(requiredMod);
-	LanModSessionState::applyInstalledOnlyPlan(session, installedOnly);
+	#ifdef _WIN32
+	if(staged)
+		LanModSessionState::applyStagedPlan(session, installedOnly, {{requiredMod, *stagedDigest}});
+	else
+#endif
+		LanModSessionState::applyInstalledOnlyPlan(session, installedOnly);
 #ifdef _WIN32
 	// This process test must not register with the independent integration host.
 	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 1, true, {"Guest"}, false});
@@ -3066,6 +3093,8 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 								JsonNode(requiredMod)) != temporary.Vector().end()
 #ifdef _WIN32
 							&& fs::is_regular_file(LanModRecoveryJournal::pathForSettings(modSettings))
+							&& (!staged || (logContains(processLog, std::string("Mounted verified LAN host mod: ") + requiredMod)
+								&& logContains(processLog, "Mod filesystems:")))
 #endif
 							)
 							return true;
@@ -3078,6 +3107,7 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 #ifdef _WIN32
 						&& current["presets"].toCompactString() == original["presets"].toCompactString()
 						&& !fs::exists(LanModRecoveryJournal::pathForSettings(modSettings))
+						&& (!staged || logContains(processLog, "Mod filesystems:"))
 #endif
 						)
 						return true;
@@ -3117,7 +3147,14 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 #else
 	stop(first);
 #endif
-	ASSERT_TRUE(resumed) << "vcmiclient failed to consume the one-shot token and retain the installed host mod";
+	ASSERT_TRUE(resumed) << "vcmiclient failed to consume the one-shot token and activate the host mod";
+#ifdef _WIN32
+	if(staged)
+	{
+		ASSERT_TRUE(fs::is_regular_file(processLog));
+		fs::rename(processLog, controlledLog);
+	}
+#endif
 
 	// A fresh client without a one-shot token must recover the exact personal
 	// preset after the first client is forcibly terminated.
@@ -3138,7 +3175,27 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 		ADD_FAILURE() << "vcmiclient failed to restore the personal preset after a crash. "
 			<< "Final mod settings: " << finalBytes;
 	}
+#ifdef _WIN32
+	if(staged)
+	{
+		EXPECT_FALSE(logContains(processLog, std::string("Mounted verified LAN host mod: ") + requiredMod));
+		EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, requiredMod, *stagedDigest));
+		EXPECT_FALSE(fs::exists(userData / "Mods" / requiredMod));
+	}
+#endif
 }
+
+TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash)
+{
+	ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(false));
+}
+
+#ifdef _WIN32
+TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset)
+{
+	ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(true));
+}
+#endif
 
 #endif
 
