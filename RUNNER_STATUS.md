@@ -22,14 +22,14 @@
 
 ## Specific recurring blocker — resolved as an execution dead end
 
-Older runs repeatedly failed `git ls-remote` in the task's local container because DNS could not resolve `github.com`. This is **not** proof that GitHub or the connected GitHub tool is unavailable. The GitHub connector and Actions work. **Do not redo identical DNS checks in future hourly runs.** If the CI workflow fails, inspect the job's actual logs and fix the concrete error.
+Container checkout DNS failed earlier; GitHub connector and Actions work. Do not repeat DNS checks. Inspect real CI failure logs.
 
 ## Next executable tasks
 
 1. M2/M5: Android [CI #47023001948](https://github.com/husk007/vcmi/actions/runs/47023001948) passed on `6b2d9f5` (native client, Java, signed ARM64 APK; cancel/failure personal preset reload compiled). BUILD_PASS, not device runtime. iOS manual restart unchanged.
 2. M2/M5: handle remote LAN TCP failure and disconnect after preview but before lobby registration, including host capacity races. Clear pending preview/connection, restore preset and return to menu. Host refusal tested; GUI recovery untested. Android [CI #47037750643](https://github.com/husk007/vcmi/actions/runs/47037750643) passed on `db8cc70`; [complete APK + fixtures kit](https://github.com/husk007/vcmi/actions/runs/47037750643/artifacts/15686813732) expires 2026-12-10 05:11 UTC.
 3. M5: [Android CI #47109650409](https://github.com/husk007/vcmi/actions/runs/47109650409) passed on `9ccad1d`: signed ARM64 APK, 25 Python tests, [complete acceptance kit](https://github.com/husk007/vcmi/actions/runs/47109650409/artifacts/15723227998) expires 2026-12-10 13:15 UTC. Maven packaging blocker resolved for this build. Use owned data and two phones, ADB baseline/first/repeat, zero repeat payload, exact restoration, cancel/interruption and rejected join; physical tests still required.
-4. M5: [Windows CI #47240695010](https://github.com/husk007/vcmi/actions/runs/47240695010) on `d617bc9` succeeded: MSVC client/server/vcmitest and independent host integration, including prior ZIP/cache failures; [reports](https://github.com/husk007/vcmi/actions/runs/47240695010/artifacts/15797580260). Manual Windows launcher isolates dirs.json and copies owned assets locally (CODE_ONLY); downloadable Windows kit to validate. No GUI LAN_PASS.
+4. M5: [Windows CI #47240695010](https://github.com/husk007/vcmi/actions/runs/47240695010) on `d617bc9` succeeded: MSVC client/server/vcmitest and independent host integration, including prior ZIP/cache failures; [reports](https://github.com/husk007/vcmi/actions/runs/47240695010/artifacts/15797580260). CI #47254471955 built current Windows executables and passed manual profile isolation, but kit packaging checked vcmi.dll instead of VCMI_lib.dll; fixed to match libFacade and linker output. Linux #47246721236 cancelled during apt setup; no new tests. No GUI LAN_PASS.
 
 ## Evidence/reporting discipline
 

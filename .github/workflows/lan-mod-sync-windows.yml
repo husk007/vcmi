@@ -104,8 +104,9 @@ jobs:
                   shutil.copy2(entry, binaries / entry.name)
           for name in ("VCMI_client.exe", "VCMI_server.exe"):
               shutil.copy2(source / name, binaries / name)
-          if not (binaries / "vcmi.dll").is_file():
-              raise RuntimeError("Missing compiled VCMI runtime library")
+          # libFacade sets OUTPUT_NAME to VCMI_lib on Windows.
+          if not (binaries / "VCMI_lib.dll").is_file():
+              raise RuntimeError(f"Missing compiled VCMI_lib.dll in {binaries}")
           for name in ("config", "Mods", "scripts"):
               assets = source / name
               if not assets.is_dir():
