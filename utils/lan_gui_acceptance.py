@@ -450,14 +450,10 @@ def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_dig
     return {"first_host_payload_bytes": first, "repeat_host_payload_bytes": repeat}
 
 
-def verify_manual_client_matches(first_host: Path, first_guest: Path,
-                                 repeat_host: Path, repeat_guest: Path) -> dict:
-    """Verify gameplay and complementary result screens in four captured client logs."""
-    paths = [path.resolve(strict=True) for path in
-             (first_host, first_guest, repeat_host, repeat_guest)]
-    if len(set(paths)) != 4 or any(
-            paths[i].samefile(paths[j]) for i in range(4) for j in range(i)):
-        raise ValueError("four separate client log files are required")
+def verify_client_match_pair(host_log: Path, guest_log: Path) -> dict:
+    """Check that both GUI clients reached complementary results in one match."""
+    if host_log.resolve(strict=True).samefile(guest_log.resolve(strict=True)):
+        raise ValueError("separate host and guest client logs are required")
 
     def read_match(path):
         content = path.read_text(encoding="utf-8", errors="replace")
@@ -468,13 +464,25 @@ def verify_manual_client_matches(first_host: Path, first_guest: Path,
             raise ValueError(f"expected one human interface followed by one result screen: {path}")
         return {"color": humans[0].group(1), "result": results[0].group(1)}
 
+    host, guest = read_match(host_log), read_match(guest_log)
+    if host["color"] == guest["color"] or host["result"] == guest["result"]:
+        raise ValueError("match must have distinct human colors and complementary results")
+    return {"host": host, "guest": guest}
+
+
+def verify_manual_client_matches(first_host: Path, first_guest: Path,
+                                 repeat_host: Path, repeat_guest: Path) -> dict:
+    """Verify gameplay and complementary result screens in four captured client logs."""
+    paths = [path.resolve(strict=True) for path in
+             (first_host, first_guest, repeat_host, repeat_guest)]
+    if len(set(paths)) != 4 or any(
+            paths[i].samefile(paths[j]) for i in range(4) for j in range(i)):
+        raise ValueError("four separate client log files are required")
+
     rounds = {}
     for name, host_log, guest_log in (("first", paths[0], paths[1]),
                                       ("repeat", paths[2], paths[3])):
-        host, guest = read_match(host_log), read_match(guest_log)
-        if host["color"] == guest["color"] or host["result"] == guest["result"]:
-            raise ValueError(f"{name} match must have distinct human colors and complementary results")
-        rounds[name] = {"host": host, "guest": guest}
+        rounds[name] = verify_client_match_pair(host_log, guest_log)
     return {"client_match_results": rounds}
 
 
@@ -528,8 +536,11 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "Android's host runs in the client process: its log is cache/VCMI_Client_log.txt.\n"
         "Capture after each match before restarting the host; restart the host before round two\n"
         "so its log covers only that round. Do not clear the guest cache.\n"
-        "Use --capture-android baseline, first, repeat from a computer connected to both phones\n"
-        "or use expected.json with --android-data verification; observe gameplay separately.\n"
+        "For full evidence use --capture-android baseline, first-result, first, repeat-result,\n"
+        "repeat from a computer connected to both phones. Capture each -result while both\n"
+        "result screens are open, before leaving the game and restoring the guest preset.\n"
+        "The original three checkpoints or --android-data still check restoration and transfer\n"
+        "but do not establish that both clients reached the end of both matches.\n"
         "After preserving both rounds' evidence, start another join. Interrupt the host\n"
         "during the guest's automatic rejoin, or cancel from the guest's connecting screen.\n"
         "The guest must reload its personal mods without a manual restart, return to its\n"
@@ -592,8 +603,10 @@ ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
-    if phase not in ("baseline", "first", "repeat"):
+    if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat"):
         raise ValueError("invalid Android capture phase")
+    result_phase = phase.endswith("-result")
+    round_name = phase.removesuffix("-result")
     if not host_serial or not guest_serial or host_serial == guest_serial:
         raise ValueError("select two different ADB device serials")
     expected = json.loads(expected_file.read_text(encoding="utf-8"))
@@ -614,8 +627,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if phase != "baseline":
         if json.loads((baseline / "devices.json").read_text(encoding="utf-8")) != identity:
             raise ValueError("use the same devices and fixture for every capture")
-        if phase == "repeat" and not first.is_dir():
+        if round_name == "repeat" and not first.is_dir():
             raise ValueError("capture the first match before the repeat match")
+        if result_phase and (workspace / round_name).exists():
+            raise ValueError("capture the result screens before capturing restored settings")
     elif workspace.exists() and any(workspace.iterdir()):
         raise ValueError("baseline requires a new or empty evidence directory")
 
@@ -632,6 +647,21 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     for serial in (host_serial, guest_serial):
         if adb(serial, "get-state").strip() != "device":
             raise ValueError(f"ADB device not ready: {serial}")
+
+    # The guest can relaunch when returning to its personal mods, replacing its
+    # gameplay log. Capture both clients while the result screens are still open,
+    # before checking restoration in the separate first/repeat checkpoints.
+    if result_phase:
+        with tempfile.TemporaryDirectory(prefix=".capture-result-", dir=workspace) as temp:
+            stage = Path(temp) / phase
+            pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
+            pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
+            match = verify_client_match_pair(stage / "host.log", stage / "guest.log")
+            evidence = {"phase": phase, "client_match_results": match}
+            (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
+                                                 encoding="utf-8")
+            stage.rename(target)
+        return evidence
 
     cache_relative = "lan-mod-archives/" + hashlib.sha256(root.encode()).hexdigest() + "/" + digest + ".zip"
     remote_cache = ANDROID_ACCEPTANCE_DATA + "/" + cache_relative
@@ -680,13 +710,28 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 actual = hashlib.file_digest(source, "sha256").hexdigest()
             if actual != digest or archive.stat().st_size != size:
                 raise ValueError("guest cache does not match the fixture SHA-256 and size")
-            # Android runs the host in the client process; its server telemetry is in this log.
-            pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
-            evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size}
+            # Prefer the host log captured at the result screen; it contains the
+            # in-process server telemetry and survives a subsequent client restart.
+            result = workspace / (phase + "-result")
+            if result.is_dir():
+                match = verify_client_match_pair(result / "host.log", result / "guest.log")
+                shutil.copyfile(result / "host.log", stage / "host.log")
+            else:
+                match = None
+                pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
+            evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size,
+                        "result_screens_captured": match is not None}
             if phase == "repeat":
                 evidence.update(verify_android_evidence(
                     guest, baseline_settings, first / "guest/config/modSettings.json",
                     first / "host.log", stage / "host.log", root, digest))
+                first_result = workspace / "first-result"
+                evidence["both_rounds_result_screens_verified"] = (
+                    match is not None and first_result.is_dir())
+                if evidence["both_rounds_result_screens_verified"]:
+                    evidence.update(verify_manual_client_matches(
+                        first_result / "host.log", first_result / "guest.log",
+                        result / "host.log", result / "guest.log"))
         (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         stage.rename(target)
     return evidence
@@ -843,8 +888,9 @@ def main() -> int:
     parser.add_argument("--root-mod-id", help="one initially missing host root mod ID")
     parser.add_argument("--prepare-android-fixture", type=Path,
                         help="generate new host/guest test overlays without original game assets")
-    parser.add_argument("--capture-android", choices=("baseline", "first", "repeat"),
-                        help="collect fixture evidence from two ADB devices after each match")
+    parser.add_argument("--capture-android",
+                        choices=("baseline", "first-result", "first", "repeat-result", "repeat"),
+                        help="collect fixture evidence and optional live result screens from two ADB devices")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
@@ -873,10 +919,14 @@ def main() -> int:
                 args.first_host_log, args.repeat_host_log, args.prepare_android_fixture)):
             parser.error("--capture-android is a separate read-only device mode")
         try:
-            print(json.dumps(capture_android_evidence(args.capture_android, args.workspace,
-                                                      args.fixture_expected, args.host_serial,
-                                                      args.guest_serial), indent=2))
-            print("Device evidence collected; gameplay must be witnessed separately.")
+            evidence = capture_android_evidence(args.capture_android, args.workspace,
+                                                args.fixture_expected, args.host_serial,
+                                                args.guest_serial)
+            print(json.dumps(evidence, indent=2))
+            if evidence.get("both_rounds_result_screens_verified"):
+                print("Both rounds' client result screens, restoration and archive byte totals verified.")
+            else:
+                print("Device evidence collected; complete gameplay evidence requires both result captures.")
             return 0
         except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
             print(f"Android LAN device capture failed: {error}", file=sys.stderr)

@@ -456,6 +456,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         cached = guest / relative
         host_log = host / "cache/VCMI_Client_log.txt"
         host_log.parent.mkdir()
+        guest_log = guest / "cache/VCMI_Client_log.txt"
+        guest_log.parent.mkdir()
+        host_result = "Player red will be lead by human\nScenario result screen opened: victory\n"
+        guest_result = "Player blue will be lead by human\nScenario result screen opened: defeat\n"
         offer = f"LAN archive offer: root={root} sha256={digest}\n"
         first_payload = offer
         remaining = expected["bytes"]
@@ -498,12 +502,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first", "guest-device", "host-device")
             cached.parent.mkdir(parents=True)
             shutil.copyfile(host / "lan-mod-shares" / (root + ".zip"), cached)
-            host_log.write_text(first_payload)
+            host_log.write_text(first_payload + host_result)
+            guest_log.write_text(guest_result.replace("defeat", "victory"))
+            with self.assertRaisesRegex(ValueError, "complementary results"):
+                capture("first-result")
+            self.assertFalse((workspace / "first-result").exists())
+            guest_log.write_text(guest_result)
+            self.assertEqual(capture("first-result")["client_match_results"]["guest"]["result"], "defeat")
+            # A guest relaunch can replace both current log files; use the saved result.
+            host_log.write_text("restarted host")
+            guest_log.write_text("restarted guest")
             self.assertTrue(capture("first")["preset_restored"])
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                capture("first-result")
+            host_log.write_text(first_payload)
             with self.assertRaisesRegex(ValueError, "0 repeat payload"):
                 capture("repeat")
             self.assertFalse((workspace / "repeat").exists())
-            host_log.write_text(offer)
+            host_log.write_text(offer + host_result)
+            guest_log.write_text(guest_result)
+            capture("repeat-result")
+            host_log.write_text("restarted host")
+            guest_log.write_text("restarted guest")
             evidence = capture("repeat")
             self.assertEqual(evidence["first_host_payload_bytes"], expected["bytes"])
             self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
@@ -513,8 +533,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
         self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
                             for path in pulled))
-        self.assertEqual((workspace / "first/host.log").read_text(), first_payload)
-        self.assertEqual((workspace / "repeat/host.log").read_text(), offer)
+        self.assertTrue(evidence["both_rounds_result_screens_verified"])
+        self.assertEqual(evidence["client_match_results"]["repeat"]["host"]["result"], "victory")
+        self.assertEqual((workspace / "first/host.log").read_text(), first_payload + host_result)
+        self.assertEqual((workspace / "repeat/host.log").read_text(), offer + host_result)
+        self.assertEqual((workspace / "repeat-result/guest.log").read_text(), guest_result)
         self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
                              for p in workspace.rglob("*")))
 
