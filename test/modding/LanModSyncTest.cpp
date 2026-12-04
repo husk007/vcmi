@@ -2903,7 +2903,7 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 
 
 #if !defined(VCMI_MOBILE)
-static void verifyDesktopClientRecoveryAfterCrash(bool staged)
+static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {})
 {
 	// Exercise the linked desktop executable, not a simulated ModManager.
 	// Use only the tiny redistributable test mod created by the CI workflow.
@@ -2935,17 +2935,15 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged)
 	std::optional<std::string> stagedDigest;
 	if(staged)
 	{
-		const char * hostArchive = std::getenv("VCMI_LAN_TEST_WINDOWS_STAGED_ARCHIVE");
-		ASSERT_NE(hostArchive, nullptr);
+		ASSERT_FALSE(downloadedDigest.empty());
 		ASSERT_FALSE(fs::exists(userData / "Mods" / requiredMod));
-		const fs::path archive(hostArchive);
-		stagedDigest = ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes);
-		ASSERT_TRUE(stagedDigest.has_value());
-		ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(userData, requiredMod, *stagedDigest, archive));
+		stagedDigest = downloadedDigest;
+		ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, requiredMod, *stagedDigest));
 		ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, requiredMod, *stagedDigest));
 	}
 #else
 	ASSERT_FALSE(staged);
+	ASSERT_TRUE(downloadedDigest.empty());
 	const fs::path executable = fs::current_path() / "vcmiclient";
 	if(!fs::is_regular_file(executable))
 		GTEST_SKIP() << "Requires a linked vcmiclient executable";
@@ -3189,13 +3187,6 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 {
 	ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(false));
 }
-
-#ifdef _WIN32
-TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset)
-{
-	ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(true));
-}
-#endif
 
 #endif
 
@@ -4690,7 +4681,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 		const std::vector<JoinGuest *> transferGuests{&firstTransfer, &secondGuest};
 		const std::vector<fs::path> receivedPaths{isolated / "first.zip", isolated / "second.zip"};
-		const std::vector<fs::path> guestDataPaths{isolated / "guest-first" / "vcmi", isolated / "guest-second" / "vcmi"};
+		std::vector<fs::path> guestDataPaths{isolated / "guest-first" / "vcmi", isolated / "guest-second" / "vcmi"};
+#if defined(_WIN32) && !defined(VCMI_MOBILE)
+		const char * stagedConfig = std::getenv("VCMI_LAN_TEST_WINDOWS_STAGED_CONFIG");
+		const char * stagedBin = std::getenv("VCMI_LAN_TEST_WINDOWS_STAGED_BIN");
+		if(stagedConfig || stagedBin)
+		{
+			ASSERT_NE(stagedConfig, nullptr);
+			ASSERT_NE(stagedBin, nullptr);
+			guestDataPaths.front() = fs::path(stagedConfig).parent_path();
+			ASSERT_TRUE(fs::is_directory(guestDataPaths.front()));
+			ASSERT_FALSE(fs::exists(guestDataPaths.front() / "Mods" / requiredMod));
+			ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(guestDataPaths.front(), requiredMod, archive.sha256));
+		}
+#endif
 		std::vector<std::ofstream> outputs(transferGuests.size());
 		std::vector<std::uint64_t> receivedBytes(transferGuests.size(), 0);
 		for(std::size_t i = 0; i < transferGuests.size(); ++i)
@@ -4945,7 +4949,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		secondGuest.connection->close();
 		network->getContext().restart();
 		network->getContext().run_for(std::chrono::seconds(2));
-#if defined(__linux__) && !defined(VCMI_MOBILE)
+#if defined(_WIN32) && !defined(VCMI_MOBILE)
+		if(stagedConfig)
+		{
+			// Mount the archive in the exact profile that received the live TCP chunks.
+			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(true, archive.sha256));
+			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+				missing, expected, guestDataPaths.front());
+			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());
+			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(requiredMod));
+			RecordProperty("windowsTcpMountRecovery", "passed");
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::milliseconds(250));
+		}
+#elif defined(__linux__) && !defined(VCMI_MOBILE)
 		if(std::string(requiredMod) == "lan-ci-fixture" && secondMod
 			&& std::string(secondMod) == "lan-ci-extra" && !std::getenv("VCMI_LAN_TEST_GUI_CLIENT"))
 		{

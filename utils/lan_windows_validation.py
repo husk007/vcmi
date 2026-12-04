@@ -92,7 +92,7 @@ def run(args):
     recovery_bin = workspace / "recovery-bin"
     shutil.copytree(host_bin, recovery_bin)
     recovery_config = configure_paths(recovery_bin, recovery_data)
-    # A separate guest starts without the host's root, then mounts its published ZIP.
+    # The first TCP downloader owns this real client profile, initially missing the host root.
     staged_data = workspace / "staged-guest"
     shutil.copytree(guest_data, staged_data)
     shutil.rmtree(staged_data / "Mods" / "lan-ci-fixture")
@@ -110,15 +110,13 @@ def run(args):
         }},
     }
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
-    staged_archive = None
-    for root in active_mod_roots(settings_path):
+    roots = active_mod_roots(settings_path)
+    if "lan-ci-fixture" not in roots:
+        raise RuntimeError("The host did not select the staged guest's required mod")
+    for root in roots:
         zip_path, _, _ = publish(root, host_data / "Mods", host_data)
         if zip_path.stat().st_size <= 65536:
             raise RuntimeError(f"Expected a multi-chunk fixture: {zip_path}")
-        if root == "lan-ci-fixture":
-            staged_archive = zip_path
-    if staged_archive is None:
-        raise RuntimeError("The host did not publish the staged guest's required mod")
 
     # The independent server must load the same test entities as vcmitest.
     shutil.copytree(binaries / "test" / "testdata" / "vcmi-test",
@@ -161,7 +159,6 @@ def run(args):
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG": str(recovery_config),
         "VCMI_LAN_TEST_WINDOWS_STAGED_BIN": str(staged_bin),
         "VCMI_LAN_TEST_WINDOWS_STAGED_CONFIG": str(staged_config),
-        "VCMI_LAN_TEST_WINDOWS_STAGED_ARCHIVE": str(staged_archive),
     })
     with (reports / "host.log").open("w", encoding="utf-8") as output:
         host = subprocess.Popen([str(host_bin / "VCMI_server.exe"), "--port", port],
@@ -174,14 +171,18 @@ def run(args):
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
             result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
             for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
-                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
-                             "RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset"):
+                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash"):
                 test = next((case for case in result.iter("testcase")
                              if case.get("name") == required), None)
                 if (test is None or test.find("skipped") is not None
                         or test.find("failure") is not None or test.find("error") is not None
                         or test.get("status") != "run"):
                     raise RuntimeError(f"Required Windows integration test did not pass: {required}")
+            live_host_test = next(case for case in result.iter("testcase")
+                                  if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
+            evidence = live_host_test.find("./properties/property[@name='windowsTcpMountRecovery']")
+            if evidence is None or evidence.get("value") != "passed":
+                raise RuntimeError("Windows client did not mount and recover the actual TCP-downloaded archive")
             cases = list(result.iter("testcase"))
             failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
             skipped = sum(case.find("skipped") is not None for case in cases)
