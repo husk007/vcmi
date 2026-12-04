@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: lan-mod-sync-android-${{ github.ref }}
@@ -46,6 +47,35 @@ jobs:
           test -s "$kit/fixture/host/config/modSettings.json"
           test -s "$kit/fixture/guest/config/modSettings.json"
           test ! -e "$kit/fixture/guest/lan-mod-archives"
+
+      - name: Include verified original two-player map in both Android profiles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The Android cross-build cannot execute the native map generator.
+          # Use a successful Linux validation on this same feature branch.
+          read -r run_id source_sha < <(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/lan-mod-sync-validation.yml/runs" \
+            -f branch="${GITHUB_REF#refs/heads/}" -f status=success -F per_page=1 \
+            --jq '.workflow_runs[0] | [.id, .head_sha] | @tsv')
+          [[ "$run_id" =~ ^[0-9]+$ && "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          map_dir="$RUNNER_TEMP/lan-android-map"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name lan-two-player-map --dir "$map_dir"
+          map=LanTwoHumanAcceptanceMap.h3m
+          test -s "$map_dir/$map" && test ! -L "$map_dir/$map"
+          read -r digest filename < "$map_dir/SHA256SUMS"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ && "$filename" == "$map" ]]
+          (cd "$map_dir" && printf '%s  %s\n' "$digest" "$map" | sha256sum --check --strict -)
+          kit="$RUNNER_TEMP/lan-android-kit"
+          for profile in host guest; do
+            mkdir -p "$kit/fixture/$profile/Maps"
+            cp "$map_dir/$map" "$kit/fixture/$profile/Maps/$map"
+          done
+          cmp "$kit/fixture/host/Maps/$map" "$kit/fixture/guest/Maps/$map"
+          printf 'Map source: https://github.com/%s/actions/runs/%s\nSource commit: %s\nSHA-256: %s\n' \
+            "$GITHUB_REPOSITORY" "$run_id" "$source_sha" "$digest" > "$kit/fixture/MAP_SOURCE.txt"
 
       - name: Set up Java
         id: java
@@ -159,6 +189,9 @@ jobs:
           into fresh acceptance profiles AFTER importing owned game data and
           stopping the apps. Do not copy these profiles into ordinary VCMI.
           The host archive is already published; no Python is needed on the host.
+          Both profiles include the same original LanTwoHumanAcceptanceMap.h3m.
+          Select that map on the host for both rounds. See fixture/MAP_SOURCE.txt
+          for the successful Linux generator run and verified map SHA-256.
           Use fixture/expected.json for the expected root and digest.
           Save the guest's initialized modSettings.json as baseline.json, then
           save first-restored.json after the first match. Preserve the complete
@@ -170,16 +203,18 @@ jobs:
             python3 utils/lan_gui_acceptance.py --android-data guest-evidence --baseline baseline.json --first-restored first-restored.json --first-host-log first.log --repeat-host-log repeat.log --root-mod-id lan-ci-extra --expected-sha256 HOST_DIGEST
           Replace HOST_DIGEST with the sha256 in fixture/expected.json.
           Alternatively connect both phones over ADB, run adb devices, and collect
-          the evidence directly using this command at each of the three checkpoints:
+          full match evidence using this command at each of five checkpoints:
             python3 utils/lan_gui_acceptance.py --capture-android baseline --workspace evidence --fixture-expected fixture/expected.json --host-serial HOST_SERIAL --guest-serial GUEST_SERIAL
-          Replace baseline with first after match one and repeat after match two.
+          Use baseline before joining, first-result while both first result screens
+          are visible, first after restoring the guest, repeat-result while both
+          second result screens are visible, and repeat after the second restore.
           Capture before restarting the host; restart the host between rounds
           because Android logs its in-process server to cache/VCMI_Client_log.txt.
           The collector reads only fixture files, settings, the expected cache ZIP
           and the host log. It never pulls Data/ or changes either phone.
           Do not reset the guest cache between matches. A successful evidence
-          check proves preset restoration and recorded archive byte totals only;
-          gameplay and process restarts must be observed separately.
+          check with all five phases verifies recorded match results, preset restoration
+          and archive byte totals; process restarts must still be observed separately.
           A verified APK or manifest is not evidence that the game ran on a phone.
           TXT
 
