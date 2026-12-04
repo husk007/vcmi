@@ -4645,6 +4645,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		firstTransfer.archiveOnly = true;
 		firstTransfer.uuid = "00000000-0000-4000-8000-000000000004";
 		JoinGuest secondGuest;
+		JoinGuest resumedSecondGuest;
 		secondGuest.archiveOnly = true;
 		secondGuest.uuid = "00000000-0000-4000-8000-000000000003";
 		network->getContext().restart();
@@ -4727,7 +4728,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			"LAN integration guest"), 1);
 		duringTransfer.connection->close();
 
-		const std::vector<JoinGuest *> transferGuests{&firstTransfer, &secondGuest};
+		std::vector<JoinGuest *> transferGuests{&firstTransfer, &secondGuest};
 		const std::vector<fs::path> receivedPaths{isolated / "first.zip", isolated / "second.zip"};
 		std::vector<fs::path> guestDataPaths{isolated / "guest-first" / "vcmi", isolated / "guest-second" / "vcmi"};
 #if defined(_WIN32) && !defined(VCMI_MOBILE)
@@ -4815,6 +4816,63 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_NE(secondOffer, syncedMods->archives.end()) << "Second active mod was not shared";
 			const auto & nextArchive = secondOffer->second;
 			ASSERT_GT(nextArchive.bytes, 64U * 1024U);
+
+			// Interrupt the second guest after it verified the first root and
+			// received only part of the second. Retry against a fresh host preview.
+			LobbyQueryLanModArchiveChunk partialRequest;
+			partialRequest.rootId = secondMod;
+			partialRequest.sha256 = nextArchive.sha256;
+			partialRequest.offset = 0;
+			secondGuest.peer->sendPack(partialRequest);
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::seconds(2));
+			ASSERT_NE(secondGuest.archiveChunk, nullptr);
+			ASSERT_TRUE(secondGuest.archiveChunk->granted);
+			ASSERT_EQ(secondGuest.archiveChunk->rootId, secondMod);
+			ASSERT_EQ(secondGuest.archiveChunk->sha256, nextArchive.sha256);
+			ASSERT_EQ(secondGuest.archiveChunk->offset, 0);
+			ASSERT_FALSE(secondGuest.archiveChunk->data.empty());
+			ASSERT_LT(secondGuest.archiveChunk->data.size(), nextArchive.bytes);
+			const auto interruptedChunk = secondGuest.archiveChunk->data;
+			secondGuest.connection->close();
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::milliseconds(250));
+			ASSERT_TRUE(secondGuest.disconnected);
+
+			PreviewGuest retryPreview(true);
+			network->getContext().restart();
+			network->connectToRemote(retryPreview, hostAddress, static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(retryPreview.error.empty()) << retryPreview.error;
+			const auto * retryLobby = dynamic_cast<LobbyModSyncPreview *>(retryPreview.response.get());
+			ASSERT_NE(retryLobby, nullptr);
+			ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(retryLobby->mods, retryLobby->archives),
+				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+			const ModListVerificationStatus retryMissing = {
+				{requiredMod, ModVerificationStatus::NOT_INSTALLED},
+				{secondMod, ModVerificationStatus::NOT_INSTALLED}
+			};
+			const auto retryAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+				retryMissing, retryLobby->archives, guestDataPaths[1]);
+			ASSERT_EQ(retryAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+			ASSERT_EQ(retryAvailability.at(secondMod), LanArchivePreviewState::OFFERED_BY_HOST);
+			ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(retryAvailability, retryLobby->archives),
+				nextArchive.bytes);
+			EXPECT_FALSE(guest.departureNotifications.contains(secondGuest.assignedClientId));
+			retryPreview.connection->close();
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::milliseconds(250));
+			ASSERT_TRUE(retryPreview.disconnected);
+
+			resumedSecondGuest.archiveOnly = true;
+			resumedSecondGuest.uuid = secondGuest.uuid;
+			network->getContext().restart();
+			network->connectToRemote(resumedSecondGuest, hostAddress, static_cast<std::uint16_t>(port));
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(resumedSecondGuest.joined) << resumedSecondGuest.error;
+			ASSERT_EQ(resumedSecondGuest.assignedHostId, originalHostId);
+			transferGuests[1] = &resumedSecondGuest;
+
 			std::vector<std::uint64_t> secondBytes(transferGuests.size(), 0);
 			std::vector<fs::path> secondPaths{isolated / "second-root-first.zip",
 				isolated / "second-root-second.zip"};
@@ -4850,6 +4908,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_EQ(chunk.rootId, secondMod);
 					EXPECT_EQ(chunk.sha256, nextArchive.sha256);
 					ASSERT_EQ(chunk.offset, secondBytes[i]);
+					if(i == 1 && secondBytes[i] == 0)
+						EXPECT_EQ(chunk.data, interruptedChunk);
 					ASSERT_EQ(chunk.totalBytes, nextArchive.bytes);
 					ASSERT_FALSE(chunk.data.empty());
 					ASSERT_LE(chunk.data.size(), 64U * 1024U);
@@ -4882,6 +4942,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_TRUE(repeated.downloadOrUpdate.empty())
 					<< "Rejoining must not download either previously verified root";
 			}
+
+			RecordProperty("interruptedMultiRootRetry", "passed");
 
 			// CI uses disposable, explicitly generated mod shares. Refresh one ZIP
 			// while the production host stays online and verify that a new preview
@@ -4998,7 +5060,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		// Remove both archive-only connections while keeping the real player.
 		firstTransfer.connection->close();
-		secondGuest.connection->close();
+		transferGuests[1]->connection->close();
 		network->getContext().restart();
 		network->getContext().run_for(std::chrono::seconds(2));
 #if defined(_WIN32) && !defined(VCMI_MOBILE)

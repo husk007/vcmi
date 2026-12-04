@@ -400,7 +400,11 @@ jobs:
           evidence = case.find("./properties/property[@name='linuxRepeatCacheMountRecovery']")
           if case.find("skipped") is not None or evidence is None or evidence.get("value") != "passed":
               raise SystemExit("Missing real Linux repeat cache mount/recovery evidence")
+          retry = case.find("./properties/property[@name='interruptedMultiRootRetry']")
+          if retry is None or retry.get("value") != "passed":
+              raise SystemExit("Missing live host multi-root interrupted download retry evidence")
           print("Linux real client repeat cache mount/recovery: passed")
+          print("Live host multi-root interrupted download retry: passed")
           PY
 
       - name: Preserve Linux LAN validation evidence
