@@ -1,2 +1,2 @@
-Checkpoint after 650091dcf498a54764d3b07327d1aa9031fe0f22: fix Linux live repeat-preview listener lifetime and drain cancelled TCP reads before destroying listeners; CI #47319583499 segfaulted after repeat preview. Validate existing mandatory repeat-session XML evidence.
+Checkpoint after 9fa02fb6c39c1110ddb7b9d37146e696d67bc040: validate failed synchronous TCP write disconnect and fresh opt-in lobby preview exchange against the same listening endpoint; require regression XML evidence.
 Full-CTest: no

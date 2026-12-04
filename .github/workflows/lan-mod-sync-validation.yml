@@ -405,6 +405,13 @@ jobs:
               raise SystemExit("Missing live host multi-root interrupted download retry evidence")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
+          reconnect = next((c for c in result.iter("testcase")
+                            if c.get("classname") == "LanModSyncTest"
+                            and c.get("name") == "FailedTcpWriteNotifiesGuestOfLostConnection"), None)
+          if (reconnect is None or reconnect.get("status") != "run"
+                  or any(reconnect.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Missing failed TCP write and lobby preview reconnect regression")
+          print("Failed TCP write and lobby preview reconnect: passed")
           PY
 
       - name: Preserve Linux LAN validation evidence

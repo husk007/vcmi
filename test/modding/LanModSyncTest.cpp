@@ -365,8 +365,14 @@ TEST(LanModSyncTest, FailedTcpWriteNotifiesGuestOfLostConnection)
 	struct Guest final : INetworkConnectionListener
 	{
 		std::string error;
-		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override { error = reason; }
-		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
+		int disconnects = 0;
+		std::vector<std::byte> received;
+		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override
+		{
+			error = reason;
+			++disconnects;
+		}
+		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> & bytes) override { received = bytes; }
 	} guest;
 
 	auto connection = std::make_shared<NetworkConnection>(guest, socket, context);
@@ -380,6 +386,58 @@ TEST(LanModSyncTest, FailedTcpWriteNotifiesGuestOfLostConnection)
 	EXPECT_FALSE(guest.error.empty()) << "A failed outgoing packet left the LAN guest waiting indefinitely";
 	EXPECT_FALSE(socket->is_open());
 	connection->close();
+	context.restart();
+	context.poll();
+	EXPECT_EQ(guest.disconnects, 1);
+
+	// Reconnect to the same listening endpoint and negotiate a new lobby preview.
+	Guest retryGuest;
+	Guest retryHost;
+	auto retrySocket = std::make_shared<NetworkSocket>(context);
+	retrySocket->connect(acceptor.local_endpoint());
+	auto retryHostSocket = std::make_shared<NetworkSocket>(context);
+	acceptor.accept(*retryHostSocket);
+	auto retryConnection = std::make_shared<NetworkConnection>(retryGuest, retrySocket, context);
+	auto hostConnection = std::make_shared<NetworkConnection>(retryHost, retryHostSocket, context);
+	GameConnection guestPeer(retryConnection);
+	GameConnection hostPeer(hostConnection);
+	retryConnection->start();
+	hostConnection->start();
+
+	LobbyQueryModSync query;
+	guestPeer.sendPack(query);
+	context.restart();
+	context.run_for(std::chrono::milliseconds(500));
+	const auto request = retryHost.received.empty() ? nullptr : hostPeer.retrievePack(retryHost.received);
+	EXPECT_NE(dynamic_cast<LobbyQueryModSync *>(request.get()), nullptr);
+
+	LobbyModSyncPreview preview;
+	preview.vcmiVersion = VCMI_VERSION_STRING;
+	preview.hostAccountDisplayName = "Retry host";
+	ModVerificationInfo mod;
+	mod.name = "Retry gameplay mod";
+	mod.version = CModVersion(1, 2, 3);
+	preview.mods.emplace("retrymod", mod);
+	preview.archives.emplace("retrymod", ModArchiveManifestEntry{std::string(64, 'a'), 3});
+	hostPeer.sendPack(preview);
+	context.restart();
+	context.run_for(std::chrono::milliseconds(500));
+	const auto response = retryGuest.received.empty() ? nullptr : guestPeer.retrievePack(retryGuest.received);
+	const auto * decoded = dynamic_cast<LobbyModSyncPreview *>(response.get());
+	EXPECT_NE(decoded, nullptr);
+	if(decoded)
+	{
+		EXPECT_EQ(decoded->hostAccountDisplayName, "Retry host");
+		EXPECT_EQ(decoded->mods.count("retrymod"), 1);
+		EXPECT_EQ(decoded->archives.count("retrymod"), 1);
+		if(decoded->archives.count("retrymod"))
+			EXPECT_EQ(decoded->archives.at("retrymod").sha256, std::string(64, 'a'));
+	}
+	EXPECT_TRUE(retryGuest.error.empty());
+	EXPECT_TRUE(retryHost.error.empty());
+
+	retryConnection->close();
+	hostConnection->close();
 	context.restart();
 	context.poll();
 }
