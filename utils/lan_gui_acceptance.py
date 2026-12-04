@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the opt-in two-desktop-client LAN test using the owner's local Heroes III assets.
 
-Only links to the owner's assets. All mod settings, generated fixture mods,
+Links to the owner's assets on Linux; copies them locally for manual Windows tests.
+All mod settings, generated fixture mods,
 downloaded archives, cache and logs live in a disposable workspace.
 """
 import argparse
@@ -41,7 +42,7 @@ def write_fixture_mods(user_data: Path):
     (second / "assets" / "payload.bin").write_bytes(payload)
 
 
-def stage_fixture(assets: Path, workspace: Path) -> tuple[Path, Path]:
+def stage_fixture(assets: Path, workspace: Path, *, copy_game_assets=False) -> tuple[Path, Path]:
     assets = assets.expanduser().resolve(strict=True)
     if not assets.is_dir():
         raise ValueError("assets must be an existing VCMI user-data directory")
@@ -53,11 +54,15 @@ def stage_fixture(assets: Path, workspace: Path) -> tuple[Path, Path]:
         raise ValueError("workspace must not already exist")
     user_data = workspace / "share" / "vcmi"
     user_data.mkdir(parents=True)
-    # Link read-only game resources, not personal Mods, Saves or configuration.
+    # Use only owned game resources, not personal Mods, Saves or configuration.
     for name in ("data", "maps", "mp3", "video", "music"):
         source = source_dirs.get(name)
         if source:
-            (user_data / source.name).symlink_to(source, target_is_directory=True)
+            destination = user_data / source.name
+            if copy_game_assets:
+                shutil.copytree(source, destination)
+            else:
+                destination.symlink_to(source, target_is_directory=True)
 
     write_fixture_mods(user_data)
 
@@ -335,7 +340,7 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
         return data, config, baseline
     if existing_only:
         raise ValueError("manual profile does not exist")
-    data, config = stage_fixture(assets, workspace)
+    data, config = stage_fixture(assets, workspace, copy_game_assets=os.name == "nt")
     if role == "guest":
         write_guest_fixture(data, settings)
     baseline.write_bytes(settings.read_bytes())
@@ -632,6 +637,43 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     return evidence
 
 
+def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, workspace: Path) -> Path:
+    """Keep the per-executable Windows dirs.json separate from the shared build."""
+    runtime = workspace / "windows-bin"
+    paths = {
+        "userDataPath": str(data),
+        "userConfigPath": str(config / "vcmi"),
+        "userCachePath": str(workspace / "cache"),
+        "userLogsPath": str(workspace / "logs"),
+        "userSavePath": str(data / "Saves"),
+    }
+    dirs = runtime / "config" / "dirs.json"
+    if runtime.exists():
+        if not dirs.is_file() or json.loads(dirs.read_text(encoding="utf-8")) != paths:
+            raise ValueError("Windows runtime is not a matching isolated LAN profile")
+        if not all((runtime / name).is_file() for name in ("VCMI_client.exe", "VCMI_server.exe")):
+            raise ValueError("Windows LAN runtime is incomplete")
+        return runtime
+    if runtime.is_relative_to(binaries):
+        raise ValueError("Windows workspace must be outside the build bin directory")
+    for name in ("VCMI_client.exe", "VCMI_server.exe"):
+        if not (binaries / name).is_file():
+            raise ValueError(f"missing built executable: {binaries / name}")
+    # Copy only engine binaries and repository runtime assets. The owner's
+    # game resources are in the separate local data directory, never in the kit.
+    runtime.mkdir()
+    for entry in binaries.iterdir():
+        if entry.is_file() and entry.suffix.lower() == ".dll":
+            shutil.copy2(entry, runtime / entry.name)
+    for name in ("VCMI_client.exe", "VCMI_server.exe"):
+        shutil.copy2(binaries / name, runtime / name)
+    for name in ("config", "Mods", "scripts"):
+        shutil.copytree(binaries / name, runtime / name,
+                        ignore=shutil.ignore_patterns("dirs.json"))
+    dirs.write_text(json.dumps(paths), encoding="utf-8")
+    return runtime
+
+
 def run_manual(args: argparse.Namespace) -> int:
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only)
@@ -650,13 +692,20 @@ def run_manual(args: argparse.Namespace) -> int:
               "actual gameplay must be witnessed separately.")
         return 0
     binaries = args.bin_dir.expanduser().resolve(strict=True)
-    client = binaries / "vcmiclient"
-    if not client.is_file() or not os.access(client, os.X_OK):
-        raise ValueError(f"missing built executable: {client}")
     workspace = baseline.parent
     env = os.environ.copy()
-    env.update({"XDG_DATA_HOME": str(data.parent), "XDG_CONFIG_HOME": str(config),
-                "XDG_CACHE_HOME": str(workspace / "cache")})
+    if os.name == "nt":
+        binaries = stage_manual_windows_runtime(binaries, data, config, workspace)
+        client = binaries / "VCMI_client.exe"
+        server_log = workspace / "logs" / "VCMI_Server_log.txt"
+        env["PATH"] = str(binaries) + os.pathsep + env.get("PATH", "")
+    else:
+        client = binaries / "vcmiclient"
+        server_log = workspace / "cache" / "vcmi" / "VCMI_Server_log.txt"
+        env.update({"XDG_DATA_HOME": str(data.parent), "XDG_CONFIG_HOME": str(config),
+                    "XDG_CACHE_HOME": str(workspace / "cache")})
+    if not client.is_file() or not os.access(client, os.X_OK):
+        raise ValueError(f"missing built executable: {client}")
     if args.manual_role == "host":
         subprocess.run([
             sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
@@ -666,15 +715,19 @@ def run_manual(args: argparse.Namespace) -> int:
         print("Create a LAN game in VCMI and choose a map with at least two human slots. "
               "Keep the printed lan-ci-extra SHA-256 for the guest verification. "
               f"After each match and before restarting the host, copy "
-              f"{workspace / 'cache' / 'vcmi' / 'VCMI_Server_log.txt'} to a distinct file.")
+              f"{server_log} to a distinct file.")
     else:
         print("Join the host using the normal LAN menu. On first join inspect and approve "
               "the fixture transfer; on repeat join use the same workspace and host offer.")
     logs = Path(tempfile.mkdtemp(prefix="manual-logs-", dir=workspace))
     print(f"Client logs: {logs}", flush=True)
     # Use the normal desktop UI and its production restart path, not staged tokens.
+    command = [str(client), "--nointro", "--logLocation", str(logs)]
+    if os.name == "nt":
+        print("Wait for the relaunched client to exit before verifying the restored preset.", flush=True)
+        return subprocess.run(command, cwd=binaries, env=env).returncode
     os.chdir(binaries)
-    os.execve(str(client), [str(client), "--nointro", "--logLocation", str(logs)], env)
+    os.execve(str(client), command, env)
     return 0
 
 
