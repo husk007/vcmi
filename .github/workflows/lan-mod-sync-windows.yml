@@ -83,6 +83,68 @@ jobs:
       - name: Build actual Windows executables
         run: cmake --build --preset windows-msvc-ninja-release --target vcmiclient vcmiserver vcmitest --parallel 2
 
+      - name: Validate isolated Windows manual profiles
+        run: python -m unittest utils.test_lan_gui_acceptance.LanGuiAcceptanceSetupTest.test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration
+
+      - name: Package relocatable Windows GUI acceptance kit without game data
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          source = Path("out/build/windows-msvc-ninja-release/bin").resolve(strict=True)
+          kit = Path(os.environ["RUNNER_TEMP"]) / "lan-windows-gui-kit"
+          binaries = kit / "bin"
+          binaries.mkdir(parents=True)
+          for entry in source.iterdir():
+              if entry.is_file() and entry.suffix.lower() == ".dll":
+                  shutil.copy2(entry, binaries / entry.name)
+          for name in ("VCMI_client.exe", "VCMI_server.exe"):
+              shutil.copy2(source / name, binaries / name)
+          if not (binaries / "vcmi.dll").is_file():
+              raise RuntimeError("Missing compiled VCMI runtime library")
+          for name in ("config", "Mods", "scripts"):
+              assets = source / name
+              if not assets.is_dir():
+                  assets = Path(name)
+              shutil.copytree(assets, binaries / name, ignore=shutil.ignore_patterns("dirs.json"))
+          (kit / "utils").mkdir()
+          for name in ("lan_gui_acceptance.py", "lan_mod_share.py"):
+              shutil.copy2(Path("utils") / name, kit / "utils" / name)
+          shutil.copy2("license.txt", kit / "license.txt")
+          (kit / "SOURCE.txt").write_text(
+              "Corresponding source: https://github.com/husk007/vcmi/tree/" + os.environ["GITHUB_SHA"] + "\n",
+              encoding="utf-8")
+          (kit / "README.txt").write_text(
+              "Windows x64 LAN GUI acceptance kit (not a release).\n"
+              "Requires Python 3.11+, Microsoft Visual C++ x64 runtime, and your own licensed Heroes III data.\n"
+              "No original game archives are included. Run from the extracted kit on each PC.\n"
+              "Host: python utils/lan_gui_acceptance.py --bin-dir bin --assets-dir C:/OwnedH3 --manual-role host --workspace C:/lan-host\n"
+              "Guest: python utils/lan_gui_acceptance.py --bin-dir bin --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest\n"
+              "Use your actual data path containing Data/. The tool makes private local copies; allow sufficient disk space.\n"
+              "Create a LAN game, join, approve the first transfer, complete the match and exit all relaunched clients.\n"
+              "Record the host lan-ci-extra digest and copy its printed server log after each match.\n"
+              "First guest verification: python utils/lan_gui_acceptance.py --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest --verify-only --expected-sha256 HOST_DIGEST --record-first\n"
+              "Repeat with the same workspaces and verify: python utils/lan_gui_acceptance.py --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest --verify-only --expected-sha256 HOST_DIGEST --first-host-log first.log --repeat-host-log repeat.log\n"
+              "The checker verifies exact preset restoration, retained SHA-256 and zero repeat payload. Witness gameplay separately.\n"
+              "Never share the workspace or copied game files.\n", encoding="utf-8")
+          for entry in kit.rglob("*"):
+              if entry.is_symlink() or entry.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}:
+                  raise RuntimeError(f"Unexpected game data or link in kit: {entry}")
+          # Do not let a runner's Conan DLL paths hide missing redistributable runtime files.
+          env = os.environ.copy()
+          system = Path(env["SystemRoot"])
+          env["PATH"] = os.pathsep.join(map(str, (binaries, system / "System32", system)))
+          for name in ("VCMI_client.exe", "VCMI_server.exe"):
+              subprocess.run([str(binaries / name), "--help"], cwd=binaries,
+                             env=env, timeout=60, check=True, stdout=subprocess.DEVNULL)
+          # Freeze before the public test fixture is downloaded.
+          shutil.make_archive(str(kit), "zip", kit.parent, kit.name)
+          PY
+
       - name: Prepare the public VCMI test data
         run: |
           set -euo pipefail
@@ -94,6 +156,14 @@ jobs:
         shell: pwsh
         run: |
           python utils/lan_windows_validation.py --binaries out/build/windows-msvc-ninja-release/bin --archive "$env:RUNNER_TEMP/heroes3.7z" --workspace "$env:RUNNER_TEMP/lan-windows-test"
+
+      - name: Publish tested Windows GUI acceptance kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-windows-gui-acceptance-kit
+          path: ${{ runner.temp }}/lan-windows-gui-kit.zip
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Publish test reports only
         if: always()
