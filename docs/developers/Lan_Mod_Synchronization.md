@@ -115,7 +115,7 @@ Open items:
 | No mod-sync support on one side | Preserve the existing compatibility warning and normal connection behavior |
 | Windows, Linux, Android | Same logical manifest and restore behavior with platform-specific data paths |
 
-### Manual Linux repeat-session evidence
+### Manual desktop repeat-session evidence
 
 Use the isolated guest profile from `utils/lan_gui_acceptance.py` for both matches.
 After the first match, exit the guest and run the same manual guest command with
@@ -125,5 +125,17 @@ After the repeat match, run `--verify-only --expected-sha256 HOST_DIGEST
 --first-host-log first.log --repeat-host-log repeat.log` without `--record-first`.
 The checker compares both guest snapshots and the archive modification time,
 and verifies the first and repeat server payload totals. Without the first-round
-record, the checker verifies only the current guest restoration. Gameplay must
-still be observed separately.
+record, the checker verifies only the current guest restoration.
+
+For full-match evidence on Linux or Windows, save each player's
+`VCMI_Client_log.txt` while their result screen is open (before dismissing it
+or allowing a controlled restart). Use a new log for each match and player.
+In the final repeat verification command, add all four options:
+`--first-host-client-log host1.log --first-guest-client-log guest1.log
+--repeat-host-client-log host2.log --repeat-guest-client-log guest2.log`.
+Both server logs and the first guest restoration record are required. The
+checker requires distinct human colors and complementary victory/defeat
+screens in each round, along with exact preset restoration and zero repeated
+archive payload. Keep the original logs and confirm that the paired logs
+come from the same actual matches; the checker cannot establish that from
+client logs alone.

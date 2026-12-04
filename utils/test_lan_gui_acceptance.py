@@ -15,7 +15,8 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime,
                                       capture_manual_guest_round,
-                                      verify_manual_host_transfers, verify_android_evidence,
+                                      verify_manual_host_transfers, verify_manual_client_matches,
+                                      verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
                                       ANDROID_ACCEPTANCE_DATA)
 
@@ -296,6 +297,38 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             verify_manual_host_transfers(first, repeat, digest, 65659)
         with self.assertRaisesRegex(ValueError, "separate files"):
             verify_manual_host_transfers(first, first, digest, 65659)
+
+    def test_manual_client_matches_require_gameplay_and_complementary_results(self):
+        logs = [self.base / name for name in
+                ("first-host.log", "first-guest.log", "repeat-host.log", "repeat-guest.log")]
+
+        def write(log, color, result):
+            log.write_text(f"Player {color} will be lead by human\n"
+                           f"Scenario result screen opened: {result}\n", encoding="utf-8")
+
+        write(logs[0], "red", "victory")
+        write(logs[1], "blue", "defeat")
+        write(logs[2], "red", "defeat")
+        write(logs[3], "blue", "victory")
+        evidence = verify_manual_client_matches(*logs)["client_match_results"]
+        self.assertEqual(evidence["first"]["guest"], {"color": "blue", "result": "defeat"})
+        self.assertEqual(evidence["repeat"]["host"]["result"], "defeat")
+        with self.assertRaisesRegex(ValueError, "four separate"):
+            verify_manual_client_matches(logs[0], logs[1], logs[2], logs[0])
+        write(logs[3], "red", "victory")
+        with self.assertRaisesRegex(ValueError, "distinct human colors"):
+            verify_manual_client_matches(*logs)
+        write(logs[3], "blue", "defeat")
+        with self.assertRaisesRegex(ValueError, "complementary results"):
+            verify_manual_client_matches(*logs)
+        logs[3].write_text("Player blue will be lead by human\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "followed by one result screen"):
+            verify_manual_client_matches(*logs)
+        write(logs[3], "blue", "victory")
+        with logs[3].open("a", encoding="utf-8") as output:
+            output.write("Scenario result screen opened: defeat\n")
+        with self.assertRaisesRegex(ValueError, "followed by one result screen"):
+            verify_manual_client_matches(*logs)
 
     def test_android_fixture_publishes_only_missing_root_and_isolates_profiles(self):
         workspace = self.base / "android-fixture"
