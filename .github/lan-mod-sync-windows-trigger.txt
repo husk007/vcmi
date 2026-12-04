@@ -1,1 +1,1 @@
-Checkpoint based on 4ff72bc4d4b01c1e70bef4ecdf65bfa1bac00b59: validate Windows real-client mounting of the published host ZIP in an isolated guest without an installed copy, forced termination, exact preset recovery and verified cache retention.
+Checkpoint based on 1cbd5216dd1e4429fc25c7bd4c5a3f8dcdb5e5ce: validate the actual Windows guest profile receiving the live TCP host archive, real-client mount, forced termination, exact preset recovery and cache reuse, with mandatory XML evidence.
