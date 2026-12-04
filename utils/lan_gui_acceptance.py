@@ -425,25 +425,29 @@ def capture_manual_guest_round(data: Path, config: Path, baseline: Path,
     return dict(evidence, preset_restored_after_both_rounds=False)
 
 
+def read_host_payload_bytes(path: Path, expected_digest: str, root_id: str) -> int:
+    """Read the offered archive and payload total from a single-guest host log."""
+    offer = re.compile(r"LAN archive offer: root=" + re.escape(root_id) + r" sha256=([0-9a-f]{64})(?![0-9a-f])")
+    payload = re.compile(r"LAN archive payload: root=([a-z0-9_-]+) sha256=([0-9a-f]{64}) bytes=([0-9]+)")
+    content = path.read_text(encoding="utf-8", errors="replace")
+    if expected_digest not in offer.findall(content):
+        raise ValueError(f"host log does not show the expected archive offer: {path}")
+    records = payload.findall(content)
+    if content.count("LAN archive payload:") != len(records):
+        raise ValueError(f"incomplete archive payload log: {path}")
+    if any(root != root_id or digest != expected_digest
+           or not 0 < int(size) <= 65536 for root, digest, size in records):
+        raise ValueError(f"unexpected archive payload in single-guest match: {path}")
+    return sum(int(size) for _, _, size in records)
+
+
 def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_digest: str,
                                  archive_bytes: int, root_id: str = "lan-ci-extra") -> dict:
     """Compare complete server logs from two separate, single-guest matches."""
     if first_log.resolve(strict=True) == repeat_log.resolve(strict=True):
         raise ValueError("first and repeat host logs must be separate files")
-    offer = re.compile(r"LAN archive offer: root=" + re.escape(root_id) + r" sha256=([0-9a-f]{64})(?![0-9a-f])")
-    payload = re.compile(r"LAN archive payload: root=([a-z0-9_-]+) sha256=([0-9a-f]{64}) bytes=([0-9]+)")
-    def read_log(path):
-        content = path.read_text(encoding="utf-8", errors="replace")
-        if expected_digest not in offer.findall(content):
-            raise ValueError(f"host log does not show the expected archive offer: {path}")
-        records = payload.findall(content)
-        if content.count("LAN archive payload:") != len(records):
-            raise ValueError(f"incomplete archive payload log: {path}")
-        if any(root != root_id or digest != expected_digest
-               or not 0 < int(size) <= 65536 for root, digest, size in records):
-            raise ValueError(f"unexpected archive payload in single-guest match: {path}")
-        return sum(int(size) for _, _, size in records)
-    first, repeat = read_log(first_log), read_log(repeat_log)
+    first = read_host_payload_bytes(first_log, expected_digest, root_id)
+    repeat = read_host_payload_bytes(repeat_log, expected_digest, root_id)
     if first != archive_bytes or repeat != 0:
         raise ValueError(f"expected {archive_bytes} first-session and 0 repeat payload bytes; "
                          f"host logs show {first} and {repeat}")
@@ -657,7 +661,12 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
             pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
             match = verify_client_match_pair(stage / "host.log", stage / "guest.log")
-            evidence = {"phase": phase, "client_match_results": match}
+            transferred = read_host_payload_bytes(stage / "host.log", digest, root)
+            required_bytes = size if round_name == "first" else 0
+            if transferred != required_bytes:
+                raise ValueError(f"{phase} requires {required_bytes} host payload bytes; log shows {transferred}")
+            evidence = {"phase": phase, "client_match_results": match,
+                        "host_payload_bytes": transferred}
             (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                                  encoding="utf-8")
             stage.rename(target)

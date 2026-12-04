@@ -508,7 +508,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first-result")
             self.assertFalse((workspace / "first-result").exists())
             guest_log.write_text(guest_result)
-            self.assertEqual(capture("first-result")["client_match_results"]["guest"]["result"], "defeat")
+            host_log.write_text(offer + host_result)
+            with self.assertRaisesRegex(ValueError, "first-result requires"):
+                capture("first-result")
+            self.assertFalse((workspace / "first-result").exists())
+            host_log.write_text(first_payload + host_result)
+            result = capture("first-result")
+            self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")
+            self.assertEqual(result["host_payload_bytes"], expected["bytes"])
             # A guest relaunch can replace both current log files; use the saved result.
             host_log.write_text("restarted host")
             guest_log.write_text("restarted guest")
@@ -519,9 +526,13 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0 repeat payload"):
                 capture("repeat")
             self.assertFalse((workspace / "repeat").exists())
-            host_log.write_text(offer + host_result)
+            host_log.write_text(first_payload + host_result)
             guest_log.write_text(guest_result)
-            capture("repeat-result")
+            with self.assertRaisesRegex(ValueError, "repeat-result requires 0 host payload bytes"):
+                capture("repeat-result")
+            self.assertFalse((workspace / "repeat-result").exists())
+            host_log.write_text(offer + host_result)
+            self.assertEqual(capture("repeat-result")["host_payload_bytes"], 0)
             host_log.write_text("restarted host")
             guest_log.write_text("restarted guest")
             evidence = capture("repeat")

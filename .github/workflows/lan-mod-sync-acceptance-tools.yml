@@ -1,0 +1,47 @@
+name: LAN Mod Sync - acceptance tools
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/lan-mod-sync-and-web-roadmap
+    paths:
+      - .github/workflows/lan-mod-sync-acceptance-tools.yml
+      - utils/lan_gui_acceptance.py
+      - utils/test_lan_gui_acceptance.py
+      - utils/lan_mod_share.py
+      - utils/test_lan_mod_share.py
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance-tools:
+    if: github.ref == 'refs/heads/feature/lan-mod-sync-and-web-roadmap'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run acceptance tool regression tests
+        run: python3 -m unittest -v utils/test_lan_mod_share.py utils/test_lan_gui_acceptance.py
+      - name: Prepare updated Android fixture without rebuilding the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/lan-acceptance-tools"
+          mkdir -p "$kit/utils"
+          python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture"
+          cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
+          python3 "$kit/utils/lan_gui_acceptance.py" --help > /dev/null
+          test -z "$(find "$kit" -type l -print -quit)"
+          test -z "$(find "$kit" -type f \( -iname '*.lod' -o -iname '*.snd' -o -iname '*.vid' -o -iname '*.h3c' \) -print -quit)"
+          test -s "$kit/fixture/expected.json"
+          test ! -e "$kit/fixture/guest/lan-mod-archives"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lan-acceptance-tools
+          path: ${{ runner.temp }}/lan-acceptance-tools
+          if-no-files-found: error
+          retention-days: 7
