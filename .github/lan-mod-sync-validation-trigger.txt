@@ -1,2 +1,2 @@
-Checkpoint based on d617bc9ad22e328b358e45cebd92d7d8b6714970: validate explicit staged host submod selection and prevent LAN startup defaults from enabling extra gameplay/compatibility submods; include Windows ZIP path correction.
+Checkpoint after 650091dcf498a54764d3b07327d1aa9031fe0f22: fix Linux live repeat-preview listener lifetime and drain cancelled TCP reads before destroying listeners; CI #47319583499 segfaulted after repeat preview. Validate existing mandatory repeat-session XML evidence.
 Full-CTest: no

@@ -4990,6 +4990,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					bothMissing, bothExpected, guestDataPaths.front());
 				EXPECT_TRUE(originalPlan.downloadOrUpdate.empty());
 				updatedPreview.connection->close();
+				// NetworkConnection reports cancelled reads through its listener.
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				ASSERT_TRUE(updatedPreview.disconnected);
 			}
 		}
 		// Remove both archive-only connections while keeping the real player.
@@ -5042,9 +5046,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		{
 			// Start the linked desktop client using the very cache populated by
 			// the first live TCP downloader, with no installed copy of this root.
+			// Keep the listener alive through both client startups and queued TCP callbacks.
+			PreviewGuest repeatPreview(true);
 			const auto verifyRepeatPreview = [&]()
 			{
-				PreviewGuest repeatPreview(true);
 				network->getContext().restart();
 				network->connectToRemote(repeatPreview, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(4));
@@ -5063,6 +5068,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
 				ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
 				repeatPreview.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				ASSERT_TRUE(repeatPreview.disconnected);
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
 				requiredMod, guestDataPaths.front(), archive.sha256, verifyRepeatPreview));
