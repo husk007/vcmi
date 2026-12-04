@@ -58,6 +58,10 @@ public:
 	static void begin(JsonNode & config);
 	/// Apply an installed-only host diff exclusively to the temporary LAN preset.
 	static void applyInstalledOnlyPlan(JsonNode & config, const ModSyncPlan & plan);
+	/// Apply the host selection without inheriting submod flags for newly mounted roots.
+	static void applyStagedPlan(JsonNode & config, const ModSyncPlan & plan, const ModArchiveHashes & staged);
+	/// Unselected gameplay submods must not be automatically enabled during LAN preparation.
+	static bool allowAutomaticSubmod(const JsonNode & config, const TModID & rootId, bool affectsGameplay, bool compatibilityPatch);
 	/// Store and recover the exact host selected by the player for a controlled relaunch.
 	static void setRejoinTarget(JsonNode & config, const LanRejoinTarget & target);
 	/// Persist explicitly approved, verified LAN roots only in the temporary session.
@@ -117,6 +121,7 @@ public:
 	void eraseRootMod(const TModID & modName);
 	void removeOldMods(const TModList & modsToKeep);
 
+	bool allowAutomaticSubmod(const TModID & rootId, bool affectsGameplay, bool compatibilityPatch) const;
 	void setSettingActive(const TModID & modName, const TModID & settingName, bool isActive);
 	void eraseModSetting(const TModID & modName, const TModID & settingName);
 

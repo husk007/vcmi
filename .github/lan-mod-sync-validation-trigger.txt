@@ -1,2 +1,2 @@
-Checkpoint after df5f73b4413f341a073583d6e85ec03ef9f96674: validate latent gameplay submod suppression during LAN installed-only activation and exact preset restoration, together with the recent join eligibility and Windows-path changes.
+Checkpoint based on d617bc9ad22e328b358e45cebd92d7d8b6714970: validate explicit staged host submod selection and prevent LAN startup defaults from enabling extra gameplay/compatibility submods; include Windows ZIP path correction.
 Full-CTest: no

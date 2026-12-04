@@ -248,6 +248,24 @@ void LanModSessionState::applyInstalledOnlyPlan(JsonNode & config, const ModSync
 	}
 }
 
+void LanModSessionState::applyStagedPlan(JsonNode & config, const ModSyncPlan & plan, const ModArchiveHashes & staged)
+{
+	setStagedMods(config, staged);
+	auto & temporary = config["presets"][temporaryPresetName()];
+	for(const auto & [rootId, digest] : staged)
+		temporary["settings"].Struct().erase(rootId);
+	applyInstalledOnlyPlan(config, plan);
+}
+
+bool LanModSessionState::allowAutomaticSubmod(const JsonNode & config, const TModID & rootId,
+	bool affectsGameplay, bool compatibilityPatch)
+{
+	if(!affectsGameplay || config["activePreset"].String() != temporaryPresetName())
+		return true;
+	const auto & staged = config["lanSession"]["stagedMods"];
+	return !compatibilityPatch && (!staged.isStruct() || !staged.Struct().count(rootId));
+}
+
 static bool validLanRejoinTarget(const LanRejoinTarget & target)
 {
 	return !target.hostname.empty() && target.hostname.size() <= 255 && target.port != 0
@@ -620,10 +638,11 @@ void ModsPresetState::prepareLanSessionWithStagedMods(const ModSyncPlan & plan,
 	try
 	{
 		JsonNode pending = modConfig;
-		LanModSessionState::applyInstalledOnlyPlan(pending, plan);
+		if(staged.empty())
+			LanModSessionState::applyInstalledOnlyPlan(pending, plan);
+		else
+			LanModSessionState::applyStagedPlan(pending, plan, staged);
 		LanModSessionState::setRejoinTarget(pending, target);
-		if(!staged.empty())
-			LanModSessionState::setStagedMods(pending, staged);
 		if(!saveConfigurationState(pending))
 			throw std::runtime_error("LAN temporary preset could not be synced to disk");
 		modConfig = std::move(pending);
@@ -759,6 +778,11 @@ void ModsPresetState::addRootMod(const TModID & modName)
 
 	if (!vstd::contains(currentPreset["mods"].Vector(), JsonNode(modName)))
 		currentPreset["mods"].Vector().emplace_back(modName);
+}
+
+bool ModsPresetState::allowAutomaticSubmod(const TModID & rootId, bool affectsGameplay, bool compatibilityPatch) const
+{
+	return LanModSessionState::allowAutomaticSubmod(modConfig, rootId, affectsGameplay, compatibilityPatch);
 }
 
 void ModsPresetState::setSettingActive(const TModID & modName, const TModID & settingName, bool isActive)
@@ -1134,7 +1158,11 @@ void ModManager::addNewModsToPreset()
 		const auto & modSettings = modsPreset->getModSettings(rootMod);
 
 		if (!modSettings.count(settingID))
-			modsPreset->setSettingActive(rootMod, settingID, !modsStorage->getMod(modID).keepDisabled());
+		{
+			const auto & mod = modsStorage->getMod(modID);
+			modsPreset->setSettingActive(rootMod, settingID, !mod.keepDisabled()
+				&& modsPreset->allowAutomaticSubmod(rootMod, mod.affectsGameplay(), mod.isCompatibility()));
+		}
 	}
 }
 
@@ -1293,7 +1321,8 @@ void ModManager::updatePreset(const ModDependenciesResolver & testResolver)
 			TModID fullModID = rootMod + '.' + modSetting.first;
 			const auto & modDescription = modsStorage->getMod(fullModID);
 
-			if (modDescription.isCompatibility())
+			if (modDescription.isCompatibility()
+				&& modsPreset->allowAutomaticSubmod(rootMod, modDescription.affectsGameplay(), true))
 				desiredModList.push_back(fullModID);
 		}
 	}

@@ -1174,6 +1174,37 @@ TEST(LanModSyncTest, DisabledHostRootDoesNotReactivatePersonalGameplaySubmods)
 	EXPECT_EQ(config.toCompactString(), original);
 }
 
+TEST(LanModSyncTest, StagedHostRootUsesExplicitSubmodsInsteadOfPersonalFlagsAndDefaults)
+{
+	JsonNode config;
+	config["activePreset"].String() = "personal";
+	auto & personal = config["presets"]["personal"];
+	personal["mods"].Vector().emplace_back("vcmi");
+	personal["settings"]["hostmod"]["extra"].Bool() = true;
+	personal["settings"]["hostmod"]["units"].Bool() = false;
+	personal["settings"]["localmod"]["rules"].Bool() = true;
+	const auto original = config.toCompactString();
+	const ModListVerificationStatus statuses{{"hostmod.units.elite", ModVerificationStatus::DISABLED}};
+	const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
+	ASSERT_TRUE(plan);
+	LanModSessionState::begin(config);
+	LanModSessionState::applyStagedPlan(config, *plan, {{"hostmod", std::string(64, 'a')}});
+	const JsonNode & temporary = static_cast<const JsonNode &>(config)["presets"][LanModSessionState::temporaryPresetName()];
+	EXPECT_TRUE(vstd::contains(temporary["mods"].Vector(), JsonNode("hostmod")));
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["units"].Bool());
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["units.elite"].Bool());
+	EXPECT_TRUE(temporary["settings"]["hostmod"]["extra"].isNull());
+	EXPECT_TRUE(temporary["settings"]["localmod"]["rules"].Bool());
+	EXPECT_FALSE(LanModSessionState::allowAutomaticSubmod(config, "hostmod", true, false));
+	EXPECT_FALSE(LanModSessionState::allowAutomaticSubmod(config, "hostmod", true, true));
+	EXPECT_FALSE(LanModSessionState::allowAutomaticSubmod(config, "localmod", true, true));
+	EXPECT_TRUE(LanModSessionState::allowAutomaticSubmod(config, "hostmod", false, false));
+	EXPECT_TRUE(LanModSessionState::allowAutomaticSubmod(config, "localmod", true, false));
+	EXPECT_TRUE(LanModSessionState::restore(config));
+	EXPECT_EQ(config.toCompactString(), original);
+	EXPECT_TRUE(LanModSessionState::allowAutomaticSubmod(config, "hostmod", true, true));
+}
+
 TEST(LanModSyncTest, LanRejoinRestoresSelectedEndpointAndPreservesPersonalPreset)
 {
 	JsonNode config;
@@ -3087,11 +3118,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		zipFile writer = zipOpen(archive.string().c_str(), APPEND_STATUS_CREATE);
 		ASSERT_NE(writer, nullptr);
 		const std::string definition = R"({"name":"LAN staged startup test","author":"VCMI test","version":"1.0","modType":"Mechanics","settings":{}})";
-		const auto entryName = rootId + "/mod.json";
-		ASSERT_EQ(zipOpenNewFileInZip(writer, entryName.c_str(), nullptr,
-			nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, Z_DEFAULT_COMPRESSION), ZIP_OK);
-		ASSERT_EQ(zipWriteInFileInZip(writer, definition.data(), static_cast<unsigned int>(definition.size())), ZIP_OK);
-		ASSERT_EQ(zipCloseFileInZip(writer), ZIP_OK);
+		for(const std::string & entryName : {rootId + "/mod.json", rootId + "/Mods/wanted/mod.json", rootId + "/Mods/unwanted/mod.json"})
+		{
+			ASSERT_EQ(zipOpenNewFileInZip(writer, entryName.c_str(), nullptr,
+				nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, Z_DEFAULT_COMPRESSION), ZIP_OK);
+			ASSERT_EQ(zipWriteInFileInZip(writer, definition.data(), static_cast<unsigned int>(definition.size())), ZIP_OK);
+			ASSERT_EQ(zipCloseFileInZip(writer), ZIP_OK);
+		}
 		ASSERT_EQ(zipClose(writer, nullptr), ZIP_OK);
 		digest = ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes);
 		ASSERT_TRUE(digest);
@@ -3118,8 +3151,9 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	plan.activate.insert(rootId);
 	plan.deactivate.insert(privateRoot);
 	plan.deactivate.insert(privateSubmod);
-	LanModSessionState::applyInstalledOnlyPlan(session, plan);
-	LanModSessionState::setStagedMods(session, {{rootId, *digest}});
+	if(downloadedUserData.empty())
+		plan.activate.insert(rootId + ".wanted");
+	LanModSessionState::applyStagedPlan(session, plan, {{rootId, *digest}});
 	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
 	const std::string token = LanRelaunchToken::generate();
 	LanModSessionState::prepareControlledRelaunch(session, token);
@@ -3202,7 +3236,8 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			&& (*state)["lanSession"]["relaunchToken"].isNull()
 			&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
 			&& logContains(resumedLog, "Mounted verified LAN host mod: " + rootId)
-			&& (!fullGameData || logContains(resumedLog, "Loading mod: OK (" + rootId + ")"));
+			&& (!fullGameData || (logContains(resumedLog, "Loading mod: OK (" + rootId + ")")
+				&& (!downloadedUserData.empty() || logContains(resumedLog, "Loading mod: OK (" + rootId + ".wanted)"))));
 	});
 	stop(first);
 	std::ifstream controlledOutput(resumedLog, std::ios::binary);
@@ -3212,6 +3247,8 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		<< "\nControlled process output:\n" << controlledLog.substr(0, 16384);
 	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateRoot + ")"));
 	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
+	if(downloadedUserData.empty())
+		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + rootId + ".unwanted)"));
 
 	// A crashed client must recover exactly the previous preset on the next
 	// ordinary startup. The ZIP stays cached, but must no longer be mounted.
