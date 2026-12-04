@@ -2902,7 +2902,7 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 
 
 
-#if !defined(VCMI_MOBILE) && !defined(_WIN32)
+#if !defined(VCMI_MOBILE)
 TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash)
 {
 	// Exercise the linked desktop executable, not a simulated ModManager.
@@ -2912,6 +2912,18 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 		GTEST_SKIP() << "Requires the public installed-only LAN CI fixture";
 
 	namespace fs = std::filesystem;
+#ifdef _WIN32
+	const char * recoveryBin = std::getenv("VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN");
+	const char * recoveryConfig = std::getenv("VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG");
+	if(!recoveryBin || !recoveryConfig)
+		GTEST_SKIP() << "Requires the isolated Windows recovery profile";
+	const fs::path executable = fs::path(recoveryBin) / "VCMI_client.exe";
+	const fs::path modSettings = fs::path(recoveryConfig) / "modSettings.json";
+	ASSERT_TRUE(fs::is_regular_file(executable));
+	ASSERT_TRUE(fs::is_directory(modSettings.parent_path()));
+	ASSERT_FALSE(fs::exists(modSettings));
+	ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
+#else
 	const fs::path executable = fs::current_path() / "vcmiclient";
 	if(!fs::is_regular_file(executable))
 		GTEST_SKIP() << "Requires a linked vcmiclient executable";
@@ -2925,6 +2937,7 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 		std::error_code error;
 		fs::remove_all(sandbox, error);
 	});
+#endif
 
 	JsonNode original;
 	original["activePreset"].String() = "personal";
@@ -2934,12 +2947,21 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	original["presets"]["personal"]["settings"].Struct();
 	// Normal VCMI startup records the installed nested mod as disabled.
 	original["presets"]["personal"]["settings"]["lan-ci-extra"]["units"].Bool() = false;
+#ifdef _WIN32
+	original["presets"]["alternate"] = original["presets"]["personal"];
+	original["presets"]["alternate"]["settings"]["lan-ci-extra"]["units"].Bool() = true;
+#endif
 	JsonNode session = original;
 	LanModSessionState::begin(session);
 	ModSyncPlan installedOnly;
 	installedOnly.activate.insert(requiredMod);
 	LanModSessionState::applyInstalledOnlyPlan(session, installedOnly);
+#ifdef _WIN32
+	// This process test must not register with the independent integration host.
+	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 1, true, {"Guest"}, false});
+#else
 	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false});
+#endif
 	const std::string token = LanRelaunchToken::generate();
 	LanModSessionState::prepareControlledRelaunch(session, token);
 	// Match the production sequence: original settings, durable recovery backup,
@@ -2949,7 +2971,43 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
 	ASSERT_TRUE(AtomicModSettings::replace(modSettings, session.toCompactString()));
 
-	const auto launch = [&](bool controlled) -> pid_t
+#ifdef _WIN32
+	using Child = HANDLE;
+	const auto launch = [&](bool controlled) -> Child
+	{
+		std::wstring command = L"\"" + executable.native() + L"\" --headless --nointro";
+		if(controlled)
+		{
+			command += L" --lan-relaunch-token ";
+			command.append(token.begin(), token.end());
+		}
+		STARTUPINFOW startup{};
+		startup.cb = sizeof(startup);
+		PROCESS_INFORMATION process{};
+		if(!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+			CREATE_NO_WINDOW, nullptr, executable.parent_path().c_str(), &startup, &process))
+		{
+			ADD_FAILURE() << "CreateProcessW failed: " << GetLastError();
+			return nullptr;
+		}
+		CloseHandle(process.hThread);
+		return process.hProcess;
+	};
+	const auto stop = [](Child & child)
+	{
+		if(!child)
+			return false;
+		const bool killed = WaitForSingleObject(child, 0) == WAIT_TIMEOUT
+			&& TerminateProcess(child, 1) != 0;
+		const DWORD result = WaitForSingleObject(child, 30000);
+		CloseHandle(child);
+		child = nullptr;
+		EXPECT_EQ(result, WAIT_OBJECT_0);
+		return killed && result == WAIT_OBJECT_0;
+	};
+#else
+	using Child = pid_t;
+	const auto launch = [&](bool controlled) -> Child
 	{
 		const pid_t child = ::fork();
 		if(child == 0)
@@ -2978,10 +3036,15 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 		while(::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
 		pid = -1;
 	};
+#endif
 
-	const auto observe = [&](pid_t & pid, bool resumed)
+	const auto observe = [&](Child & pid, bool resumed)
 	{
+#ifdef _WIN32
+		for(int attempt = 0; attempt < 1200; ++attempt)
+#else
 		for(int attempt = 0; attempt < 120; ++attempt)
+#endif
 		{
 			try
 			{
@@ -3000,14 +3063,23 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 							&& current["lanSession"]["relaunchToken"].isNull()
 							&& temporary.isVector()
 							&& std::find(temporary.Vector().begin(), temporary.Vector().end(),
-								JsonNode(requiredMod)) != temporary.Vector().end())
+								JsonNode(requiredMod)) != temporary.Vector().end()
+#ifdef _WIN32
+							&& fs::is_regular_file(LanModRecoveryJournal::pathForSettings(modSettings))
+#endif
+							)
 							return true;
 					}
 					else if(current["lanSession"].isNull()
 						&& current["activePreset"].isString()
 						&& current["activePreset"].String() == "personal"
 						&& current["presets"]["personal"].toCompactString()
-							== original["presets"]["personal"].toCompactString())
+							== original["presets"]["personal"].toCompactString()
+#ifdef _WIN32
+						&& current["presets"].toCompactString() == original["presets"].toCompactString()
+						&& !fs::exists(LanModRecoveryJournal::pathForSettings(modSettings))
+#endif
+						)
 						return true;
 				}
 			}
@@ -3015,6 +3087,11 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 			{
 				// The other process might be atomically replacing this file.
 			}
+#ifdef _WIN32
+			if(WaitForSingleObject(pid, 0) != WAIT_TIMEOUT)
+				return false;
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+#else
 			int status = 0;
 			if(::waitpid(pid, &status, WNOHANG) == pid)
 			{
@@ -3022,20 +3099,35 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 				return false;
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
+#endif
 		}
 		return false;
 	};
 
-	pid_t first = launch(true);
+	Child first = launch(true);
+	const auto cleanupFirst = vstd::makeScopeGuard([&]() { stop(first); });
+#ifdef _WIN32
+	ASSERT_NE(first, nullptr);
+#else
 	ASSERT_GT(first, 0);
+#endif
 	const bool resumed = observe(first, true);
+#ifdef _WIN32
+	ASSERT_TRUE(stop(first)) << "Controlled Windows client must be forcibly terminated, not exit normally";
+#else
 	stop(first);
+#endif
 	ASSERT_TRUE(resumed) << "vcmiclient failed to consume the one-shot token and retain the installed host mod";
 
 	// A fresh client without a one-shot token must recover the exact personal
 	// preset after the first client is forcibly terminated.
-	pid_t second = launch(false);
+	Child second = launch(false);
+	const auto cleanupSecond = vstd::makeScopeGuard([&]() { stop(second); });
+#ifdef _WIN32
+	ASSERT_NE(second, nullptr);
+#else
 	ASSERT_GT(second, 0);
+#endif
 	const bool recovered = observe(second, false);
 	stop(second);
 	if(!recovered)
@@ -3048,6 +3140,9 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 	}
 }
 
+#endif
+
+#if !defined(VCMI_MOBILE) && !defined(_WIN32)
 static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {})
 {

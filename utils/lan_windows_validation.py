@@ -85,6 +85,13 @@ def run(args):
     # Separate executable directories are necessary for independent dirs.json.
     shutil.copytree(binaries, host_bin, ignore=shutil.ignore_patterns(
         "*.pdb", "*.lib", "*.exp", "*.ilk", "vcmitest.exe", "test"))
+    # The real crash/recovery client owns its config, data, cache and logs.
+    # It must not change the preset of vcmitest or the independent host.
+    recovery_data = workspace / "recovery"
+    shutil.copytree(guest_data, recovery_data)
+    recovery_bin = workspace / "recovery-bin"
+    shutil.copytree(host_bin, recovery_bin)
+    recovery_config = configure_paths(recovery_bin, recovery_data)
     guest_config = configure_paths(binaries, guest_data)
     host_config = configure_paths(host_bin, host_data)
     settings_path = host_config / "modSettings.json"
@@ -138,6 +145,8 @@ def run(args):
         "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
         "VCMI_LAN_TEST_START_MAP": "MAPS/LANTHREEHUMANSTARTMAP.H3M",
+        "VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN": str(recovery_bin),
+        "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG": str(recovery_config),
     })
     with (reports / "host.log").open("w", encoding="utf-8") as output:
         host = subprocess.Popen([str(host_bin / "VCMI_server.exe"), "--port", port],
@@ -149,10 +158,14 @@ def run(args):
             if host.poll() is not None:
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
             result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
-            test = next((case for case in result.iter("testcase")
-                         if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"), None)
-            if test is None or test.find("skipped") is not None or test.find("failure") is not None:
-                raise RuntimeError("Required independent-host integration test did not pass")
+            for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
+                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash"):
+                test = next((case for case in result.iter("testcase")
+                             if case.get("name") == required), None)
+                if (test is None or test.find("skipped") is not None
+                        or test.find("failure") is not None or test.find("error") is not None
+                        or test.get("status") != "run"):
+                    raise RuntimeError(f"Required Windows integration test did not pass: {required}")
             cases = list(result.iter("testcase"))
             failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
             skipped = sum(case.find("skipped") is not None for case in cases)
@@ -163,7 +176,8 @@ def run(args):
                 host.terminate()
                 host.wait(timeout=30)
             # Preserve the engine's rejection reason even when vcmitest fails.
-            for role, data in (("host", host_data), ("guest", guest_data)):
+            for role, data in (("host", host_data), ("guest", guest_data),
+                               ("recovery", recovery_data)):
                 for log in (data / "logs").iterdir() if (data / "logs").is_dir() else ():
                     if log.is_file() and log.suffix.lower() in (".txt", ".log"):
                         shutil.copyfile(log, reports / (role + "-" + log.stem + ".log"))
