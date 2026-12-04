@@ -1,3 +1,3 @@
-Checkpoint: Windows archive publication regression after CI #47200950159
-Base: e469f15f1645a076aa376af898c4b8268dfdbbb4
-Validate real Windows host/guest LAN cache publication, reuse and staging; include pending M1/M2 action alignment.
+Checkpoint: Windows nested ZIP extraction after CI #47222367295
+Base: 5a531b318445f9fd858c20e703de79f31c6b5da4
+Validate native separators in extended-length staging, real guest mount and restoration; retain engine logs on failure.
