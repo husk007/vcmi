@@ -117,6 +117,18 @@ Open items:
 
 ### Manual desktop repeat-session evidence
 
+For a short two-player match, use `LanTwoHumanAcceptanceMap.h3m` from the
+`lan-two-player-map` Linux CI artifact (with its SHA-256). The map is generated
+from the repository's test builder and contains no commercial game assets.
+Pass `--manual-map /path/to/LanTwoHumanAcceptanceMap.h3m` to both manual desktop
+launch commands using the updated acceptance script. On Linux this replaces
+the isolated profile's Maps symlink with a local directory, not the owner's
+Maps. Select the generated map in the host lobby. Each player has a town,
+a hero and a nearby pile of 1000 wood. Play a turn each without collecting
+the pile, then collect it on the intended winner's next turn. Use the same
+map and profiles for the second match. On Android, copy only this generated
+map into the acceptance app's Maps directory on both devices.
+
 Use the isolated guest profile from `utils/lan_gui_acceptance.py` for both matches.
 After the first match, exit the guest and run the same manual guest command with
 `--verify-only --expected-sha256 HOST_DIGEST --record-first`. This records the

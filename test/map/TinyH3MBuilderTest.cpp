@@ -144,6 +144,65 @@ TEST(TinyH3MBuilderTest, ThreeHumanLanStartMap)
 	}
 }
 
+TEST(TinyH3MBuilderTest, TwoHumanLanAcceptanceMap)
+{
+	// A short manual LAN match with exactly two human-playable slots.
+	// All objects and map bytes come from the test builder, not Heroes III assets.
+	auto bytes = TinyH3M::TinyH3MBuilder(EMapFormat::SOD)
+		.size(36, /*twoLevel*/ false)
+		.name("LanTwoHumanAcceptanceMap")
+		.victoryResource(GameResID(GameResID::WOOD), 1000)
+		.playerActive(PlayerColor(0))
+		.playerActive(PlayerColor(1))
+		.randomTown({ 6,  6, 0}, PlayerColor(0))
+		.randomTown({18, 18, 0}, PlayerColor(1))
+		// A town-only map validates lobby startup but cannot exercise hero turns.
+		.hero({ 9, 10, 0}, HeroTypeID(0), PlayerColor(0))
+		.heroGarrison({{CreatureID(0), 20}})
+		.hero({21, 22, 0}, HeroTypeID(1), PlayerColor(1))
+		.heroGarrison({{CreatureID(0), 20}})
+		// Each human can complete the resource objective after playing a round.
+		.resource({ 8, 11, 0}, GameResID(GameResID::WOOD), 1000)
+		.resource({20, 23, 0}, GameResID(GameResID::WOOD), 1000)
+		.buildAndDump("LanTwoHumanAcceptanceMap");
+
+	auto header = loadHeader(bytes);
+	ASSERT_NE(header, nullptr);
+	EXPECT_EQ(std::count_if(header->players.begin(), header->players.end(),
+		[](const auto & player) { return player.canHumanPlay; }), 2);
+	EXPECT_EQ(header->victoryIconIndex, static_cast<ui16>(EVictoryConditionType::GATHERRESOURCE));
+
+	auto loaded = loadMap(std::move(bytes));
+	ASSERT_NE(loaded.map, nullptr);
+	EXPECT_EQ(loaded.map->objects.size(), 6u);
+	for(int player = 0; player < 2; ++player)
+	{
+		const auto owner = PlayerColor(player);
+		EXPECT_EQ(std::count_if(loaded.map->objects.begin(), loaded.map->objects.end(),
+			[owner](const auto & object)
+			{
+				const auto * hero = dynamic_cast<const CGHeroInstance *>(object.get());
+				return hero && hero->getOwner() == owner && hero->hasStackAtSlot(SlotID(0));
+			}), 1) << "Each LAN player needs one playable starting hero";
+		const CGHeroInstance * hero = nullptr;
+		for(const auto & object : loaded.map->objects)
+			if(const auto * candidate = dynamic_cast<const CGHeroInstance *>(object.get()); candidate && candidate->getOwner() == owner)
+				hero = candidate;
+		ASSERT_NE(hero, nullptr);
+		const auto origin = hero->anchorPos();
+		EXPECT_EQ(std::count_if(loaded.map->objects.begin(), loaded.map->objects.end(),
+			[&](const auto & object)
+			{
+				if(!object || object->ID != Obj::RESOURCE)
+					return false;
+				const auto target = hero->convertFromVisitablePos(object->visitablePos());
+				return target.z == origin.z && std::abs(target.x - origin.x) <= 1
+					&& std::abs(target.y - origin.y) <= 1 && target != origin
+					&& target != int3(origin.x + 1, origin.y, origin.z);
+			}), 1) << "Each LAN player needs a reachable resource objective without blocking the first eastward move";
+	}
+}
+
 TEST(TinyH3MBuilderTest, EmptyROEFullLoad)
 {
 	auto bytes = TinyH3M::TinyH3MBuilder(EMapFormat::ROE)

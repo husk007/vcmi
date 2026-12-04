@@ -348,6 +348,33 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
     return data, config, baseline
 
 
+def stage_manual_acceptance_map(data: Path, source: Path) -> Path:
+    """Stage the generated two-player map without writing into linked owned Maps."""
+    source = source.expanduser().resolve(strict=True)
+    name = "LanTwoHumanAcceptanceMap.h3m"
+    if source.name != name or not source.is_file() or source.stat().st_size == 0:
+        raise ValueError(f"manual map must be the generated {name}")
+    content = source.read_bytes()
+    folders = [entry for entry in data.iterdir() if entry.name.lower() == "maps"]
+    if len(folders) > 1:
+        raise ValueError("ambiguous Maps directory in isolated profile")
+    maps = folders[0] if folders else data / "Maps"
+    # Linux profiles link the owner's Maps; detach only the isolated link.
+    if maps.is_symlink():
+        maps.unlink()
+    maps.mkdir(exist_ok=True)
+    destination = maps / name
+    if destination.is_symlink():
+        raise ValueError("manual acceptance map must not be a symlink")
+    if destination.exists():
+        if destination.read_bytes() != content:
+            raise ValueError("manual acceptance map differs from the existing round fixture")
+    else:
+        with destination.open("xb") as output:
+            output.write(content)
+    return destination
+
+
 def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
     """Check restoration and the actual content-addressed cache after a real match."""
     expected_digest = expected_digest.lower()
@@ -729,6 +756,9 @@ def run_manual(args: argparse.Namespace) -> int:
             print("Host payload totals, if supplied, cover the archived logs only; "
                   "actual gameplay must be witnessed separately.")
         return 0
+    if args.manual_map:
+        map_path = stage_manual_acceptance_map(data, args.manual_map)
+        print(f"Two-player acceptance map staged: {map_path}", flush=True)
     binaries = args.bin_dir.expanduser().resolve(strict=True)
     workspace = baseline.parent
     env = os.environ.copy()
@@ -750,7 +780,8 @@ def run_manual(args: argparse.Namespace) -> int:
             "--active-from-settings", str(config / "vcmi" / "modSettings.json"),
             "--user-data", str(data), "--confirm-redistributable", "--replace-share"
         ], cwd=binaries, env=env, check=True)
-        print("Create a LAN game in VCMI and choose a map with at least two human slots. "
+        print("Create a LAN game in VCMI and choose LanTwoHumanAcceptanceMap if staged, "
+              "or another map with at least two human slots. "
               "Keep the printed lan-ci-extra SHA-256 for the guest verification. "
               f"After each match and before restarting the host, copy "
               f"{server_log} to a distinct file.")
@@ -788,6 +819,8 @@ def main() -> int:
                         help="launch the normal GUI on a real LAN device with an isolated persistent profile")
     parser.add_argument("--workspace", type=Path,
                         help="persistent profile path for manual LAN testing; reuse for the second match")
+    parser.add_argument("--manual-map", type=Path,
+                        help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
     parser.add_argument("--record-first", action="store_true",
@@ -816,6 +849,9 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.manual_map and (not args.manual_role or args.verify_only or args.capture_android
+                            or args.android_data or args.prepare_android_fixture):
+        parser.error("--manual-map requires a desktop manual launch")
     client_logs = (args.first_host_client_log, args.first_guest_client_log,
                    args.repeat_host_client_log, args.repeat_guest_client_log)
     if any(client_logs) and (not all(client_logs) or args.manual_role != "guest"

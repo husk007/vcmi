@@ -13,7 +13,7 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
-                                      stage_manual_windows_runtime,
+                                      stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round,
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
@@ -217,6 +217,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not exist"):
             manual_session(self.owned, self.base / "missing", "guest", existing_only=True)
         self.assertFalse((self.owned / "sandbox").exists())
+
+    def test_manual_two_player_map_stays_in_both_isolated_profiles(self):
+        maps = self.owned / "maps"
+        maps.mkdir()
+        owned = maps / "personal.h3m"
+        owned.write_bytes(b"owned map")
+        generated = self.base / "LanTwoHumanAcceptanceMap.h3m"
+        generated.write_bytes(b"generated map")
+        for role in ("host", "guest"):
+            data, _config, _baseline = manual_session(self.owned, self.base / role, role)
+            destination = stage_manual_acceptance_map(data, generated)
+            self.assertEqual(destination.read_bytes(), b"generated map")
+            self.assertFalse(destination.parent.is_symlink())
+            self.assertTrue(destination.is_relative_to(data))
+            self.assertEqual(stage_manual_acceptance_map(data, generated), destination)
+            generated.write_bytes(b"different map")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                stage_manual_acceptance_map(data, generated)
+            self.assertEqual(destination.read_bytes(), b"generated map")
+            generated.write_bytes(b"generated map")
+        self.assertEqual(owned.read_bytes(), b"owned map")
+        self.assertFalse((maps / generated.name).exists())
 
     def test_manual_guest_verification_checks_restoration_and_hash(self):
         data, config, baseline = manual_session(self.owned, self.base / "guest", "guest")
