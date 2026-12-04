@@ -13,6 +13,7 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
+                                      stage_manual_windows_runtime,
                                       capture_manual_guest_round,
                                       verify_manual_host_transfers, verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
@@ -155,6 +156,41 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                                f"[  SKIPPED ] {parsed_mod} (0 ms)\n"
                                                f"[       OK ] {installed} (100 ms)"))
         self.assertFalse(required_gui_tests_passed("[==========] 0 tests ran. (0 ms total)"))
+
+    def test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration(self):
+        binaries = self.base / "build"
+        binaries.mkdir()
+        for name in ("VCMI_client.exe", "VCMI_server.exe", "vcmi.dll"):
+            (binaries / name).write_bytes(b"engine binary placeholder")
+        for name in ("config", "Mods", "scripts"):
+            (binaries / name).mkdir()
+        shared_dirs = binaries / "config" / "dirs.json"
+        shared_dirs.write_text('{"personal": true}', encoding="utf-8")
+        (binaries / "Data").mkdir()
+        (binaries / "Data" / "unrelated.lod").write_bytes(b"not part of the engine")
+        for role in ("host", "guest"):
+            workspace = self.base / role
+            data, config = stage_fixture(self.owned, workspace, copy_game_assets=True)
+            self.assertFalse((data / "Data").is_symlink())
+            self.assertEqual((data / "Data" / "H3sprite.lod").read_bytes(),
+                             (self.owned / "Data" / "H3sprite.lod").read_bytes())
+            self.assertFalse((data / "Mods" / "private").exists())
+            runtime = stage_manual_windows_runtime(binaries, data, config, workspace)
+            self.assertEqual(runtime, workspace / "windows-bin")
+            self.assertEqual(stage_manual_windows_runtime(binaries, data, config, workspace), runtime)
+            dirs = json.loads((runtime / "config" / "dirs.json").read_text(encoding="utf-8"))
+            self.assertEqual(Path(dirs["userDataPath"]), data)
+            self.assertEqual(Path(dirs["userConfigPath"]), config / "vcmi")
+            self.assertEqual(Path(dirs["userCachePath"]), workspace / "cache")
+            self.assertEqual(Path(dirs["userLogsPath"]), workspace / "logs")
+            self.assertEqual(Path(dirs["userSavePath"]), data / "Saves")
+            self.assertFalse((runtime / "Data").exists())
+            self.assertTrue((runtime / "vcmi.dll").is_file())
+            (data / "Data" / "H3sprite.lod").write_bytes(role.encode())
+        self.assertEqual(shared_dirs.read_text(encoding="utf-8"), '{"personal": true}')
+        self.assertEqual((self.owned / "Data" / "H3sprite.lod").read_bytes(), b"original game placeholder")
+        self.assertNotEqual((self.base / "host/windows-bin/config/dirs.json").read_bytes(),
+                            (self.base / "guest/windows-bin/config/dirs.json").read_bytes())
 
     def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
         host = self.base / "host"
