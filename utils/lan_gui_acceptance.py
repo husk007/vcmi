@@ -556,7 +556,12 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "Also interrupt the host during active gameplay, after the guest's first turn.\n"
         "The guest must leave gameplay without waiting for a reply from the lost host,\n"
         "reload its personal preset and retain the verified cache ZIP. Compare the full\n"
-        "modSettings.json with baseline.json, then rejoin the restarted host.\n",
+        "modSettings.json with baseline.json, then rejoin the restarted host.\n"
+        "For machine-checked evidence of gameplay interruption, restart both clients normally\n"
+        "after the repeat capture, join and start a third match, then capture loss-active\n"
+        "before interrupting the host. Once the guest has returned to its personal mods,\n"
+        "capture loss-restored. Observe the actual interruption and automatic relaunch;\n"
+        "the snapshots alone do not prove the cause of the restoration.\n",
         encoding="utf-8")
     return evidence
 
@@ -611,7 +616,8 @@ ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
-    if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat"):
+    if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat",
+                     "loss-active", "loss-restored"):
         raise ValueError("invalid Android capture phase")
     result_phase = phase.endswith("-result")
     round_name = phase.removesuffix("-result")
@@ -635,6 +641,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if phase != "baseline":
         if json.loads((baseline / "devices.json").read_text(encoding="utf-8")) != identity:
             raise ValueError("use the same devices and fixture for every capture")
+        if phase.startswith("loss-") and not (workspace / "repeat").is_dir():
+            raise ValueError("complete both normal rounds before the connection-loss scenario")
+        if phase == "loss-restored" and not (workspace / "loss-active").is_dir():
+            raise ValueError("capture the active LAN match before interrupting the host")
         if round_name == "repeat" and not first.is_dir():
             raise ValueError("capture the first match before the repeat match")
         if result_phase and (workspace / round_name).exists():
@@ -691,7 +701,18 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         settings_path = guest / "config/modSettings.json"
         pull(guest_serial, "config/modSettings.json", settings_path)
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        if settings.get("lanSession") is not None:
+        if phase == "loss-active":
+            session = settings.get("lanSession")
+            original = json.loads((baseline / "guest/config/modSettings.json").read_text(encoding="utf-8"))
+            active = settings["presets"][settings["activePreset"]]
+            if (not isinstance(session, dict) or session.get("relaunchToken") is not None
+                    or session.get("originalPresetName") != original["activePreset"]
+                    or settings["activePreset"] == original["activePreset"]
+                    or not {"lan-ci-fixture", root} <= set(active["mods"])
+                    or "lan-guest-private" in active["mods"]
+                    or active.get("settings", {}).get(root, {}).get("units") is not True):
+                raise ValueError("guest must be in the active host LAN preset before interruption")
+        elif settings.get("lanSession") is not None:
             raise ValueError("guest still has a temporary LAN session; wait for restoration")
         inventory = adb(guest_serial, "shell", "ls", "-1a", ANDROID_ACCEPTANCE_DATA + "/Mods")
         installed = {name.lower() for name in inventory.splitlines()}
@@ -715,7 +736,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             evidence = {"phase": phase, "fresh_cache": True}
         else:
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
-            if any(settings[key] != original[key] for key in ("activePreset", "presets")):
+            if phase != "loss-active" and any(settings[key] != original[key] for key in ("activePreset", "presets")):
                 raise ValueError("guest personal preset was not fully restored")
             archive = guest / cache_relative
             pull(guest_serial, cache_relative, archive)
@@ -723,6 +744,34 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 actual = hashlib.file_digest(source, "sha256").hexdigest()
             if actual != digest or archive.stat().st_size != size:
                 raise ValueError("guest cache does not match the fixture SHA-256 and size")
+            if phase == "loss-active":
+                colors = []
+                for serial, role in ((host_serial, "host"), (guest_serial, "guest")):
+                    log = stage / (role + ".log")
+                    pull(serial, "cache/VCMI_Client_log.txt", log)
+                    content = log.read_text(encoding="utf-8", errors="replace")
+                    humans = re.findall(r"Player ([^\r\n]+?) will be lead by human\b", content)
+                    if len(humans) != 1 or "Scenario result screen opened:" in content:
+                        raise ValueError("capture an unfinished third match after restarting the host and guest")
+                    colors.append(humans[0])
+                if colors[0] == colors[1]:
+                    raise ValueError("connection-loss match requires distinct human colors")
+                if read_host_payload_bytes(stage / "host.log", digest, root) != 0:
+                    raise ValueError("connection-loss match must reuse the verified archive")
+                evidence = {"phase": phase, "temporary_preset_active": True,
+                            "host_color": colors[0], "guest_color": colors[1],
+                            "host_payload_bytes": 0, "sha256": actual, "bytes": size}
+            elif phase == "loss-restored":
+                evidence = {"phase": phase, "preset_restored": True,
+                            "sha256": actual, "bytes": size,
+                            "prior_active_match_captured": True}
+            else:
+                evidence = None
+            if evidence is not None:
+                (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
+                                                     encoding="utf-8")
+                stage.rename(target)
+                return evidence
             # Prefer the host log captured at the result screen; it contains the
             # in-process server telemetry and survives a subsequent client restart.
             result = workspace / (phase + "-result")
@@ -902,7 +951,8 @@ def main() -> int:
     parser.add_argument("--prepare-android-fixture", type=Path,
                         help="generate new host/guest test overlays without original game assets")
     parser.add_argument("--capture-android",
-                        choices=("baseline", "first-result", "first", "repeat-result", "repeat"),
+                        choices=("baseline", "first-result", "first", "repeat-result", "repeat",
+                                 "loss-active", "loss-restored"),
                         help="collect fixture evidence and optional live result screens from two ADB devices")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
@@ -936,7 +986,11 @@ def main() -> int:
                                                 args.fixture_expected, args.host_serial,
                                                 args.guest_serial)
             print(json.dumps(evidence, indent=2))
-            if evidence.get("both_rounds_result_screens_verified"):
+            if args.capture_android == "loss-active":
+                print("Active LAN preset and unfinished third match recorded. Interrupt the host now.")
+            elif args.capture_android == "loss-restored":
+                print("Original guest preset and cached archive verified after the active-match capture.")
+            elif evidence.get("both_rounds_result_screens_verified"):
                 print("Both rounds' client result screens, restoration and archive byte totals verified.")
             else:
                 print("Device evidence collected; complete gameplay evidence requires both result captures.")

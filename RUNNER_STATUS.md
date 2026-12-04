@@ -1,6 +1,6 @@
 # VCMI Hourly Runner — current state
 
-**Checkpoint:** 2026-12-04. Earlier reports remain in Git history.
+**Checkpoint:** 2026-12-05. Earlier reports remain in Git history.
 
 ## Configuration
 
@@ -27,9 +27,9 @@ Container checkout DNS failed earlier; GitHub connector and Actions work. Do not
 ## Next executable tasks
 
 1. M2/M5: Android cancel/failure relaunch and pre-lobby TCP disconnect rollback compiled (CI #47023001948, #47037750643); graphical runtime untested.
-2. M5: [Android CI #47109650409](https://github.com/husk007/vcmi/actions/runs/47109650409) passed on `9ccad1d`: signed ARM64 APK, 25 Python tests, [complete acceptance kit](https://github.com/husk007/vcmi/actions/runs/47109650409/artifacts/15723227998) expires 2026-12-10 13:15 UTC. Use owned data and two phones; ADB first/repeat, zero repeat payload, exact rollback and interrupted/rejected join still require device tests.
+2. M5: [Android CI #47441840469](https://github.com/husk007/vcmi/actions/runs/47441840469) passed on `f362ff9`: signed ARM64 APK with verified two-player map in both profiles, [complete acceptance kit](https://github.com/husk007/vcmi/actions/runs/47441840469/artifacts/15900197447). Use owned data and two phones; real gameplay and interrupted/rejected join remain unverified.
 3. M5: [Windows CI #47358599968](https://github.com/husk007/vcmi/actions/runs/47358599968) passed on `cb482c8`: actual MSVC build, 100 passed/0 failed/1 skipped, both generated-map tests passed. [Windows kit](https://github.com/husk007/vcmi/actions/runs/47358599968/artifacts/15856671899), [map](https://github.com/husk007/vcmi/actions/runs/47358599968/artifacts/15855853358), [reports](https://github.com/husk007/vcmi/actions/runs/47358599968/artifacts/15855169010); [Linux map](https://github.com/husk007/vcmi/actions/runs/47347822301/artifacts/15852323048). Use the same map on both devices. [Tools CI #47380595640](https://github.com/husk007/vcmi/actions/runs/47380595640): 29 Python tests passed; [updated Android fixture](https://github.com/husk007/vcmi/actions/runs/47380595640/artifacts/15864125536). M3/M4: real independent-server test retries an interrupted second root without retransferring the verified first root; mandatory Linux XML evidence passed (CI #47391530026).
-4. M2/M5: TCP write failure/reconnect TEST_PASS #47413227706; tools CI #47422625835 passed. Gameplay loss skips the leave packet (8869ecd). Registered direct-LAN lobby loss drops stale transport/logical connection and returns to NONE, closes lobby, restores preset; optional real SDL fixture checks live rollback before manual recovery. Both fixes BUILD_PASS on Linux #47433236045 (110/110 LAN tests); GUI rollback untested. Android checkpoint now bundles the verified original two-player map into both profiles from successful Linux CI; five-phase evidence instructions updated. Requires unexpired map artifact. Android build and licensed-device gameplay still pending.
+4. M2/M5: TCP write failure/reconnect TEST_PASS #47413227706; tools CI #47422625835 passed. Gameplay loss skips the leave packet (8869ecd). Registered direct-LAN lobby loss drops stale transport/logical connection and returns to NONE, closes lobby, restores preset; optional real SDL fixture checks live rollback before manual recovery. Both fixes BUILD_PASS on Linux #47433236045 (110/110 LAN tests); GUI rollback untested. Android BUILD_PASS #47441840469. New read-only ADB loss-active/loss-restored phases check the third unfinished match, temporary host preset, zero payload, exact restored personal preset and unchanged cache. Python regression pending; actual interruption/relaunch must be observed on devices.
 
 ## Evidence/reporting discipline
 

@@ -541,6 +541,35 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(evidence["preset_restored_after_both_rounds"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 capture("repeat")
+            with self.assertRaisesRegex(ValueError, "active LAN match"):
+                capture("loss-restored")
+            with self.assertRaisesRegex(ValueError, "active host LAN preset"):
+                capture("loss-active")
+            settings_path = guest / "config/modSettings.json"
+            original = settings_path.read_text()
+            temporary = json.loads(original)
+            temporary["activePreset"] = "__vcmi_lan_session"
+            temporary["presets"]["__vcmi_lan_session"] = {
+                "mods": ["vcmi", "lan-ci-fixture", root],
+                "settings": {root: {"units": True}}}
+            temporary["lanSession"] = {"originalPresetName": "personal"}
+            settings_path.write_text(json.dumps(temporary))
+            host_log.write_text(offer + host_result)
+            guest_log.write_text(guest_result)
+            with self.assertRaisesRegex(ValueError, "unfinished third match"):
+                capture("loss-active")
+            host_log.write_text(offer + "Player red will be lead by human\n")
+            guest_log.write_text("Player blue will be lead by human\n")
+            self.assertTrue(capture("loss-active")["temporary_preset_active"])
+            with self.assertRaisesRegex(ValueError, "temporary LAN session"):
+                capture("loss-restored")
+            settings_path.write_text(original)
+            cache_bytes = cached.read_bytes()
+            cached.write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "cache does not match"):
+                capture("loss-restored")
+            cached.write_bytes(cache_bytes)
+            self.assertTrue(capture("loss-restored")["preset_restored"])
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
         self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
                             for path in pulled))
