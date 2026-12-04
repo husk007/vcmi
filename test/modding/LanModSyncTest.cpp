@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <thread>
 
@@ -3215,7 +3216,8 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 
 #if !defined(VCMI_MOBILE) && !defined(_WIN32)
 static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
-	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {})
+	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {},
+	const std::function<void()> & beforeRepeat = {})
 {
 	// The public fixture verifies the real mount before gameplay loading.
 	// Full game data also permits checking mod parsing.
@@ -3311,132 +3313,155 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	original["presets"]["alternate"]["settings"][privateRoot]["units"].Bool() = false;
 	if(rootId != "lan-ci-fixture")
 		original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
-	JsonNode session = original;
-	LanModSessionState::begin(session);
-	ModSyncPlan plan;
-	plan.activate.insert(rootId);
-	plan.deactivate.insert(privateRoot);
-	plan.deactivate.insert(privateSubmod);
-	if(downloadedUserData.empty())
-		plan.activate.insert(rootId + ".wanted");
-	LanModSessionState::applyStagedPlan(session, plan, {{rootId, *digest}});
-	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
-	const std::string token = LanRelaunchToken::generate();
-	LanModSessionState::prepareControlledRelaunch(session, token);
-	const std::string originalBytes = original.toCompactString();
-	ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
-	ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
-	ASSERT_TRUE(AtomicModSettings::replace(modSettings, session.toCompactString()));
+	const int sessions = beforeRepeat ? 2 : 1;
+	for(int round = 0; round < sessions; ++round)
+	{
+		SCOPED_TRACE(round);
+		std::string originalBytes = original.toCompactString();
+		if(round != 0)
+		{
+			ASSERT_NO_FATAL_FAILURE(beforeRepeat());
+			ASSERT_TRUE(fs::is_regular_file(modSettings));
+			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
+			std::ifstream input(modSettings, std::ios::binary);
+			ASSERT_TRUE(input.good());
+			originalBytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+			const JsonNode restored(originalBytes.data(), originalBytes.size(), "Recovered Linux LAN settings");
+			ASSERT_TRUE(restored["lanSession"].isNull());
+			ASSERT_EQ(restored["activePreset"].String(), "personal");
+			ASSERT_EQ(restored["presets"].toCompactString(), original["presets"].toCompactString());
+			original = restored;
+			ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
+			ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, rootId, *digest));
+		}
+		JsonNode session = original;
+		LanModSessionState::begin(session);
+		ModSyncPlan plan;
+		plan.activate.insert(rootId);
+		plan.deactivate.insert(privateRoot);
+		plan.deactivate.insert(privateSubmod);
+		if(downloadedUserData.empty())
+			plan.activate.insert(rootId + ".wanted");
+		LanModSessionState::applyStagedPlan(session, plan, {{rootId, *digest}});
+		LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
+		const std::string token = LanRelaunchToken::generate();
+		LanModSessionState::prepareControlledRelaunch(session, token);
+		if(round == 0)
+			ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
+		ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
+		ASSERT_TRUE(AtomicModSettings::replace(modSettings, session.toCompactString()));
 
-	const fs::path resumedLog = sandbox / "controlled.log";
-	const fs::path recoveryLog = sandbox / "recovered.log";
-	const auto launch = [&](bool controlled, const fs::path & output) -> pid_t
-	{
-		const pid_t child = ::fork();
-		if(child == 0)
+		const fs::path resumedLog = sandbox / (round == 0 ? "controlled.log" : "repeat-controlled.log");
+		const fs::path recoveryLog = sandbox / (round == 0 ? "recovered.log" : "repeat-recovered.log");
+		const auto launch = [&](bool controlled, const fs::path & output) -> pid_t
 		{
-			if(::setenv("XDG_CONFIG_HOME", configHome.c_str(), 1) != 0
-				|| ::setenv("XDG_DATA_HOME", dataHome.c_str(), 1) != 0
-				|| ::setenv("XDG_CACHE_HOME", (sandbox / "cache").c_str(), 1) != 0)
-				::_exit(126);
-			::setenv("SDL_VIDEODRIVER", "dummy", 1);
-			::setenv("SDL_AUDIODRIVER", "dummy", 1);
-			FILE * log = std::freopen(output.c_str(), "w", stdout);
-			if(!log || ::dup2(::fileno(log), STDERR_FILENO) < 0)
-				::_exit(126);
-			if(controlled)
-				::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
-					"--lan-relaunch-token", token.c_str(), static_cast<char *>(nullptr));
-			else
-				::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
-					static_cast<char *>(nullptr));
-			::_exit(127);
-		}
-		return child;
-	};
-	const auto logContains = [](const fs::path & path, const std::string & needle)
-	{
-		std::ifstream file(path, std::ios::binary);
-		if(!file)
-			return false;
-		const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		return content.find(needle) != std::string::npos;
-	};
-	const auto settingsState = [&]() -> std::optional<JsonNode>
-	{
-		try
-		{
-			std::ifstream file(modSettings, std::ios::binary);
-			const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-			return JsonNode(bytes.data(), bytes.size(), "real staged LAN client settings");
-		}
-		catch(const std::exception &)
-		{
-			return std::nullopt; // A separate process may be replacing the file.
-		}
-	};
-	const auto waitFor = [&](pid_t & pid, const std::function<bool()> & predicate)
-	{
-		for(int attempt = 0; attempt < 160; ++attempt)
-		{
-			if(predicate())
-				return true;
-			int status = 0;
-			if(::waitpid(pid, &status, WNOHANG) == pid)
+			const pid_t child = ::fork();
+			if(child == 0)
 			{
-				pid = -1;
-				return predicate();
+				if(::setenv("XDG_CONFIG_HOME", configHome.c_str(), 1) != 0
+					|| ::setenv("XDG_DATA_HOME", dataHome.c_str(), 1) != 0
+					|| ::setenv("XDG_CACHE_HOME", (sandbox / "cache").c_str(), 1) != 0)
+					::_exit(126);
+				::setenv("SDL_VIDEODRIVER", "dummy", 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				FILE * log = std::freopen(output.c_str(), "w", stdout);
+				if(!log || ::dup2(::fileno(log), STDERR_FILENO) < 0)
+					::_exit(126);
+				if(controlled)
+					::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
+						"--lan-relaunch-token", token.c_str(), static_cast<char *>(nullptr));
+				else
+					::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
+						static_cast<char *>(nullptr));
+				::_exit(127);
 			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(25));
-		}
-		return false;
-	};
+			return child;
+		};
+		const auto logContains = [](const fs::path & path, const std::string & needle)
+		{
+			std::ifstream file(path, std::ios::binary);
+			if(!file)
+				return false;
+			const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+			return content.find(needle) != std::string::npos;
+		};
+		const auto settingsState = [&]() -> std::optional<JsonNode>
+		{
+			try
+			{
+				std::ifstream file(modSettings, std::ios::binary);
+				const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+				return JsonNode(bytes.data(), bytes.size(), "real staged LAN client settings");
+			}
+			catch(const std::exception &)
+			{
+				return std::nullopt; // A separate process may be replacing the file.
+			}
+		};
+		const auto waitFor = [&](pid_t & pid, const std::function<bool()> & predicate)
+		{
+			for(int attempt = 0; attempt < 160; ++attempt)
+			{
+				if(predicate())
+					return true;
+				int status = 0;
+				if(::waitpid(pid, &status, WNOHANG) == pid)
+				{
+					pid = -1;
+					return predicate();
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			}
+			return false;
+		};
 
-	first = launch(true, resumedLog);
-	ASSERT_GT(first, 0);
-	const bool loaded = waitFor(first, [&]()
-	{
-		const auto state = settingsState();
-		return state && (*state)["activePreset"].isString()
-			&& (*state)["activePreset"].String() == LanModSessionState::temporaryPresetName()
-			&& (*state)["lanSession"]["relaunchToken"].isNull()
-			&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
-			&& logContains(resumedLog, "Mounted verified LAN host mod: " + rootId)
-			&& (!fullGameData || (logContains(resumedLog, "Loading mod: OK (" + rootId + ")")
-				&& (!downloadedUserData.empty() || logContains(resumedLog, "Loading mod: OK (" + rootId + ".wanted)"))));
-	});
-	stop(first);
-	std::ifstream controlledOutput(resumedLog, std::ios::binary);
-	const std::string controlledLog((std::istreambuf_iterator<char>(controlledOutput)),
-		std::istreambuf_iterator<char>());
-	ASSERT_TRUE(loaded) << "Controlled vcmiclient failed to mount the cached host mod (or parse it with complete game data)"
-		<< "\nControlled process output:\n" << controlledLog.substr(0, 16384);
-	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateRoot + ")"));
-	EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
-	if(downloadedUserData.empty())
-		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + rootId + ".unwanted)"));
+		first = launch(true, resumedLog);
+		ASSERT_GT(first, 0);
+		const bool loaded = waitFor(first, [&]()
+		{
+			const auto state = settingsState();
+			return state && (*state)["activePreset"].isString()
+				&& (*state)["activePreset"].String() == LanModSessionState::temporaryPresetName()
+				&& (*state)["lanSession"]["relaunchToken"].isNull()
+				&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
+				&& logContains(resumedLog, "Mounted verified LAN host mod: " + rootId)
+				&& (!fullGameData || (logContains(resumedLog, "Loading mod: OK (" + rootId + ")")
+					&& (!downloadedUserData.empty() || logContains(resumedLog, "Loading mod: OK (" + rootId + ".wanted)"))));
+		});
+		stop(first);
+		std::ifstream controlledOutput(resumedLog, std::ios::binary);
+		const std::string controlledLog((std::istreambuf_iterator<char>(controlledOutput)),
+			std::istreambuf_iterator<char>());
+		ASSERT_TRUE(loaded) << "Controlled vcmiclient failed to mount the cached host mod (or parse it with complete game data)"
+			<< "\nControlled process output:\n" << controlledLog.substr(0, 16384);
+		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateRoot + ")"));
+		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
+		if(downloadedUserData.empty())
+			EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + rootId + ".unwanted)"));
 
-	// A crashed client must recover exactly the previous preset on the next
-	// ordinary startup. The ZIP stays cached, but must no longer be mounted.
-	second = launch(false, recoveryLog);
-	ASSERT_GT(second, 0);
-	const bool recovered = waitFor(second, [&]()
-	{
-		const auto state = settingsState();
-		return state && (*state)["lanSession"].isNull()
-			&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
-			&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
-			&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
-				&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
-	});
-	stop(second);
-	EXPECT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
-	EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + rootId))
-		<< "Staged LAN mount leaked into the recovered personal process";
-	EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + rootId + ")"))
-		<< "Staged LAN mod leaked into the recovered personal process";
-	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
-	EXPECT_FALSE(fs::exists(userData / "Mods" / rootId));
+		// A crashed client must recover exactly the previous preset on the next
+		// ordinary startup. The ZIP stays cached, but must no longer be mounted.
+		second = launch(false, recoveryLog);
+		ASSERT_GT(second, 0);
+		const bool recovered = waitFor(second, [&]()
+		{
+			const auto state = settingsState();
+			return state && (*state)["lanSession"].isNull()
+				&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
+				&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
+				&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
+					&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
+		});
+		stop(second);
+		ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
+		EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + rootId))
+			<< "Staged LAN mount leaked into the recovered personal process";
+		EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + rootId + ")"))
+			<< "Staged LAN mod leaked into the recovered personal process";
+		EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
+		EXPECT_FALSE(fs::exists(userData / "Mods" / rootId));
+	}
+
 }
 
 TEST(LanModSyncTest, RealDesktopClientMountsCachedHostZipThenRecoversPersonalPreset)
@@ -5017,8 +5042,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		{
 			// Start the linked desktop client using the very cache populated by
 			// the first live TCP downloader, with no installed copy of this root.
+			const auto verifyRepeatPreview = [&]()
+			{
+				PreviewGuest repeatPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(repeatPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(repeatPreview.error.empty()) << repeatPreview.error;
+				const auto * repeatLobby = dynamic_cast<LobbyModSyncPreview *>(repeatPreview.response.get());
+				ASSERT_NE(repeatLobby, nullptr);
+				ASSERT_TRUE(repeatLobby->acceptingPlayers);
+				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(repeatLobby->mods, repeatLobby->archives),
+					ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+				const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(
+					missing, repeatLobby->archives, guestDataPaths.front());
+				ASSERT_EQ(availability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, repeatLobby->archives), 0U);
+				const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
+					missing, {{requiredMod, repeatLobby->archives.at(requiredMod).sha256}}, guestDataPaths.front());
+				ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
+				ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
+				repeatPreview.connection->close();
+			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
-				requiredMod, guestDataPaths.front(), archive.sha256));
+				requiredMod, guestDataPaths.front(), archive.sha256, verifyRepeatPreview));
+			RecordProperty("linuxRepeatCacheMountRecovery", "passed");
 			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 				missing, expected, guestDataPaths.front());
 			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());

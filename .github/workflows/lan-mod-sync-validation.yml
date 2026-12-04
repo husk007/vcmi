@@ -372,10 +372,37 @@ jobs:
           echo "::notice title=GUI LAN rejoin not validated::Public fixture lacks full Heroes III graphical resources (CRADVNTR). Real GUI M2 acceptance requires a licensed local installation."
           export SDL_AUDIODRIVER=dummy
           xvfb-run --auto-servernum --server-args='-screen 0 1280x720x24' \
-            ./vcmitest --gtest_filter='LanModSyncTest.*' --gtest_color=no || {
+            ./vcmitest --gtest_filter='LanModSyncTest.*' --gtest_color=no \
+              --gtest_output="xml:$RUNNER_TEMP/lan-linux-tests.xml" || {
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           }
+
+      - name: Require Linux repeat-session real client evidence
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/lan-linux-tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          result = ET.parse(sys.argv[1])
+          case = next(c for c in result.iter("testcase")
+                      if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
+          evidence = case.find("./properties/property[@name='linuxRepeatCacheMountRecovery']")
+          if case.find("skipped") is not None or evidence is None or evidence.get("value") != "passed":
+              raise SystemExit("Missing real Linux repeat cache mount/recovery evidence")
+          print("Linux real client repeat cache mount/recovery: passed")
+          PY
+
+      - name: Preserve Linux LAN validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-linux-validation-evidence
+          path: |
+            ${{ runner.temp }}/lan-linux-tests.xml
+            ${{ runner.temp }}/lan-real-host.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Verify real host archive transfer telemetry
         shell: bash
