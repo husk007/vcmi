@@ -1,2 +1,2 @@
-Checkpoint after 9fa02fb6c39c1110ddb7b9d37146e696d67bc040: validate failed synchronous TCP write disconnect and fresh opt-in lobby preview exchange against the same listening endpoint; require regression XML evidence.
+Checkpoint after 8869ecda9995498464b96ac081387c224875d678 and registered direct-LAN lobby disconnect cleanup in this commit: validate actual client build, gameplay transport-loss teardown, and full LAN regression suite.
 Full-CTest: no

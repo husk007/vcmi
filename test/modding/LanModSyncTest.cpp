@@ -6855,9 +6855,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		else if(guiJoined && secondGuiJoined)
 		{
-			// No playable map in this configuration: retain the independent
-			// two-client SIGKILL and subsequent launch recovery coverage. A subsequent
-			// ordinary launch must restore each distinct personal preset independently.
+			// With both real GUI guests registered, kill the cached guest and
+			// drop the host transport while the installed-only guest is still
+			// running. Verify live lobby rollback before any manual recovery.
 			const auto terminate = [](pid_t & pid)
 			{
 				if(pid <= 0)
@@ -6867,8 +6867,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
 				pid = -1;
 			};
-			terminate(guiPid);
 			terminate(secondGuiPid);
+			host.connection->close();
+			const auto lostHostDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(!restored(modSettings, original) && std::chrono::steady_clock::now() < lostHostDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(100));
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			}
+			EXPECT_TRUE(restored(modSettings, original))
+				<< "Live GUI guest did not restore its personal preset after host transport loss in the lobby";
+			terminate(guiPid);
 			const auto launchRecovery = [&](const fs::path & profile) -> pid_t
 			{
 				const pid_t child = ::fork();
@@ -6903,7 +6913,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				if(!restoredFirst || !restoredSecond)
 					std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			}
-			EXPECT_TRUE(restoredFirst) << "First crashed GUI client did not recover its personal preset";
+			EXPECT_TRUE(restoredFirst) << "First GUI client did not retain its restored personal preset";
 			EXPECT_TRUE(restoredSecond) << "Second crashed GUI client did not recover its distinct personal preset";
 			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
 				secondUserData, cachedRootId, cachedOffer->second.sha256))

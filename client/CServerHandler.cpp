@@ -1238,9 +1238,9 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		return;
 	}
 
-	const bool pendingRemoteLanJoin = getState() == EClientState::CONNECTING
-		&& !isServerLocal() && serverMode == EServerMode::LOCAL
+	const bool remoteLanGuest = !isServerLocal() && serverMode == EServerMode::LOCAL
 		&& loadMode == ELoadMode::MULTI && !hotseatMode;
+	const bool pendingRemoteLanJoin = getState() == EClientState::CONNECTING && remoteLanGuest;
 
 	waitForServerShutdown();
 
@@ -1300,6 +1300,24 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		endGameplay();
 		GAME->mainmenu()->menu->switchToTab("main");
 		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
+	}
+	else if(remoteLanGuest)
+	{
+		// The lobby screen needs the old connection ID until its disconnect
+		// visitor returns, but no further packets can be sent on this socket.
+		auto lostConnection = std::move(networkConnection);
+		lostConnection->close();
+		mapToStart = nullptr;
+		setState(EClientState::NONE);
+		if(ENGINE && logicConnection && !settings["session"]["headless"].Bool())
+		{
+			LobbyClientDisconnected lcd;
+			lcd.clientId = logicConnection->connectionID;
+			applyPackOnLobbyScreen(lcd);
+		}
+		logicConnection.reset();
+		if(ENGINE && !settings["session"]["headless"].Bool())
+			showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
 	}
 	else
 	{
