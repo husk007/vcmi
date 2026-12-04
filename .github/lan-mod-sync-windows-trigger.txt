@@ -1,1 +1,1 @@
-Checkpoint based on 8fd59cfd33cc6ebf51b2c3ea16cc326786c9e00b: run the real Windows desktop process restart and forced termination recovery test on the isolated extracted GUI kit, with required test gate and logs.
+Checkpoint based on 4ff72bc4d4b01c1e70bef4ecdf65bfa1bac00b59: validate Windows real-client mounting of the published host ZIP in an isolated guest without an installed copy, forced termination, exact preset recovery and verified cache retention.
