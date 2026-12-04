@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the existing LAN integration suite on Windows with isolated host and guest data."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -138,8 +139,26 @@ def run(args):
                        cwd=binaries, env=env, stdout=output,
                        stderr=subprocess.STDOUT, timeout=60, check=True)
 
-    run_test(binaries, reports, "generated-map",
-             "TinyH3MBuilderTest.ThreeHumanLanStartMap", env)
+    map_result = run_test(binaries, reports, "generated-map",
+                          "TinyH3MBuilderTest.ThreeHumanLanStartMap:"
+                          "TinyH3MBuilderTest.TwoHumanLanAcceptanceMap", env)
+    for name in ("ThreeHumanLanStartMap", "TwoHumanLanAcceptanceMap"):
+        case = next((item for item in map_result.iter("testcase")
+                     if item.get("name") == name), None)
+        if (case is None or case.get("status") != "run"
+                or any(case.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+            raise RuntimeError(f"Required generated-map test did not pass: {name}")
+    manual_maps = list((guest_data / "cache").rglob("LanTwoHumanAcceptanceMap.h3m"))
+    if len(manual_maps) != 1 or manual_maps[0].stat().st_size == 0:
+        raise RuntimeError("The real Windows vcmitest did not generate the two-player map")
+    manual_output = workspace / "lan-two-player-map"
+    manual_output.mkdir()
+    manual_map = manual_output / manual_maps[0].name
+    shutil.copyfile(manual_maps[0], manual_map)
+    digest = hashlib.sha256(manual_map.read_bytes()).hexdigest()
+    (manual_output / "SHA256SUMS").write_text(
+        f"{digest}  {manual_map.name}\n", encoding="ascii")
+    print(f"Generated two-player acceptance map SHA-256: {digest}", flush=True)
     maps = list((guest_data / "cache").rglob("LanThreeHumanStartMap.h3m"))
     if len(maps) != 1 or maps[0].stat().st_size == 0:
         raise RuntimeError("The real vcmitest did not generate the LAN map")

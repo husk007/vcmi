@@ -86,7 +86,7 @@ jobs:
 
       - name: Validate isolated Windows manual profiles
         id: profiles
-        run: python -m unittest utils.test_lan_gui_acceptance.LanGuiAcceptanceSetupTest.test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration
+        run: python -m unittest utils.test_lan_gui_acceptance
 
       - name: Package relocatable Windows GUI acceptance kit without game data
         id: package
@@ -129,10 +129,15 @@ jobs:
               "Host: python utils/lan_gui_acceptance.py --bin-dir bin --assets-dir C:/OwnedH3 --manual-role host --workspace C:/lan-host\n"
               "Guest: python utils/lan_gui_acceptance.py --bin-dir bin --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest\n"
               "Use your actual data path containing Data/. The tool makes private local copies; allow sufficient disk space.\n"
+              "Download the lan-two-player-map-windows artifact from this run. Pass --manual-map C:/path/LanTwoHumanAcceptanceMap.h3m to both launch commands.\n"
+              "For Windows/Linux play, use the same downloaded map file on both devices; compare its SHA-256.\n"
+              "Select LanTwoHumanAcceptanceMap, play a turn each, then collect the nearby wood pile (1000 wood objective).\n"
+              "Copy each VCMI_Client_log.txt while its result screen is still open; retain both rounds' host and guest logs separately.\n"
               "Create a LAN game, join, approve the first transfer, complete the match and exit all relaunched clients.\n"
               "Record the host lan-ci-extra digest and copy its printed server log after each match.\n"
               "First guest verification: python utils/lan_gui_acceptance.py --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest --verify-only --expected-sha256 HOST_DIGEST --record-first\n"
               "Repeat with the same workspaces and verify: python utils/lan_gui_acceptance.py --assets-dir C:/OwnedH3 --manual-role guest --workspace C:/lan-guest --verify-only --expected-sha256 HOST_DIGEST --first-host-log first.log --repeat-host-log repeat.log\n"
+              "Add --first-host-client-log first-host-client.log --first-guest-client-log first-guest-client.log --repeat-host-client-log repeat-host-client.log --repeat-guest-client-log repeat-guest-client.log to the repeat verification command to check both GUI results.\n"
               "The checker verifies exact preset restoration, retained SHA-256 and zero repeat payload. Witness gameplay separately.\n"
               "Never share the workspace or copied game files.\n", encoding="utf-8")
           for entry in kit.rglob("*"):
@@ -182,6 +187,14 @@ jobs:
         with:
           name: lan-windows-gui-acceptance-kit
           path: ${{ runner.temp }}/lan-windows-gui-kit.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish original two-player Windows acceptance map
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-two-player-map-windows
+          path: ${{ runner.temp }}/lan-windows-test/lan-two-player-map/
           if-no-files-found: error
           retention-days: 7
 
