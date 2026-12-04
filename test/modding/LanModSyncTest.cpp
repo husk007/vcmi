@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "../../lib/network/NetworkConnection.h"
 #include "../../lib/network/NetworkDiscoveryProtocol.h"
 #include "../../lib/network/NetworkDiscovery.h"
 #include "../../lib/modding/AtomicModSettings.h"
@@ -349,6 +350,38 @@ TEST(LanModSyncTest, LanTcpOptInPreviewRoundTripsHostModListWithoutAlteringLegac
 	EXPECT_EQ(decoded->archives.at("hostmod").bytes, 42);
 	EXPECT_EQ(decoded->archives.at("largehostmod").sha256, std::string(64, 'b'));
 	EXPECT_EQ(decoded->archives.at("largehostmod").bytes, static_cast<std::int64_t>(LanModArchiveCache::maxArchiveBytes));
+}
+
+TEST(LanModSyncTest, FailedTcpWriteNotifiesGuestOfLostConnection)
+{
+	NetworkContext context;
+	const auto loopback = boost::asio::ip::address_v4::loopback();
+	NetworkAcceptor acceptor(context, {loopback, 0});
+	auto socket = std::make_shared<NetworkSocket>(context);
+	socket->connect(acceptor.local_endpoint());
+	NetworkSocket hostSocket(context);
+	acceptor.accept(hostSocket);
+
+	struct Guest final : INetworkConnectionListener
+	{
+		std::string error;
+		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override { error = reason; }
+		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
+	} guest;
+
+	auto connection = std::make_shared<NetworkConnection>(guest, socket, context);
+	connection->start();
+	// Model a failed outgoing TCP path while the host still has an open socket.
+	// No incoming EOF can trigger cleanup unless sendPacket closes the connection.
+	socket->shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+	connection->sendPacket({std::byte{1}});
+	EXPECT_TRUE(guest.error.empty()) << "Disconnect callbacks must not run inside sendPacket";
+	context.run_for(std::chrono::milliseconds(500));
+	EXPECT_FALSE(guest.error.empty()) << "A failed outgoing packet left the LAN guest waiting indefinitely";
+	EXPECT_FALSE(socket->is_open());
+	connection->close();
+	context.restart();
+	context.poll();
 }
 
 TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback)

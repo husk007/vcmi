@@ -157,8 +157,16 @@ void NetworkConnection::sendPacket(const std::vector<std::byte> & message)
 	{
 		boost::system::error_code ec;
 		boost::asio::write(*socket, boost::asio::buffer(headerVector), ec );
-		if (!message.empty())
+		if (!ec && !message.empty())
 			boost::asio::write(*socket, boost::asio::buffer(message), ec );
+
+		if (ec)
+		{
+			logNetwork->warn("TCP packet write failed: %s", ec.message());
+			// Closing the socket completes the pending read with an error on the
+			// network thread. Do not invoke the listener under writeMutex.
+			close();
+		}
 	}
 }
 
