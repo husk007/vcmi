@@ -129,8 +129,11 @@ def run(args):
             if host.poll() is None:
                 host.terminate()
                 host.wait(timeout=30)
-    for log in (host_data / "logs").glob("*.txt"):
-        shutil.copyfile(log, reports / (log.stem + ".log"))
+            # Preserve the engine's rejection reason even when vcmitest fails.
+            for role, data in (("host", host_data), ("guest", guest_data)):
+                for log in (data / "logs").iterdir() if (data / "logs").is_dir() else ():
+                    if log.is_file() and log.suffix.lower() in (".txt", ".log"):
+                        shutil.copyfile(log, reports / (role + "-" + log.stem + ".log"))
     print("Windows headless LAN integration completed; GUI/device LAN acceptance remains open.")
 
 
