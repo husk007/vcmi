@@ -89,6 +89,7 @@ jobs:
         run: python -m unittest utils.test_lan_gui_acceptance.LanGuiAcceptanceSetupTest.test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration
 
       - name: Package relocatable Windows GUI acceptance kit without game data
+        id: package
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -162,8 +163,19 @@ jobs:
       - name: Run real Windows host and guest integration tests
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
         shell: pwsh
+        env:
+          KIT_PACKAGING_OUTCOME: ${{ steps.package.outcome }}
         run: |
-          python utils/lan_windows_validation.py --binaries out/build/windows-msvc-ninja-release/bin --archive "$env:RUNNER_TEMP/heroes3.7z" --workspace "$env:RUNNER_TEMP/lan-windows-test"
+          $validationArgs = @(
+            "--binaries", "out/build/windows-msvc-ninja-release/bin",
+            "--archive", "$env:RUNNER_TEMP/heroes3.7z",
+            "--workspace", "$env:RUNNER_TEMP/lan-windows-test"
+          )
+          if ($env:KIT_PACKAGING_OUTCOME -eq "success") {
+            $validationArgs += @("--kit-archive", "$env:RUNNER_TEMP/lan-windows-gui-kit.zip")
+          }
+          python utils/lan_windows_validation.py @validationArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Publish tested Windows GUI acceptance kit
         uses: actions/upload-artifact@v4

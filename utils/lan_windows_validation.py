@@ -38,11 +38,32 @@ def run_test(binaries: Path, reports: Path, name: str, pattern: str, env: dict):
     return ET.parse(report).getroot()
 
 
+def stage_test_binaries(source: Path, kit_archive: Path, workspace: Path) -> Path:
+    # Validate the frozen distributable, not a second copy of the build output.
+    extracted = workspace / "relocated-kit"
+    shutil.unpack_archive(str(kit_archive), str(extracted), "zip")
+    binaries = extracted / "lan-windows-gui-kit" / "bin"
+    for name in ("VCMI_client.exe", "VCMI_server.exe", "VCMI_lib.dll"):
+        if not (binaries / name).is_file():
+            raise RuntimeError(f"Missing packaged executable or library: {name}")
+    for name in ("config", "Mods", "scripts"):
+        if not (binaries / name).is_dir():
+            raise RuntimeError(f"Missing packaged runtime directory: {name}")
+    # The test runner and its public test entities are intentionally not shipped
+    # in the GUI kit. Add only these to the extracted test copy.
+    shutil.copy2(source / "vcmitest.exe", binaries / "vcmitest.exe")
+    shutil.copytree(source / "test" / "testdata", binaries / "test" / "testdata")
+    return binaries
+
+
 def run(args):
-    binaries = args.binaries.resolve(strict=True)
+    source = args.binaries.resolve(strict=True)
     archive = args.archive.resolve(strict=True)
     workspace = args.workspace.resolve()
     workspace.mkdir(parents=True)
+    binaries = source
+    if args.kit_archive is not None:
+        binaries = stage_test_binaries(source, args.kit_archive.resolve(strict=True), workspace)
     reports = workspace / "reports"
     reports.mkdir()
     guest_data = workspace / "guest"
@@ -53,9 +74,10 @@ def run(args):
     subprocess.run(["7z", "x", "-y", str(archive), "-o" + str(guest_data)],
                    check=True, timeout=300)
     write_fixture_mods(guest_data)
-    for name in ("config", "Mods", "scripts"):
-        if not (binaries / name).exists():
-            shutil.copytree(Path(name).resolve(strict=True), binaries / name)
+    if args.kit_archive is None:
+        for name in ("config", "Mods", "scripts"):
+            if not (binaries / name).exists():
+                shutil.copytree(Path(name).resolve(strict=True), binaries / name)
 
     host_data = workspace / "host"
     shutil.copytree(guest_data, host_data)
@@ -88,6 +110,12 @@ def run(args):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("VCMI_LAN_TEST_")}
     env["SDL_AUDIODRIVER"] = "dummy"
+    if args.kit_archive is not None:
+        # Windows loads adjacent DLLs from each executable's directory.
+        # Exclude Conan and the original build directory from runtime PATH.
+        system = Path(os.environ["SystemRoot"])
+        env["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
+        print("Running the LAN suite against the extracted Windows GUI kit.", flush=True)
     with (reports / "client-help.log").open("w", encoding="utf-8") as output:
         subprocess.run([str(binaries / "VCMI_client.exe"), "--help"],
                        cwd=binaries, env=env, stdout=output,
@@ -125,6 +153,11 @@ def run(args):
                          if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"), None)
             if test is None or test.find("skipped") is not None or test.find("failure") is not None:
                 raise RuntimeError("Required independent-host integration test did not pass")
+            cases = list(result.iter("testcase"))
+            failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
+            skipped = sum(case.find("skipped") is not None for case in cases)
+            print(f"LanModSyncTest: {len(cases) - failures - skipped} passed, "
+                  f"{failures} failed, {skipped} skipped ({len(cases)} total).", flush=True)
         finally:
             if host.poll() is None:
                 host.terminate()
@@ -141,5 +174,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binaries", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--kit-archive", type=Path,
+                        help="Run against an extracted copy of the frozen Windows GUI kit")
     parser.add_argument("--workspace", type=Path, required=True)
     run(parser.parse_args())
