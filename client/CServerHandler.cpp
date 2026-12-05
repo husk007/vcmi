@@ -837,8 +837,11 @@ void CServerHandler::enableLagCompensation(bool on)
 void CServerHandler::setLanPeerReceiveTimeout(std::chrono::minutes timeout)
 {
 	if(networkConnection && !isServerLocal() && serverMode == EServerMode::LOCAL
-		&& loadMode == ELoadMode::MULTI && !hotseatMode && !lanArchiveDownloading)
-		networkConnection->setReceiveTimeout(timeout);
+		&& loadMode == ELoadMode::MULTI && !hotseatMode)
+	{
+		// Archive-only connections must receive actual replies, not just heartbeats.
+		networkConnection->setReceiveTimeout(timeout, !lanArchiveDownloading);
+	}
 }
 
 void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)

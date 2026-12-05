@@ -453,11 +453,13 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 		int disconnects = 0;
 		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
 		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
-	} silentGuest, activeGuest, legacyGuest;
+	} silentGuest, activeGuest, legacyGuest, stalledArchiveGuest, activeArchiveGuest;
 
 	NetworkSocket silentHost(context);
 	NetworkSocket activeHost(context);
 	NetworkSocket legacyHost(context);
+	NetworkSocket stalledArchiveHost(context);
+	NetworkSocket activeArchiveHost(context);
 	const auto connectGuest = [&](Guest & guest, NetworkSocket & host)
 	{
 		auto socket = std::make_shared<NetworkSocket>(context);
@@ -471,14 +473,20 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	auto silent = connectGuest(silentGuest, silentHost);
 	auto active = connectGuest(activeGuest, activeHost);
 	auto legacy = connectGuest(legacyGuest, legacyHost);
+	auto stalledArchive = connectGuest(stalledArchiveGuest, stalledArchiveHost);
+	auto activeArchive = connectGuest(activeArchiveGuest, activeArchiveHost);
 	silent->setReceiveTimeout(std::chrono::seconds(6));
 	active->setReceiveTimeout(std::chrono::seconds(6));
+	stalledArchive->setReceiveTimeout(std::chrono::seconds(6), false);
+	activeArchive->setReceiveTimeout(std::chrono::seconds(6), false);
 
 	// The production heartbeat runs every 10 seconds. An incoming heartbeat
 	// shortly before its first tick must renew the receive activity timestamp.
 	NetworkTimer hostHeartbeat(context);
 	hostHeartbeat.expires_after(std::chrono::seconds(7));
 	bool heartbeatSent = false;
+	bool archiveHeartbeatSent = false;
+	bool archivePayloadSent = false;
 	hostHeartbeat.async_wait([&](const boost::system::error_code & ec)
 	{
 		if(ec)
@@ -487,10 +495,19 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 		boost::system::error_code writeError;
 		boost::asio::write(activeHost, boost::asio::buffer(&heartbeat, sizeof(heartbeat)), writeError);
 		heartbeatSent = !writeError;
+		boost::asio::write(stalledArchiveHost, boost::asio::buffer(&heartbeat, sizeof(heartbeat)), writeError);
+		archiveHeartbeatSent = !writeError;
+		const uint32_t payload[] = {sizeof(uint32_t), 42};
+		boost::asio::write(activeArchiveHost, boost::asio::buffer(payload), writeError);
+		archivePayloadSent = !writeError;
 	});
 
 	context.run_for(std::chrono::seconds(11));
 	EXPECT_TRUE(heartbeatSent);
+	EXPECT_TRUE(archiveHeartbeatSent);
+	EXPECT_TRUE(archivePayloadSent);
+	EXPECT_EQ(stalledArchiveGuest.disconnects, 1) << "Heartbeat-only archive socket must not stall download indefinitely";
+	EXPECT_EQ(activeArchiveGuest.disconnects, 0) << "An actual archive response must renew the payload deadline";
 	EXPECT_EQ(silentGuest.disconnects, 1) << "Silent host must reach the guest's disconnect/rollback path";
 	EXPECT_EQ(activeGuest.disconnects, 0) << "A valid heartbeat must prevent a false disconnect";
 	EXPECT_EQ(legacyGuest.disconnects, 0) << "Default TCP behavior must remain unchanged";
@@ -498,9 +515,12 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	silent->close();
 	active->close();
 	legacy->close();
+	stalledArchive->close();
+	activeArchive->close();
 	context.restart();
 	context.poll();
 	EXPECT_EQ(silentGuest.disconnects, 1);
+	EXPECT_EQ(stalledArchiveGuest.disconnects, 1);
 }
 
 TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback)

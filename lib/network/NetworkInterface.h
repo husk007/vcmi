@@ -44,7 +44,8 @@ public:
 	virtual void sendPacket(const std::vector<std::byte> & message) = 0;
 	virtual void setAsyncWritesEnabled(bool on) = 0;
 	/// Set a TCP receive inactivity limit from the network thread; zero disables it.
-	virtual void setReceiveTimeout(std::chrono::milliseconds) {}
+	/// A payload-only limit is not renewed by empty heartbeat packets.
+	virtual void setReceiveTimeout(std::chrono::milliseconds, bool = true) {}
 	virtual void close() = 0;
 };
 

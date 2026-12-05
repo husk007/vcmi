@@ -102,7 +102,8 @@ void NetworkConnection::onHeaderReceived(const boost::system::error_code & ecHea
 		return;
 	}
 
-	lastReceiveActivity = std::chrono::steady_clock::now();
+	if (receiveTimeoutIncludesHeartbeats)
+		lastReceiveActivity = std::chrono::steady_clock::now();
 
 	if (messageSize == 0)
 	{
@@ -141,9 +142,10 @@ void NetworkConnection::onPacketReceived(const boost::system::error_code & ec, u
 	startReceiving();
 }
 
-void NetworkConnection::setReceiveTimeout(std::chrono::milliseconds timeout)
+void NetworkConnection::setReceiveTimeout(std::chrono::milliseconds timeout, bool includeHeartbeats)
 {
 	receiveTimeout = timeout;
+	receiveTimeoutIncludesHeartbeats = includeHeartbeats;
 	lastReceiveActivity = std::chrono::steady_clock::now();
 }
 
