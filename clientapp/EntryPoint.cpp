@@ -46,6 +46,7 @@
 #include "../lib/VCMIDirs.h"
 #include "LanRelaunchProcess.h"
 
+#include <charconv>
 #include <boost/dll/runtime_symbol_info.hpp>
 #include <boost/program_options.hpp>
 #include <vstd/StringUtils.h>
@@ -198,7 +199,9 @@ int main(int argc, char * argv[])
 		("donotstartserver,d","do not attempt to start server and just connect to it instead server")
 		("serverport", po::value<si64>(), "override port specified in config file")
 		("savefrequency", po::value<si64>(), "limit auto save creation to each N days")
-		("lan-relaunch-token", po::value<std::string>(), "one-time marker for controlled LAN mod session relaunch");
+		("lan-relaunch-token", po::value<std::string>(), "one-time marker for controlled LAN mod session relaunch")
+		("lan-preview-host", po::value<std::string>(), "open the normal LAN join preview for this host")
+		("lan-preview-port", po::value<std::string>(), "TCP port of the LAN preview host (1-65535)");
 
 	if(argc > 1)
 	{
@@ -209,6 +212,7 @@ int main(int argc, char * argv[])
 		catch(boost::program_options::error &e)
 		{
 			std::cerr << "Failure during parsing command-line options:\n" << e.what() << std::endl;
+			return 1;
 		}
 	}
 
@@ -237,6 +241,29 @@ int main(int argc, char * argv[])
 	{
 		std::cerr << "LAN relaunch token must contain 64 lowercase hexadecimal characters" << std::endl;
 		return 1;
+	}
+
+	std::string lanPreviewHost;
+	ui16 lanPreviewPort = 0;
+	if(vm.count("lan-preview-host") || vm.count("lan-preview-port"))
+	{
+		if(!vm.count("lan-preview-host") || !vm.count("lan-preview-port")
+			|| vm.count("lan-relaunch-token") || vm.count("headless") || vm.count("testmap") || vm.count("testsave"))
+		{
+			std::cerr << "LAN preview requires both host and port, without a relaunch token or headless/test mode" << std::endl;
+			return 1;
+		}
+		lanPreviewHost = vm["lan-preview-host"].as<std::string>();
+		const auto portText = vm["lan-preview-port"].as<std::string>();
+		unsigned int port = 0;
+		const auto parsed = std::from_chars(portText.data(), portText.data() + portText.size(), port);
+		if(lanPreviewHost.empty() || lanPreviewHost.find_first_of(" \t\r\n") != std::string::npos
+			|| parsed.ec != std::errc{} || parsed.ptr != portText.data() + portText.size() || port == 0 || port > 65535)
+		{
+			std::cerr << "Invalid LAN preview host or port" << std::endl;
+			return 1;
+		}
+		lanPreviewPort = static_cast<ui16>(port);
 	}
 
 	// Init old logging system and new (temporary) logging system
@@ -419,6 +446,13 @@ int main(int argc, char * argv[])
 			GAME->mainmenu()->makeActiveInterface();
 
 			bool rejoiningLan = false;
+			if(!lanPreviewHost.empty())
+			{
+				// Use direct-IP capability probing and the normal preview/consent UI.
+				CMainMenu::openLobby(ESelectionScreen::newGame, false, CMultiMode::getPlayersNames(),
+					ELoadMode::MULTI, false, false, lanPreviewHost, lanPreviewPort);
+				rejoiningLan = true; // Skip the intro while the preview is open.
+			}
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
 			// The endpoint is exposed only after the matching one-shot relaunch marker was accepted.
 			if(!lanRelaunchToken.empty())

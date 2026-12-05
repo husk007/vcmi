@@ -235,6 +235,23 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             manual_session(self.owned, self.base / "missing", "guest", existing_only=True)
         self.assertFalse((self.owned / "sandbox").exists())
 
+    def test_first_join_cannot_reuse_a_cached_or_prepared_profile(self):
+        workspace = self.base / "fresh-guest"
+        data, config, baseline = manual_session(self.owned, workspace, "guest", fresh_only=True)
+        self.assertFalse((data / "lan-mod-archives").exists())
+        self.assertFalse((data / "Mods" / "lan-ci-extra").exists())
+        self.assertNotIn("lanSession", json.loads(baseline.read_text()))
+        settings = config / "vcmi" / "modSettings.json"
+        before = settings.read_bytes()
+        cache = data / "lan-mod-archives"
+        cache.mkdir()
+        (cache / "sentinel").write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "first join requires a new workspace"):
+            manual_session(self.owned, workspace, "guest", fresh_only=True)
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertEqual((cache / "sentinel").read_bytes(), b"keep")
+        self.assertEqual(manual_session(self.owned, workspace, "guest"), (data, config, baseline))
+
     def test_manual_two_player_map_stays_in_both_isolated_profiles(self):
         maps = self.owned / "maps"
         maps.mkdir()

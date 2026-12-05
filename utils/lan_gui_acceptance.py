@@ -347,7 +347,7 @@ def write_guest_fixture(data: Path, settings: Path):
     settings.write_text(json.dumps(original), encoding="utf-8")
 
 
-def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False):
+def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False, fresh_only=False):
     """Prepare a persistent, isolated profile for a real player on a LAN device."""
     assets = assets.expanduser().resolve(strict=True)
     workspace = workspace.expanduser().resolve()
@@ -360,6 +360,8 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
     config = workspace / "config"
     settings = config / "vcmi" / "modSettings.json"
     if workspace.exists():
+        if fresh_only:
+            raise ValueError("first join requires a new workspace without a cache or staged preset")
         if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")) != identity:
             raise ValueError("workspace is not a matching manual LAN profile")
         if not settings.is_file() or not baseline.is_file():
@@ -982,7 +984,8 @@ def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, works
 
 def run_manual(args: argparse.Namespace) -> int:
     data, config, baseline = manual_session(
-        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only)
+        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only,
+        fresh_only=bool(args.first_join_host))
     if args.verify_only:
         evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
                                               record_first=args.record_first)
@@ -1045,6 +1048,11 @@ def run_manual(args: argparse.Namespace) -> int:
           "before dismissing it or restarting the client.", flush=True)
     # Use the normal desktop UI and its production restart path, not staged tokens.
     command = [str(client), "--nointro", "--logLocation", str(logs)]
+    if args.first_join_host:
+        command.extend(["--lan-preview-host", args.first_join_host,
+                        "--lan-preview-port", str(args.first_join_port)])
+        print("Fresh guest: inspect the real host preview and explicitly approve its mod packages. "
+              "No cache, preset or relaunch token was pre-populated.", flush=True)
     if os.name == "nt":
         print("Wait for the relaunched client to exit before verifying the restored preset.", flush=True)
         return subprocess.run(command, cwd=binaries, env=env).returncode
@@ -1076,6 +1084,10 @@ def main() -> int:
                         help="launch the normal GUI on a real LAN device with an isolated persistent profile")
     parser.add_argument("--workspace", type=Path,
                         help="persistent profile path for manual LAN testing; reuse for the second match")
+    parser.add_argument("--first-join-host",
+                        help="open a real host preview with a new, empty-cache desktop guest profile")
+    parser.add_argument("--first-join-port", type=int,
+                        help="TCP port for --first-join-host")
     parser.add_argument("--manual-map", type=Path,
                         help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
     parser.add_argument("--verify-only", action="store_true",
@@ -1112,6 +1124,12 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.first_join_host is not None or args.first_join_port is not None:
+        if (not args.first_join_host or any(c.isspace() for c in args.first_join_host)
+                or args.first_join_port is None or not 1 <= args.first_join_port <= 65535
+                or args.manual_role != "guest" or args.verify_only or args.capture_android
+                or args.android_data or args.prepare_android_fixture):
+            parser.error("--first-join-host and --first-join-port require a fresh desktop guest launch")
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"

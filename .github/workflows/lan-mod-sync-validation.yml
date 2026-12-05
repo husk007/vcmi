@@ -78,7 +78,20 @@ jobs:
       - name: Link complete desktop client and validate its entry point
         run: |
           cmake --build --preset linux-gcc-test --target vcmiclient --parallel 2
-          out/build/linux-gcc-test/bin/vcmiclient --help > /dev/null
+          client=out/build/linux-gcc-test/bin/vcmiclient
+          "$client" --help > /dev/null
+          # Reject invalid direct-preview arguments before loading commercial game data.
+          reject_preview() {
+            local expected="$1"; shift
+            local output rc=0
+            output="$(timeout 10 "$client" "$@" 2>&1)" || rc=$?
+            test "$rc" -eq 1
+            grep -F "$expected" <<< "$output"
+          }
+          reject_preview "LAN preview requires both host and port" --lan-preview-host 127.0.0.1
+          reject_preview "Invalid LAN preview host or port" --lan-preview-host 127.0.0.1 --lan-preview-port 65536
+          reject_preview "Invalid LAN preview host or port" --lan-preview-host 127.0.0.1 --lan-preview-port 123x
+          reject_preview "LAN preview requires both host and port" --lan-preview-host 127.0.0.1 --lan-preview-port 3030 --headless
 
       - name: Stage runtime assets for vcmitest
         run: |
