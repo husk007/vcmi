@@ -591,7 +591,12 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "a new game PID, a fresh Android relaunch-helper event for the old PID and a\n"
         "completed native initialization log. Still observe the actual host interruption.\n"
         "Alternatively, use --capture-android loss-active --interrupt-android-host to\n"
-        "capture the match, force-stop only the isolated host and verify automatic guest recovery.\n",
+        "capture the match, force-stop only the isolated host and verify automatic guest recovery.\n"
+        "To test a silent connection instead of a closed socket, select --require-android-receive-timeout\n"
+        "with loss-active. Drop LAN traffic between the test peers externally while keeping both apps\n"
+        "running and ADB reachable; do not force-stop the host. Allow over three minutes, then use\n"
+        "loss-restored normally. It requires a new native timeout log from the old guest PID,\n"
+        "in addition to the automatic relaunch, exact preset and cache checks.\n",
         encoding="utf-8")
     return evidence
 
@@ -644,8 +649,11 @@ ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/
 
 
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
-                             host_serial: str, guest_serial: str) -> dict:
+                             host_serial: str, guest_serial: str,
+                             require_receive_timeout: bool = False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
+    if require_receive_timeout and phase != "loss-active":
+        raise ValueError("receive-timeout requirement must be selected at loss-active")
     if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat",
                      "loss-active", "loss-restored"):
         raise ValueError("invalid Android capture phase")
@@ -708,6 +716,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     def relaunch_events(log, pid):
         marker = f"Personal preset relaunch started for game PID {pid}"
         return sum(line.rstrip().endswith(marker) for line in log.splitlines())
+
+    def network_log(pid):
+        return adb(guest_serial, "logcat", "-d", "--pid=" + str(pid),
+                   "-v", "threadtime", "-s", "VCMI-network:W")
+
+    def receive_timeout_events(log):
+        marker = "TCP receive inactivity timeout; closing connection"
+        return {line.rstrip() for line in log.splitlines() if line.rstrip().endswith(marker)}
 
     # The guest can relaunch when returning to its personal mods, replacing its
     # gameplay log. Capture both clients while the result screens are still open,
@@ -808,6 +824,12 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                             "host_color": colors[0], "guest_color": colors[1],
                             "host_payload_bytes": 0, "sha256": actual, "bytes": size,
                             "guest_game_pid": guest_pid}
+                if require_receive_timeout:
+                    before_network = network_log(guest_pid)
+                    (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
+                    if guest_process() != guest_pid:
+                        raise ValueError("guest game process changed during active-match capture")
+                    evidence["require_receive_timeout"] = True
             elif phase == "loss-restored":
                 active = workspace / "loss-active"
                 previous = json.loads((active / "evidence.json").read_text(encoding="utf-8"))
@@ -834,6 +856,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                             "old_guest_game_pid": old_pid, "guest_game_pid": new_pid,
                             "personal_relaunch_helper_observed": True,
                             "personal_client_initialized": True}
+                if previous.get("require_receive_timeout"):
+                    before_network = (active / "guest-network.log").read_text(encoding="utf-8")
+                    after_network = network_log(old_pid)
+                    new_timeouts = receive_timeout_events(after_network) - receive_timeout_events(before_network)
+                    if not new_timeouts:
+                        raise ValueError("missing fresh TCP receive inactivity timeout from the old guest PID")
+                    (stage / "guest-network.log").write_text(after_network, encoding="utf-8")
+                    evidence["receive_timeout_observed"] = True
             else:
                 evidence = None
             if evidence is not None:
@@ -1072,12 +1102,17 @@ def main() -> int:
                         help="collect fixture evidence and optional live result screens from two ADB devices")
     parser.add_argument("--interrupt-android-host", action="store_true",
                         help="with loss-active, explicitly force-stop the isolated host and verify automatic guest recovery")
+    parser.add_argument("--require-android-receive-timeout", action="store_true",
+                        help="with loss-active, require a fresh native receive timeout at loss-restored")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
+    if args.require_android_receive_timeout and (args.capture_android != "loss-active"
+                                                 or args.interrupt_android_host):
+        parser.error("--require-android-receive-timeout requires loss-active without force-stop")
     if (args.lobby_only or args.silent_host) and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--lobby-only and --silent-host require automated desktop GUI acceptance")
@@ -1111,7 +1146,8 @@ def main() -> int:
             else:
                 evidence = capture_android_evidence(args.capture_android, args.workspace,
                                                     args.fixture_expected, args.host_serial,
-                                                    args.guest_serial)
+                                                    args.guest_serial,
+                                                    require_receive_timeout=args.require_android_receive_timeout)
             print(json.dumps(evidence, indent=2))
             if args.interrupt_android_host:
                 print("Controlled host interruption and automatic guest recovery verified.")

@@ -1,1 +1,1 @@
-Checkpoint after 2bdb6e55496f0ff961ac469de81c86f27e29e895: build Android with validated lobby disconnect fixes and device-side personal preset relaunch evidence for M5.
+Checkpoint after 5797b2d51df712b6933f11dcd0659bfc44932e41: build Android with Linux-tested direct LAN receive timeout (51fb15c), and validate the silent-peer device acceptance evidence.

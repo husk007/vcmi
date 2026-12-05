@@ -487,6 +487,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         pulled = []
         guest_pid = "101"
         helper_log = ""
+        network_log = ""
+        timeout_marker = "TCP receive inactivity timeout; closing connection"
 
         def fake_adb(command, **kwargs):
             self.assertEqual(command[:2], ["adb", "-s"])
@@ -505,6 +507,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             elif args == ["logcat", "-d", "-s", "VCMILanRelaunch:I"]:
                 self.assertEqual(command[2], "guest-device")
                 output = helper_log
+            elif args[:2] == ["logcat", "-d"] and "--pid=" in args[2]:
+                self.assertEqual(command[2], "guest-device")
+                self.assertEqual(args, ["logcat", "-d", "--pid=101", "-v", "threadtime",
+                                        "-s", "VCMI-network:W"])
+                output = network_log
             elif args[:3] == ["shell", "ls", "-1a"]:
                 output = "\n".join(p.name for p in (source / "Mods").iterdir())
             elif args[0] == "shell" and args[1].startswith("if [ -e "):
@@ -514,8 +521,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.fail(f"unexpected ADB request: {command}")
             return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-        def capture(phase, h="host-device", g="guest-device"):
-            return capture_android_evidence(phase, workspace, expected_file, h, g)
+        def capture(phase, h="host-device", g="guest-device", **kwargs):
+            return capture_android_evidence(phase, workspace, expected_file, h, g, **kwargs)
 
         with patch("utils.lan_gui_acceptance.subprocess.run", side_effect=fake_adb):
             with self.assertRaisesRegex(ValueError, "different ADB"):
@@ -586,7 +593,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             host_log.write_text(offer + "Player red will be lead by human\n")
             guest_log.write_text("Player blue will be lead by human\n")
             helper_log = "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
-            active = capture("loss-active")
+            network_log = "12-05 08:00:00.000 101 103 W VCMI-network: " + timeout_marker + "\n"
+            active = capture("loss-active", require_receive_timeout=True)
+            self.assertTrue(active["require_receive_timeout"])
             self.assertTrue(active["temporary_preset_active"])
             self.assertEqual(active["guest_game_pid"], 101)
             with self.assertRaisesRegex(ValueError, "temporary LAN session"):
@@ -606,7 +615,13 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh personal-preset client"):
                 capture("loss-restored")
             guest_log.write_text("Initialization of VCMI (together): 1234 ms\n")
+            with self.assertRaisesRegex(ValueError, "missing fresh TCP receive inactivity"):
+                capture("loss-restored")
+            self.assertFalse((workspace / "loss-restored").exists())
+            network_log += "12-05 08:05:00.000 101 103 W VCMI-network: " + timeout_marker + "\n"
             restored = capture("loss-restored")
+            self.assertTrue(restored["receive_timeout_observed"])
+            self.assertEqual((workspace / "loss-restored/guest-network.log").read_text(), network_log)
             self.assertTrue(restored["preset_restored"])
             self.assertTrue(restored["personal_relaunch_helper_observed"])
             self.assertTrue(restored["personal_client_initialized"])
