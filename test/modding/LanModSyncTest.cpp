@@ -6593,7 +6593,60 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
 
 					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
-					ASSERT_TRUE(sendEnter()) << "Unable to accept the production trust dialog";
+
+					// Withdraw the disposable host share between consent and the
+					// first archive request. The real server must deny the stale
+					// request. Restore the share, refresh via the GUI, and require
+					// a new consent before the normal first-download scenario.
+					const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+					ASSERT_NE(shareDirectory, nullptr);
+					ASSERT_TRUE(cachedRootId == "lan-ci-fixture" || cachedRootId == "lan-ci-extra");
+					const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+					const fs::path withdrawnShare = liveShare.string() + ".withdrawn";
+					ASSERT_TRUE(fs::is_regular_file(liveShare));
+					ASSERT_FALSE(fs::exists(withdrawnShare));
+					fs::rename(liveShare, withdrawnShare);
+					const auto restoreWithdrawnShare = vstd::makeScopeGuard([&]()
+					{
+						if(fs::exists(withdrawnShare))
+						{
+							std::error_code error;
+							fs::rename(withdrawnShare, liveShare, error);
+							EXPECT_FALSE(error);
+						}
+					});
+					const auto waitForLogAfter = [&](const std::string & marker, std::size_t offset)
+					{
+						const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+						while(std::chrono::steady_clock::now() < until)
+						{
+							network->getContext().restart();
+							network->getContext().run_for(std::chrono::milliseconds(250));
+							std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+							const std::string contents((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+							if(contents.find(marker, offset) != std::string::npos)
+								return contents.size();
+						}
+						return std::string::npos;
+					};
+					ASSERT_TRUE(sendEnter()) << "Unable to accept the first trust dialog";
+					const auto failedAt = waitForLogAfter("LAN archive preview refresh offered", 0);
+					ASSERT_NE(failedAt, std::string::npos);
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+					ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+					fs::rename(withdrawnShare, liveShare);
+
+					ASSERT_TRUE(sendEnter()) << "Unable to refresh the stale host preview";
+					const auto refreshedAt = waitForLogAfter("LAN mod preview awaiting explicit archive consent", failedAt);
+					ASSERT_NE(refreshedAt, std::string::npos);
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+					ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+					ASSERT_TRUE(sendEnter()) << "Unable to reopen the refreshed trust dialog";
+					ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened", refreshedAt), std::string::npos);
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+					ASSERT_TRUE(sendEnter()) << "Unable to accept the refreshed trust dialog";
+					RecordProperty("guiArchiveOfferRefresh", "passed");
 				}
 				bool freshJoined = false;
 				bool originalProcessExited = false;

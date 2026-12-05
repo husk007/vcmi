@@ -1765,8 +1765,37 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	if(success)
 		showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, cachedCount);
 	else if(!cancelledByPlayer && ENGINE)
-		CInfoWindow::showInfoDialog(
-			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
+	{
+		// The host can withdraw or replace an archive after the original preview.
+		// Let the player fetch a fresh offer without approving it or discarding
+		// verified archives already downloaded during this attempt.
+		if(onLobbyPreviewJoin && ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
+		{
+			CInfoWindow::showYesNoDialog(
+				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveRefreshOffer"), {},
+				[this]()
+				{
+					if(getState() != EClientState::NONE || networkConnection
+						|| !ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
+						return;
+					const auto address = serverHostname;
+					const auto port = serverPort;
+					const auto names = localPlayerNames;
+					ENGINE->windows().popWindows(1);
+					if(ENGINE->windows().topWindow<CSimpleJoinScreen>())
+						ENGINE->windows().popWindows(1);
+					logNetwork->info("Refreshing LAN mod preview after failed archive transfer");
+					// Use the normal direct-IP entry point: probe the capability again
+					// and never auto-join or reuse consent for a changed host offer.
+					CMainMenu::openLobby(screenType, false, names, ELoadMode::MULTI,
+						battleMode, false, address, port);
+				}, []() {});
+			logNetwork->info("LAN archive preview refresh offered");
+		}
+		else
+			CInfoWindow::showInfoDialog(
+				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
+	}
 }
 
 void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
