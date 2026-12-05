@@ -179,6 +179,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
     """Run only against isolated paths, checking actual mod loading with licensed data."""
     env = os.environ.copy()
     env.pop("VCMI_LAN_TEST_START_MAP", None)
+    env.pop("VCMI_LAN_TEST_SILENT_HOST_PID", None)
     env.update({
         "XDG_CONFIG_HOME": str(host_config),
         "XDG_DATA_HOME": str(workspace / "share"),
@@ -262,6 +263,8 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(10)  # Avoid probing an empty lobby: it may shut down the server.
                 if server.poll() is not None:
                     raise RuntimeError(f"vcmiserver exited early; inspect {server_log}")
+                if args.silent_host:
+                    env["VCMI_LAN_TEST_SILENT_HOST_PID"] = str(server.pid)
                 with test_log.open("w", encoding="utf-8") as test_out:
                     completed = subprocess.run([
                         xvfb, "--auto-servernum", "--server-args=-screen 0 1280x720x24",
@@ -282,6 +285,9 @@ def run(args: argparse.Namespace) -> int:
                     if args.lobby_only:
                         print("Live host loss in the registered lobby and personal-preset rollback "
                               "were checked without starting gameplay.")
+                    elif args.silent_host:
+                        print("Both GUI guests completed their first turn, detected the silent "
+                              "host, and restored their own presets without closing the host.")
                     elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
@@ -293,6 +299,10 @@ def run(args: argparse.Namespace) -> int:
                 return 0 if success else (completed.returncode or 1)
             finally:
                 if server.poll() is None:
+                    if args.silent_host:
+                        # vcmitest may have been interrupted before its SIGCONT guard ran.
+                        import signal
+                        server.send_signal(signal.SIGCONT)
                     server.terminate()
                     try:
                         server.wait(timeout=10)
@@ -1022,6 +1032,8 @@ def main() -> int:
                                "Maps/*.h3m or *.vmap (>=3 human slots)")
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
+    gui_mode.add_argument("--silent-host", action="store_true",
+                          help="pause the isolated Linux host after day one and require TCP timeout recovery")
     parser.add_argument("--timeout", type=int, default=900,
                         help="maximum seconds for the vcmitest run (default: 900)")
     parser.add_argument("--keep", action="store_true",
@@ -1066,9 +1078,9 @@ def main() -> int:
     args = parser.parse_args()
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
-    if args.lobby_only and (args.manual_role or args.verify_only or args.capture_android
+    if (args.lobby_only or args.silent_host) and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
-        parser.error("--lobby-only requires automated desktop GUI acceptance")
+        parser.error("--lobby-only and --silent-host require automated desktop GUI acceptance")
     if args.manual_map and (not args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--manual-map requires a desktop manual launch")

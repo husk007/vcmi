@@ -6804,85 +6804,120 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						<< "Production server never advanced to day two with both GUI guests";
 					ASSERT_TRUE(host.gameplayOutcomes.empty());
 
-					// The host moved east on day one. Return to the original tile
-					// before collecting the adjacent resource on day two.
-					const auto winner = *host.ownedGameplayColor;
-					const auto secondHostTurn = [&]()
+					if(const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID"))
 					{
-						const auto found = host.gameplayTurnStarts.find(winner);
-						return found != host.gameplayTurnStarts.end() && found->second >= 2;
-					};
-					network->getContext().restart();
-					const auto secondTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-					while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
-						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(secondHostTurn());
-					host.heroMoveAccepted.reset();
-					host.lastSuccessfulHeroDestination.reset();
-					MoveHero returnToOrigin({origin}, EPathfindingLayer::LAND, hostHero->id, false);
-					returnToOrigin.player = winner;
-					returnToOrigin.requestID = 3;
-					host.peer->sendPack(returnToOrigin);
-					network->getContext().restart();
-					const auto returnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-					while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
-						&& std::chrono::steady_clock::now() < returnDeadline)
-						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
-					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
-					ASSERT_EQ(*host.lastSuccessfulHeroDestination, origin);
-
-					std::optional<int3> objective;
-					for(const auto & object : host.activeGameState->getMap().getObjects())
-					{
-						if(!object || object->ID != Obj::RESOURCE)
-							continue;
-						const auto target = hostHero->convertFromVisitablePos(object->visitablePos());
-						if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
-							&& std::abs(target.y - origin.y) <= 1 && target != origin)
+						// Pause the dedicated fixture server without closing TCP.
+						const auto hostPid = static_cast<pid_t>(std::stol(silentHost));
+						ASSERT_GT(hostPid, 1);
+						ASSERT_EQ(::kill(hostPid, SIGSTOP), 0);
+						const auto resumeHost = vstd::makeScopeGuard([&](){ ::kill(hostPid, SIGCONT); });
+						const auto timeoutLogged = [](const fs::path & logDir)
 						{
-							ASSERT_FALSE(objective.has_value());
-							objective = target;
+							std::ifstream input(logDir / "VCMI_Client_log.txt");
+							const std::string output((std::istreambuf_iterator<char>(input)),
+								std::istreambuf_iterator<char>());
+							return output.find("TCP receive inactivity timeout; closing connection") != std::string::npos
+								&& output.find("Restarted client with personal mods, process ID:") != std::string::npos;
+						};
+						const auto recoveryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(250);
+						bool firstRecovered = false;
+						bool secondRecovered = false;
+						while(std::chrono::steady_clock::now() < recoveryDeadline)
+						{
+							firstRecovered = timeoutLogged(sandbox) && restored(modSettings, original);
+							secondRecovered = timeoutLogged(secondLogs) && restored(secondModSettings, secondOriginal);
+							if(firstRecovered && secondRecovered)
+								break;
+							std::this_thread::sleep_for(std::chrono::milliseconds(250));
 						}
+						EXPECT_TRUE(firstRecovered) << "Installed-only GUI guest did not recover from a silent host";
+						EXPECT_TRUE(secondRecovered) << "Cached GUI guest did not recover from a silent host";
+						EXPECT_EQ(::kill(hostPid, 0), 0) << "Host must still exist when guests recover";
+						EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
+							secondUserData, cachedRootId, cachedOffer->second.sha256));
 					}
-					ASSERT_TRUE(objective.has_value());
-					MoveHero collect({*objective}, EPathfindingLayer::LAND, hostHero->id, false);
-					collect.player = winner;
-					collect.requestID = 4;
-					std::map<PlayerColor, bool> expectedOutcomes;
-					for(const auto color : host.completedGameplayTurns)
-						expectedOutcomes.emplace(color, color == winner);
-					host.peer->sendPack(collect);
+					else
+					{
+						// The host moved east on day one. Return to the original tile
+						// before collecting the adjacent resource on day two.
+						const auto winner = *host.ownedGameplayColor;
+						const auto secondHostTurn = [&]()
+						{
+							const auto found = host.gameplayTurnStarts.find(winner);
+							return found != host.gameplayTurnStarts.end() && found->second >= 2;
+						};
+						network->getContext().restart();
+						const auto secondTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+						while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_TRUE(secondHostTurn());
+						host.heroMoveAccepted.reset();
+						host.lastSuccessfulHeroDestination.reset();
+						MoveHero returnToOrigin({origin}, EPathfindingLayer::LAND, hostHero->id, false);
+						returnToOrigin.player = winner;
+						returnToOrigin.requestID = 3;
+						host.peer->sendPack(returnToOrigin);
+						network->getContext().restart();
+						const auto returnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+						while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
+							&& std::chrono::steady_clock::now() < returnDeadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
+						ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
+						ASSERT_EQ(*host.lastSuccessfulHeroDestination, origin);
 
-					// Do not disconnect the host to make restoration pass: both
-					// desktop clients must process their own defeat and restore.
-					const auto resultOpened = [](const fs::path & logDir)
-					{
-						std::ifstream input(logDir / "VCMI_Client_log.txt");
-						const std::string output((std::istreambuf_iterator<char>(input)),
-							std::istreambuf_iterator<char>());
-						return output.find("Scenario result screen opened: defeat") != std::string::npos;
-					};
-					bool firstResult = false;
-					bool secondResult = false;
-					network->getContext().restart();
-					const auto resultDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-					while(std::chrono::steady_clock::now() < resultDeadline)
-					{
-						network->getContext().run_for(std::chrono::milliseconds(50));
-						firstResult = firstResult || resultOpened(sandbox);
-						secondResult = secondResult || resultOpened(secondLogs);
-						if(host.gameplayOutcomes == expectedOutcomes && firstResult && secondResult
-							&& restored(modSettings, original) && restored(secondModSettings, secondOriginal))
-							break;
+						std::optional<int3> objective;
+						for(const auto & object : host.activeGameState->getMap().getObjects())
+						{
+							if(!object || object->ID != Obj::RESOURCE)
+								continue;
+							const auto target = hostHero->convertFromVisitablePos(object->visitablePos());
+							if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
+								&& std::abs(target.y - origin.y) <= 1 && target != origin)
+							{
+								ASSERT_FALSE(objective.has_value());
+								objective = target;
+							}
+						}
+						ASSERT_TRUE(objective.has_value());
+						MoveHero collect({*objective}, EPathfindingLayer::LAND, hostHero->id, false);
+						collect.player = winner;
+						collect.requestID = 4;
+						std::map<PlayerColor, bool> expectedOutcomes;
+						for(const auto color : host.completedGameplayTurns)
+							expectedOutcomes.emplace(color, color == winner);
+						host.peer->sendPack(collect);
+
+						// Do not disconnect the host to make restoration pass: both
+						// desktop clients must process their own defeat and restore.
+						const auto resultOpened = [](const fs::path & logDir)
+						{
+							std::ifstream input(logDir / "VCMI_Client_log.txt");
+							const std::string output((std::istreambuf_iterator<char>(input)),
+								std::istreambuf_iterator<char>());
+							return output.find("Scenario result screen opened: defeat") != std::string::npos;
+						};
+						bool firstResult = false;
+						bool secondResult = false;
+						network->getContext().restart();
+						const auto resultDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+						while(std::chrono::steady_clock::now() < resultDeadline)
+						{
+							network->getContext().run_for(std::chrono::milliseconds(50));
+							firstResult = firstResult || resultOpened(sandbox);
+							secondResult = secondResult || resultOpened(secondLogs);
+							if(host.gameplayOutcomes == expectedOutcomes && firstResult && secondResult
+								&& restored(modSettings, original) && restored(secondModSettings, secondOriginal))
+								break;
+						}
+						EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes);
+						EXPECT_TRUE(firstResult) << "First GUI did not open its defeat result screen";
+						EXPECT_TRUE(secondResult) << "Second GUI did not open its defeat result screen";
+						EXPECT_TRUE(restored(modSettings, original))
+							<< "First GUI did not restore its personal preset on match completion";
+						EXPECT_TRUE(restored(secondModSettings, secondOriginal))
+							<< "Cached GUI did not restore its personal preset on match completion";
 					}
-					EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes);
-					EXPECT_TRUE(firstResult) << "First GUI did not open its defeat result screen";
-					EXPECT_TRUE(secondResult) << "Second GUI did not open its defeat result screen";
-					EXPECT_TRUE(restored(modSettings, original))
-						<< "First GUI did not restore its personal preset on match completion";
-					EXPECT_TRUE(restored(secondModSettings, secondOriginal))
-						<< "Cached GUI did not restore its personal preset on match completion";
 				}
 				else
 				{

@@ -1,2 +1,1 @@
-Checkpoint after 811d13e993cd96a3a14c2b464449664db7044279: compile the real SDL lobby-loss regression requiring automatic personal-preset relaunch without manual restart.
-Full-CTest: no
+Checkpoint: real GUI silent-host recovery fixture; previous validated HEAD 51fb15c55a24682e67d5a44c70ed2ebafb47ac54
