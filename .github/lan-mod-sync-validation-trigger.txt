@@ -1,2 +1,2 @@
-Checkpoint after 8869ecda9995498464b96ac081387c224875d678 and registered direct-LAN lobby disconnect cleanup in this commit: validate actual client build, gameplay transport-loss teardown, and full LAN regression suite.
+Checkpoint after a81795123579db0d5f5cc938503b9fd63af80940: validate direct-LAN lobby window-stack teardown on disconnect and lobby-only acceptance entry point.
 Full-CTest: no

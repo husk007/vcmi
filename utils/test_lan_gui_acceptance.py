@@ -11,6 +11,7 @@ import unittest
 import zipfile
 
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
+                                      select_gui_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
@@ -106,6 +107,20 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with patch.dict("os.environ", {"VCMI_LAN_TEST_START_MAP": "Maps/stale.h3m"}):
             env = acceptance_environment(self.base / "sandbox", self.base / "config")
         self.assertNotIn("VCMI_LAN_TEST_START_MAP", env)
+
+    def test_lobby_only_mode_does_not_generate_or_select_a_map(self):
+        workspace = self.base / "session"
+        user_data, config = stage_fixture(self.owned, workspace)
+        with patch.dict("os.environ", {"VCMI_LAN_TEST_START_MAP": "Maps/stale.h3m"}):
+            env = acceptance_environment(workspace, config)
+        with patch("utils.lan_gui_acceptance.generate_synthetic_start_map") as generate:
+            self.assertIsNone(select_gui_start_map(self.base / "bin", user_data, workspace,
+                                                   env, self.owned, lobby_only=True))
+            generate.assert_not_called()
+        self.assertNotIn("VCMI_LAN_TEST_START_MAP", env)
+        with self.assertRaisesRegex(ValueError, "lobby-only"):
+            select_gui_start_map(self.base / "bin", user_data, workspace, env,
+                                 self.owned, lobby_only=True, start_map="Maps/any.h3m")
 
     def test_generated_gui_map_stays_off_the_owners_maps_directory(self):
         owned_maps = self.owned / "Maps"

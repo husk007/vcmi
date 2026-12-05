@@ -195,6 +195,18 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
     return env
 
 
+def select_gui_start_map(binaries: Path, user_data: Path, workspace: Path,
+                         env: dict[str, str], assets: Path, *, lobby_only=False,
+                         start_map=None) -> str | None:
+    if lobby_only:
+        if start_map:
+            raise ValueError("lobby-only acceptance cannot start a map")
+        return None
+    if start_map:
+        return owned_map_resource(assets, start_map)
+    return generate_synthetic_start_map(binaries, user_data, workspace, env)
+
+
 def run(args: argparse.Namespace) -> int:
     binaries = args.bin_dir.expanduser().resolve(strict=True)
     for name in ("vcmitest", "vcmiserver", "vcmiclient"):
@@ -214,13 +226,12 @@ def run(args: argparse.Namespace) -> int:
     try:
         user_data, host_config = stage_fixture(args.assets_dir, workspace)
         env = acceptance_environment(workspace, host_config)
-        if args.start_map:
-            env["VCMI_LAN_TEST_START_MAP"] = owned_map_resource(args.assets_dir, args.start_map)
-        else:
-            # Use the same playable, original three-human map as Linux CI.
-            # Two real SDL clients now exercise game initialization by default.
-            env["VCMI_LAN_TEST_START_MAP"] = generate_synthetic_start_map(
-                binaries, user_data, workspace, env)
+        # No map is intentional for the live lobby-loss/rollback fixture.
+        # The default still exercises the generated playable three-human map.
+        resource = select_gui_start_map(binaries, user_data, workspace, env, args.assets_dir,
+                                        lobby_only=args.lobby_only, start_map=args.start_map)
+        if resource:
+            env["VCMI_LAN_TEST_START_MAP"] = resource
         publisher = Path(__file__).with_name("lan_mod_share.py")
         subprocess.run([
             sys.executable, str(publisher), "--active-from-settings",
@@ -268,7 +279,10 @@ def run(args: argparse.Namespace) -> int:
                 else:
                     print("Real vcmitest LAN fixtures passed, including both GUI lobby clients "
                           "and licensed-data mod-loading checks.")
-                    if not args.start_map:
+                    if args.lobby_only:
+                        print("Live host loss in the registered lobby and personal-preset rollback "
+                              "were checked without starting gameplay.")
+                    elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
                         print("This covers two desktop GUI processes on one machine; separate-device "
@@ -553,6 +567,9 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "If a host becomes full after the preview, the guest must leave the connecting\n"
         "screen on registration rejection, restore its personal preset and be able to\n"
         "select a host again. Verify the same behavior if TCP fails after preview.\n"
+        "In a separate lobby-only attempt, open a guest town/hero selection or options dialog\n"
+        "above the registered lobby, then interrupt the host. Both the dialog and lobby must\n"
+        "close; the main menu must remain usable after the personal preset is restored.\n"
         "Also interrupt the host during active gameplay, after the guest's first turn.\n"
         "The guest must leave gameplay without waiting for a reply from the lost host,\n"
         "reload its personal preset and retain the verified cache ZIP. Compare the full\n"
@@ -915,9 +932,12 @@ def main() -> int:
                         help="full VCMI build bin/ with vcmitest, vcmiserver and vcmiclient")
     parser.add_argument("--assets-dir", type=Path,
                         help="your legally installed VCMI data directory containing Data/")
-    parser.add_argument("--start-map",
-                        help="override the automatically generated three-human map with an owned "
-                             "Maps/*.h3m or *.vmap (>=3 human slots)")
+    gui_mode = parser.add_mutually_exclusive_group()
+    gui_mode.add_argument("--start-map",
+                          help="override the automatically generated three-human map with an owned "
+                               "Maps/*.h3m or *.vmap (>=3 human slots)")
+    gui_mode.add_argument("--lobby-only", action="store_true",
+                          help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
     parser.add_argument("--timeout", type=int, default=900,
                         help="maximum seconds for the vcmitest run (default: 900)")
     parser.add_argument("--keep", action="store_true",
@@ -958,6 +978,9 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.lobby_only and (args.manual_role or args.verify_only or args.capture_android
+                            or args.android_data or args.prepare_android_fixture):
+        parser.error("--lobby-only requires automated desktop GUI acceptance")
     if args.manual_map and (not args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--manual-map requires a desktop manual launch")

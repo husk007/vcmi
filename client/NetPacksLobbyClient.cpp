@@ -117,6 +117,23 @@ void ApplyOnLobbyScreenNetPackVisitor::visitLobbyClientDisconnected(LobbyClientD
 {
 	if(pack.clientId == handler.logicConnection->connectionID)
 	{
+		if(!handler.isServerLocal() && handler.serverMode == EServerMode::LOCAL
+			&& handler.loadMode == ELoadMode::MULTI && !handler.hotseatMode)
+		{
+			// A LAN guest may have a town selector, options dialog or loading
+			// screen above its lobby when the host disappears. Remove the whole
+			// affected stack in one operation, without reactivating stale UI.
+			// A disconnect packet followed by socket loss must not pop the menu.
+			auto & windows = ENGINE->windows();
+			const auto stack = windows.findWindows<IShowActivatable>();
+			const auto lobbyWindow = std::find_if(stack.rbegin(), stack.rend(), [](const auto & window)
+			{
+				return std::dynamic_pointer_cast<CLobbyScreen>(window) != nullptr;
+			});
+			if(lobbyWindow != stack.rend())
+				windows.popWindows(static_cast<int>(std::distance(stack.rbegin(), lobbyWindow) + 1));
+			return;
+		}
 		if(auto w = ENGINE->windows().topWindow<CLoadingScreen>())
 			ENGINE->windows().popWindow(w);
 		
