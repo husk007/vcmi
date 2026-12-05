@@ -1906,6 +1906,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					if(!beginLanArchiveDownload(hostMods, hostArchives))
 						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
 				}, []() {});
+			logGlobal->info("LAN archive trust dialog opened");
 		});
 
 	// The player approved this LAN room before relaunch. The host may have changed.

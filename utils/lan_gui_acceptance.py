@@ -217,8 +217,8 @@ def run(args: argparse.Namespace) -> int:
     if not (binaries / "config" / "filesystem.json").is_file() or not (binaries / "Mods").is_dir():
         raise ValueError("build bin/ needs staged VCMI config/ and Mods/ runtime assets")
     xvfb = shutil.which("xvfb-run")
-    if not xvfb:
-        raise ValueError("install xvfb and xauth to run two real SDL clients")
+    if not xvfb or not shutil.which("xdotool"):
+        raise ValueError("install xvfb, xauth and xdotool to run the real SDL consent and LAN tests")
 
     workspace = Path(tempfile.mkdtemp(prefix="vcmi-lan-gui-"))
     # stage_fixture intentionally requires a fresh path.

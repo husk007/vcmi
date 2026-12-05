@@ -6203,7 +6203,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_NE(fs::canonical(firstDataHome), fs::canonical(secondDataHome));
 
 		// A fresh real desktop guest must reach the consent UI without a staged preset,
-		// verified archive or relaunch token. Leave the actual UI untouched.
+		// verified archive or relaunch token, then drive actual UI consent and rejoin.
 		{
 			const auto freshConfig = sandbox / "fresh-preview-config";
 			const auto freshData = sandbox / "fresh-preview-data";
@@ -6237,11 +6237,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				::_exit(127);
 			}
 			ASSERT_GT(freshPid, 0);
+			const pid_t freshGroup = freshPid;
 			const auto stopFresh = vstd::makeScopeGuard([&]()
 			{
+				::kill(-freshGroup, SIGKILL);
 				if(freshPid > 0)
 				{
-					::kill(-freshPid, SIGKILL);
 					::kill(freshPid, SIGKILL);
 					int status = 0;
 					while(::waitpid(freshPid, &status, 0) == -1 && errno == EINTR) {}
@@ -6292,6 +6293,127 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
 				syncedMods->archives.at(cachedRootId).sha256));
 			EXPECT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+
+			// Two separate real SDL keyboard events: open trust dialog, then approve.
+			const auto sendEnter = [&]()
+			{
+				const auto pidText = std::to_string(freshPid);
+				const pid_t inputPid = ::fork();
+				if(inputPid == 0)
+				{
+					::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+						"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+						"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+					::_exit(127);
+				}
+				if(inputPid < 0)
+					return false;
+				int inputStatus = 0;
+				pid_t waited;
+				do { waited = ::waitpid(inputPid, &inputStatus, 0); }
+				while(waited == -1 && errno == EINTR);
+				return waited == inputPid && WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0;
+			};
+			ASSERT_TRUE(sendEnter()) << "Install xdotool for the isolated GUI acceptance test";
+			bool trustDialogOpened = false;
+			const auto trustDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while(std::chrono::steady_clock::now() < trustDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+				if(logText.find("LAN archive trust dialog opened") != std::string::npos)
+				{
+					trustDialogOpened = true;
+					break;
+				}
+			}
+			ASSERT_TRUE(trustDialogOpened) << "Prepare shortcut did not open the production trust dialog";
+			ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+			ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+				syncedMods->archives.at(cachedRootId).sha256));
+			ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+
+			ASSERT_TRUE(sendEnter()) << "Unable to accept the production trust dialog";
+			bool freshJoined = false;
+			bool originalProcessExited = false;
+			const auto joinDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+			while(std::chrono::steady_clock::now() < joinDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				if(freshPid > 0)
+				{
+					int childStatus = 0;
+					if(::waitpid(freshPid, &childStatus, WNOHANG) == freshPid)
+					{
+						freshPid = -1;
+						ASSERT_TRUE(WIFEXITED(childStatus));
+						ASSERT_EQ(WEXITSTATUS(childStatus), 0);
+						originalProcessExited = true;
+					}
+				}
+				if(originalProcessExited && host.observedGuestNames.size() > previousRegistrations)
+				{
+					freshJoined = true;
+					break;
+				}
+			}
+			ASSERT_TRUE(freshJoined) << "Fresh GUI did not download, restart and register with the live host";
+			ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+			ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+				syncedMods->archives.at(cachedRootId).sha256));
+			ASSERT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
+			std::ifstream joinedInput(freshSettings, std::ios::binary);
+			const std::string joinedBytes((std::istreambuf_iterator<char>(joinedInput)), std::istreambuf_iterator<char>());
+			ASSERT_FALSE(joinedBytes.empty());
+			const JsonNode joinedState(joinedBytes.data(), joinedBytes.size(), "Fresh GUI joined settings");
+			EXPECT_EQ(joinedState["activePreset"].String(), LanModSessionState::temporaryPresetName());
+			EXPECT_TRUE(joinedState["presets"][LanModSessionState::temporaryPresetName()]["settings"][cachedRootId][cachedSubmodSetting].Bool());
+			EXPECT_TRUE(joinedState["lanSession"]["relaunchToken"].isNull());
+
+			// Release the seat, then let an ordinary startup recover this exact profile.
+			ASSERT_EQ(::kill(-freshGroup, SIGKILL), 0);
+			const pid_t recoveredPid = ::fork();
+			if(recoveredPid == 0)
+			{
+				::setenv("XDG_CONFIG_HOME", freshConfig.c_str(), 1);
+				::setenv("XDG_DATA_HOME", freshData.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", freshCache.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro",
+					"--logLocation", freshLogs.c_str(), static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(recoveredPid, 0);
+			const auto stopRecovered = vstd::makeScopeGuard([&]()
+			{
+				::kill(recoveredPid, SIGKILL);
+				int childStatus = 0;
+				while(::waitpid(recoveredPid, &childStatus, 0) == -1 && errno == EINTR) {}
+			});
+			bool freshRestored = false;
+			const auto restoreDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::chrono::steady_clock::now() < restoreDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				std::ifstream recoveredInput(freshSettings, std::ios::binary);
+				const std::string recoveredBytes((std::istreambuf_iterator<char>(recoveredInput)), std::istreambuf_iterator<char>());
+				if(recoveredBytes.empty())
+					continue;
+				const JsonNode recovered(recoveredBytes.data(), recoveredBytes.size(), "Fresh GUI recovered settings");
+				freshRestored = recovered["lanSession"].isNull()
+					&& recovered["activePreset"].String() == original["activePreset"].String()
+					&& recovered["presets"].toCompactString() == original["presets"].toCompactString();
+				if(freshRestored)
+					break;
+			}
+			EXPECT_TRUE(freshRestored) << "Fresh GUI profile did not recover its personal preset";
+			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+				syncedMods->archives.at(cachedRootId).sha256));
+			EXPECT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
 		}
 
 		// Populate the second desktop's own cache over the live host TCP connection,

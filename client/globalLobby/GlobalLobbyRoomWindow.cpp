@@ -271,8 +271,13 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	// A previously approved, verified offer already has a direct Join action.
 	if(allowCachedPreparation && !cachedLanJoinPrepared)
 	{
+		// Enter opens the trust dialog when Join is unavailable; it does not approve the offer.
+		const bool prepareIsDefault = !directJoinAllowed && !installedOnlyLanJoinAllowed;
+		if(prepareIsDefault)
+			buttonJoin->assignedKey = EShortcut::NONE;
 		buttonDownload = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
-			CButton::tooltip(), [this](){ onDownloadCallback(); });
+			CButton::tooltip(), [this](){ onDownloadCallback(); },
+			prepareIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE);
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
 	}
@@ -390,7 +395,11 @@ bool GlobalLobbyRoomWindow::approvePreparedLanJoin(const std::string & hostFinge
 	cachedLanJoinPrepared = true;
 	lanTransferInProgress = false;
 	if(buttonDownload)
+	{
 		buttonDownload->block(true);
+		buttonDownload->assignedKey = EShortcut::NONE;
+	}
+	buttonJoin->assignedKey = EShortcut::GLOBAL_ACCEPT;
 	// The deferred auto-join may be skipped if another dialog is on top.
 	labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanApprovedCachedJoinHint"));
 	buttonJoin->block(false);
