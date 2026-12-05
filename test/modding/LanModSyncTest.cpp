@@ -6202,6 +6202,98 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "Mods" / cachedRootId));
 		ASSERT_NE(fs::canonical(firstDataHome), fs::canonical(secondDataHome));
 
+		// A fresh real desktop guest must reach the consent UI without a staged preset,
+		// verified archive or relaunch token. Leave the actual UI untouched.
+		{
+			const auto freshConfig = sandbox / "fresh-preview-config";
+			const auto freshData = sandbox / "fresh-preview-data";
+			const auto freshCache = sandbox / "fresh-preview-cache";
+			const auto freshLogs = sandbox / "fresh-preview-logs";
+			const auto freshSettings = freshConfig / "vcmi" / "modSettings.json";
+			const auto freshUserData = freshData / "vcmi";
+			ASSERT_TRUE(fs::create_directories(freshSettings.parent_path()));
+			ASSERT_TRUE(fs::create_directories(freshLogs));
+			ASSERT_NO_THROW(stageIsolatedGuestData(freshData, false));
+			ASSERT_TRUE(AtomicModSettings::replace(freshSettings, originalBytes));
+			ASSERT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
+			ASSERT_FALSE(fs::exists(freshUserData / "lan-mod-archives"));
+			const auto fingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+			ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+
+			const auto previousRegistrations = host.observedGuestNames.size();
+			const auto portText = std::to_string(port);
+			pid_t freshPid = ::fork();
+			if(freshPid == 0)
+			{
+				if(::setpgid(0, 0) != 0)
+					::_exit(126);
+				::setenv("XDG_CONFIG_HOME", freshConfig.c_str(), 1);
+				::setenv("XDG_DATA_HOME", freshData.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", freshCache.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro",
+					"--logLocation", freshLogs.c_str(), "--lan-preview-host", hostAddress.c_str(),
+					"--lan-preview-port", portText.c_str(), static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(freshPid, 0);
+			const auto stopFresh = vstd::makeScopeGuard([&]()
+			{
+				if(freshPid > 0)
+				{
+					::kill(-freshPid, SIGKILL);
+					::kill(freshPid, SIGKILL);
+					int status = 0;
+					while(::waitpid(freshPid, &status, 0) == -1 && errno == EINTR) {}
+				}
+			});
+			bool previewOpened = false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::chrono::steady_clock::now() < deadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				int status = 0;
+				if(::waitpid(freshPid, &status, WNOHANG) == freshPid)
+				{
+					freshPid = -1;
+					break;
+				}
+				std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+				if(logText.find("LAN mod preview awaiting explicit archive consent") != std::string::npos)
+				{
+					previewOpened = true;
+					break;
+				}
+			}
+			ASSERT_TRUE(previewOpened) << "Fresh GUI guest did not reach the real host archive consent gate";
+			const auto idleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+			while(std::chrono::steady_clock::now() < idleUntil)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+			}
+			int status = 0;
+			const auto exited = ::waitpid(freshPid, &status, WNOHANG);
+			if(exited == freshPid)
+				freshPid = -1;
+			ASSERT_EQ(exited, 0) << "Fresh GUI guest exited instead of waiting for consent";
+			std::ifstream input(freshSettings, std::ios::binary);
+			const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			ASSERT_FALSE(bytes.empty());
+			const JsonNode actual(bytes.data(), bytes.size(), "Fresh GUI LAN preview settings");
+			EXPECT_TRUE(actual["lanSession"].isNull());
+			EXPECT_EQ(actual["activePreset"].String(), original["activePreset"].String());
+			EXPECT_EQ(actual["presets"].toCompactString(), original["presets"].toCompactString());
+			EXPECT_EQ(host.observedGuestNames.size(), previousRegistrations);
+			EXPECT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
+			EXPECT_FALSE(fs::exists(freshCache / "vcmi" / "lan-mod-incoming"));
+			EXPECT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+				syncedMods->archives.at(cachedRootId).sha256));
+			EXPECT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+		}
+
 		// Populate the second desktop's own cache over the live host TCP connection,
 		// not by copying the publisher's local ZIP into the guest.
 		const auto cachedOffer = syncedMods->archives.find(cachedRootId);

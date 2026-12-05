@@ -364,6 +364,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	buttonJoin->block(!directJoinAllowed && !installedOnlyLanJoinAllowed && !cachedLanJoinPrepared);
 	filledBackground->setPlayerColor(PlayerColor(1));
 	center();
+	if(buttonDownload)
+		logGlobal->info("LAN mod preview awaiting explicit archive consent");
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID)
