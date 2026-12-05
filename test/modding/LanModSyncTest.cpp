@@ -442,6 +442,67 @@ TEST(LanModSyncTest, FailedTcpWriteNotifiesGuestOfLostConnection)
 	context.poll();
 }
 
+TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected)
+{
+	NetworkContext context;
+	const auto loopback = boost::asio::ip::address_v4::loopback();
+	NetworkAcceptor acceptor(context, {loopback, 0});
+
+	struct Guest final : INetworkConnectionListener
+	{
+		int disconnects = 0;
+		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
+		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
+	} silentGuest, activeGuest, legacyGuest;
+
+	NetworkSocket silentHost(context);
+	NetworkSocket activeHost(context);
+	NetworkSocket legacyHost(context);
+	const auto connectGuest = [&](Guest & guest, NetworkSocket & host)
+	{
+		auto socket = std::make_shared<NetworkSocket>(context);
+		socket->connect(acceptor.local_endpoint());
+		acceptor.accept(host);
+		auto connection = std::make_shared<NetworkConnection>(guest, socket, context);
+		connection->start();
+		return connection;
+	};
+
+	auto silent = connectGuest(silentGuest, silentHost);
+	auto active = connectGuest(activeGuest, activeHost);
+	auto legacy = connectGuest(legacyGuest, legacyHost);
+	silent->setReceiveTimeout(std::chrono::seconds(6));
+	active->setReceiveTimeout(std::chrono::seconds(6));
+
+	// The production heartbeat runs every 10 seconds. An incoming heartbeat
+	// shortly before its first tick must renew the receive activity timestamp.
+	NetworkTimer hostHeartbeat(context);
+	hostHeartbeat.expires_after(std::chrono::seconds(7));
+	bool heartbeatSent = false;
+	hostHeartbeat.async_wait([&](const boost::system::error_code & ec)
+	{
+		if(ec)
+			return;
+		const uint32_t heartbeat = 0;
+		boost::system::error_code writeError;
+		boost::asio::write(activeHost, boost::asio::buffer(&heartbeat, sizeof(heartbeat)), writeError);
+		heartbeatSent = !writeError;
+	});
+
+	context.run_for(std::chrono::seconds(11));
+	EXPECT_TRUE(heartbeatSent);
+	EXPECT_EQ(silentGuest.disconnects, 1) << "Silent host must reach the guest's disconnect/rollback path";
+	EXPECT_EQ(activeGuest.disconnects, 0) << "A valid heartbeat must prevent a false disconnect";
+	EXPECT_EQ(legacyGuest.disconnects, 0) << "Default TCP behavior must remain unchanged";
+
+	silent->close();
+	active->close();
+	legacy->close();
+	context.restart();
+	context.poll();
+	EXPECT_EQ(silentGuest.disconnects, 1);
+}
+
 TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback)
 {
 	// Keep the io_context alive until both TCP peers and their sockets are destroyed.

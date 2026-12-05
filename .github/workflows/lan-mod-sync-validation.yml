@@ -412,6 +412,13 @@ jobs:
                   or any(reconnect.find(tag) is not None for tag in ("skipped", "failure", "error"))):
               raise SystemExit("Missing failed TCP write and lobby preview reconnect regression")
           print("Failed TCP write and lobby preview reconnect: passed")
+          silent = next((c for c in result.iter("testcase")
+                         if c.get("classname") == "LanModSyncTest"
+                         and c.get("name") == "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"), None)
+          if (silent is None or silent.get("status") != "run"
+                  or any(silent.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Missing silent TCP host and live heartbeat regression")
+          print("Silent TCP host disconnect and heartbeat compatibility: passed")
           PY
 
       - name: Preserve Linux LAN validation evidence

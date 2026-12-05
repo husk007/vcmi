@@ -67,8 +67,18 @@ void NetworkConnection::heartbeat()
 		if (!locked)
 			return;
 
+		if (locked->receiveTimeout.count() > 0 &&
+			std::chrono::steady_clock::now() - locked->lastReceiveActivity >= locked->receiveTimeout)
+		{
+			logNetwork->warn("TCP receive inactivity timeout; closing connection");
+			// Complete the outstanding read and use the normal disconnect callback.
+			locked->close();
+			return;
+		}
+
 		locked->sendPacket({});
-		locked->heartbeat();
+		if (locked->socket->is_open())
+			locked->heartbeat();
 	});
 }
 
@@ -91,6 +101,8 @@ void NetworkConnection::onHeaderReceived(const boost::system::error_code & ecHea
 		onError("Invalid packet size!");
 		return;
 	}
+
+	lastReceiveActivity = std::chrono::steady_clock::now();
 
 	if (messageSize == 0)
 	{
@@ -123,8 +135,16 @@ void NetworkConnection::onPacketReceived(const boost::system::error_code & ec, u
 	std::vector<std::byte> message(expectedPacketSize);
 	readBuffer.sgetn(reinterpret_cast<char *>(message.data()), expectedPacketSize);
 	listener.onPacketReceived(shared_from_this(), message);
+	// Do not count local packet processing time as peer inactivity.
+	lastReceiveActivity = std::chrono::steady_clock::now();
 
 	startReceiving();
+}
+
+void NetworkConnection::setReceiveTimeout(std::chrono::milliseconds timeout)
+{
+	receiveTimeout = timeout;
+	lastReceiveActivity = std::chrono::steady_clock::now();
 }
 
 void NetworkConnection::setAsyncWritesEnabled(bool on)

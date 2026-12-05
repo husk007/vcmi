@@ -24,6 +24,8 @@ class NetworkConnection final : public INetworkConnection, public std::enable_sh
 	NetworkBuffer readBuffer;
 	INetworkConnectionListener & listener;
 	bool asyncWritesEnabled = false;
+	std::chrono::milliseconds receiveTimeout{0};
+	std::chrono::steady_clock::time_point lastReceiveActivity = std::chrono::steady_clock::now();
 
 	void heartbeat();
 	void onError(const std::string & message);
@@ -42,6 +44,7 @@ public:
 	void close() override;
 	void sendPacket(const std::vector<std::byte> & message) override;
 	void setAsyncWritesEnabled(bool on) override;
+	void setReceiveTimeout(std::chrono::milliseconds timeout) override;
 };
 
 class InternalConnection final : public IInternalConnection, public std::enable_shared_from_this<InternalConnection>

@@ -873,6 +873,12 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 
 	// After everything initialized we can accept CPackToClient netpacks
 	setState(EClientState::GAMEPLAY);
+
+	// A direct LAN guest must recover its personal preset even if the peer
+	// stops sending data without closing TCP. Do not time out map loading.
+	if(networkConnection && isGuest() && !isServerLocal() && serverMode == EServerMode::LOCAL
+		&& loadMode == ELoadMode::MULTI && !hotseatMode)
+		networkConnection->setReceiveTimeout(std::chrono::minutes(3));
 }
 
 void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victory, const StatisticDataSet & statistic)
@@ -1026,6 +1032,8 @@ void CServerHandler::restartGameplay()
 {
 	// Before the windows are destroyed, so that they do not send actions for the game being discarded
 	setState(EClientState::LOBBY);
+	if(networkConnection)
+		networkConnection->setReceiveTimeout(std::chrono::milliseconds(0));
 	client->finishGameplay();
 	client->endGame();
 	client.reset();

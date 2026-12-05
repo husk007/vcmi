@@ -10,6 +10,7 @@
 #pragma once
 
 #include <boost/asio.hpp>
+#include <chrono>
 
 // Windows headers included by boost/asio.hpp may define these macros which conflict with engine code
 #ifdef _WIN32
@@ -42,6 +43,8 @@ public:
 	virtual ~INetworkConnection() = default;
 	virtual void sendPacket(const std::vector<std::byte> & message) = 0;
 	virtual void setAsyncWritesEnabled(bool on) = 0;
+	/// Set a TCP receive inactivity limit from the network thread; zero disables it.
+	virtual void setReceiveTimeout(std::chrono::milliseconds) {}
 	virtual void close() = 0;
 };
 
