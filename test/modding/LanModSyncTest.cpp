@@ -6243,6 +6243,114 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		secondOriginal["presets"]["second-personal"] = secondOriginal["presets"]["personal"];
 		const std::string secondOriginalBytes = secondOriginal.toCompactString();
 
+		// Exercise the real post-relaunch compatibility gate before the two
+		// successful joins. A suspended host would also time out any already joined
+		// GUI guest, so run both rejection cases before either gameplay client joins.
+		// The approved offer represents a different manifest
+		// from the one served by this live host; the guest must restore its
+		// entire personal preset collection without registering as a player.
+		// Also test a valid approved offer against a suspended host in silent mode.
+		// Keep the stale-offer rejection independent of the transport failure.
+		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
+		for(const bool silentPreview : {false, true})
+		{
+			if(silentPreview && !silentHostForPreview)
+				continue;
+			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
+			const auto rejectedConfig = sandbox / (profilePrefix + "config");
+			const auto rejectedData = sandbox / (profilePrefix + "data");
+			const auto rejectedCache = sandbox / (profilePrefix + "cache");
+			const auto rejectedLogs = sandbox / (profilePrefix + "logs");
+			const auto rejectedSettings = rejectedConfig / "vcmi" / "modSettings.json";
+			ASSERT_TRUE(fs::create_directories(rejectedSettings.parent_path()));
+			ASSERT_TRUE(fs::create_directories(rejectedLogs));
+			ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
+
+			JsonNode rejectedOriginal = secondOriginal;
+			JsonNode rejectedStaged = rejectedOriginal;
+			LanModSessionState::begin(rejectedStaged);
+			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
+			auto approvedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+			ASSERT_EQ(approvedFingerprint.size(), 64U);
+			if(!silentPreview)
+				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
+			const std::string rejectedName = silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest";
+			LanModSessionState::setRejoinTarget(rejectedStaged,
+				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
+			const auto rejectedToken = LanRelaunchToken::generate();
+			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
+			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
+			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedOriginalBytes));
+			ASSERT_TRUE(LanModRecoveryJournal::persist(rejectedSettings, rejectedOriginalBytes));
+			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
+
+			pid_t silentPreviewPid = -1;
+			if(silentPreview)
+			{
+				silentPreviewPid = static_cast<pid_t>(std::stol(silentHostForPreview));
+				ASSERT_GT(silentPreviewPid, 1);
+				ASSERT_EQ(::kill(silentPreviewPid, SIGSTOP), 0);
+			}
+			const auto resumePreviewHost = vstd::makeScopeGuard([&]() { if(silentPreviewPid > 1) ::kill(silentPreviewPid, SIGCONT); });
+
+			pid_t rejectedPid = ::fork();
+			if(rejectedPid == 0)
+			{
+				if(::setpgid(0, 0) != 0)
+					::_exit(126);
+				::setenv("XDG_CONFIG_HOME", rejectedConfig.c_str(), 1);
+				::setenv("XDG_DATA_HOME", rejectedData.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", rejectedCache.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro",
+					"--logLocation", rejectedLogs.c_str(), "--lan-relaunch-token", rejectedToken.c_str(),
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(rejectedPid, 0);
+			const auto stopRejected = vstd::makeScopeGuard([&]()
+			{
+				::kill(-rejectedPid, SIGKILL);
+				::kill(rejectedPid, SIGKILL);
+				int status = 0;
+				while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
+			});
+
+			bool rejectedRestored = false;
+			bool previewConnected = false;
+			bool previewTimedOut = false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 250 : 40);
+			while(std::chrono::steady_clock::now() < deadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				std::ifstream log(rejectedLogs / "VCMI_Client_log.txt");
+				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+				previewConnected = previewConnected || logText.find("Connection established") != std::string::npos;
+				previewTimedOut = previewTimedOut || logText.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
+				std::ifstream input(rejectedSettings, std::ios::binary);
+				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+				if(!bytes.empty())
+				{
+					const JsonNode state(bytes.data(), bytes.size(), "Rejected GUI LAN rejoin settings");
+					rejectedRestored = state["lanSession"].isNull()
+						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
+						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
+				}
+				if(rejectedRestored && previewConnected && (silentPreviewPid <= 1 || previewTimedOut))
+					break;
+			}
+			EXPECT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
+			EXPECT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
+			if(silentPreviewPid > 1)
+			{
+				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
+				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
+			}
+			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
+				<< rejectedName << " must not register before a valid preview response";
+		}
+
 		// The second gameplay client must obtain its own archive via the production
 		// consent UI, recover after a crash, and rejoin without test-side staging.
 		{
@@ -6281,6 +6389,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			};
 
 			std::optional<fs::file_time_type> firstArchiveWriteTime;
+			std::string firstRoundGuestName;
 			for(bool firstRound : {true, false})
 			{
 				const auto freshLogs = sandbox / (firstRound ? "fresh-preview-logs" : "repeat-preview-logs");
@@ -6436,6 +6545,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 				}
 				ASSERT_TRUE(freshJoined) << "GUI guest did not restart and register with the live host";
+				ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + 1);
+				const auto registeredName = host.observedGuestNames.back();
+				ASSERT_FALSE(registeredName.empty());
+				ASSERT_NE(registeredName, "LAN integration host");
+				if(firstRound)
+					firstRoundGuestName = registeredName;
+				else
+					ASSERT_EQ(registeredName, firstRoundGuestName);
+
+				// Registration history alone does not establish a live, unique seat.
+				PreviewGuest joinedRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(joinedRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(joinedRoom.error.empty()) << joinedRoom.error;
+				const auto * liveGuest = dynamic_cast<LobbyModSyncPreview *>(joinedRoom.response.get());
+				ASSERT_NE(liveGuest, nullptr);
+				ASSERT_EQ(liveGuest->participantNames.size(), 2U);
+				ASSERT_EQ(std::count(liveGuest->participantNames.begin(), liveGuest->participantNames.end(), registeredName), 1);
+				ASSERT_EQ(std::count(liveGuest->participantNames.begin(), liveGuest->participantNames.end(), "LAN integration host"), 1);
+				joinedRoom.connection->close();
 				const auto expectedPayload = firstRound ? static_cast<std::uint64_t>(syncedMods->archives.at(cachedRootId).bytes) : 0U;
 				ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedPayload)
 					<< "First join must transfer exactly the missing archive; repeat must transfer zero bytes";
@@ -6458,9 +6588,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					ASSERT_TRUE(firstArchiveWriteTime.has_value());
 					EXPECT_EQ(fs::last_write_time(*verifiedArchive), *firstArchiveWriteTime);
-					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + 1);
-					secondGuiGuestName = host.observedGuestNames.back();
-					ASSERT_FALSE(secondGuiGuestName.empty());
+					secondGuiGuestName = registeredName;
 					ASSERT_NE(secondGuiGuestName, guiGuestName);
 					secondGuiGroup = freshGroup;
 					continue;
@@ -6505,6 +6633,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						break;
 				}
 				ASSERT_TRUE(freshRestored) << "GUI profile did not recover its personal preset";
+				// Wait for the independent host to remove the crashed connection before
+				// reusing this identity and its persistent archive in the next round.
+				bool seatReleased = false;
+				const auto seatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while(!seatReleased && std::chrono::steady_clock::now() < seatDeadline)
+				{
+					PreviewGuest afterCrash(true);
+					network->getContext().restart();
+					network->connectToRemote(afterCrash, hostAddress, static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(afterCrash.error.empty()) << afterCrash.error;
+					const auto * liveRoom = dynamic_cast<LobbyModSyncPreview *>(afterCrash.response.get());
+					ASSERT_NE(liveRoom, nullptr);
+					seatReleased = liveRoom->participantNames.size() == 1
+						&& liveRoom->participantNames.front() == "LAN integration host";
+					afterCrash.connection->close();
+				}
+				ASSERT_TRUE(seatReleased) << "Crashed GUI guest still occupies a production lobby seat";
 				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
 					syncedMods->archives.at(cachedRootId).sha256));
 				EXPECT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
@@ -6512,111 +6658,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			RecordProperty("guiFirstAndRepeatArchivePayload", "passed");
 		}
 
-		// Exercise the real post-relaunch compatibility gate before the two
-		// successful joins. The approved offer represents a different manifest
-		// from the one served by this live host; the guest must restore its
-		// entire personal preset collection without registering as a player.
-		// Also test a valid approved offer against a suspended host in silent mode.
-		// Keep the stale-offer rejection independent of the transport failure.
-		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
-		for(const bool silentPreview : {false, true})
-		{
-			if(silentPreview && !silentHostForPreview)
-				continue;
-			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
-			const auto rejectedConfig = sandbox / (profilePrefix + "config");
-			const auto rejectedData = sandbox / (profilePrefix + "data");
-			const auto rejectedCache = sandbox / (profilePrefix + "cache");
-			const auto rejectedLogs = sandbox / (profilePrefix + "logs");
-			const auto rejectedSettings = rejectedConfig / "vcmi" / "modSettings.json";
-			ASSERT_TRUE(fs::create_directories(rejectedSettings.parent_path()));
-			ASSERT_TRUE(fs::create_directories(rejectedLogs));
-			ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
-
-			JsonNode rejectedOriginal = secondOriginal;
-			JsonNode rejectedStaged = rejectedOriginal;
-			LanModSessionState::begin(rejectedStaged);
-			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
-			auto approvedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
-			ASSERT_EQ(approvedFingerprint.size(), 64U);
-			if(!silentPreview)
-				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
-			const std::string rejectedName = silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest";
-			LanModSessionState::setRejoinTarget(rejectedStaged,
-				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
-			const auto rejectedToken = LanRelaunchToken::generate();
-			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
-			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
-			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedOriginalBytes));
-			ASSERT_TRUE(LanModRecoveryJournal::persist(rejectedSettings, rejectedOriginalBytes));
-			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
-
-			pid_t silentPreviewPid = -1;
-			if(silentPreview)
-			{
-				silentPreviewPid = static_cast<pid_t>(std::stol(silentHostForPreview));
-				ASSERT_GT(silentPreviewPid, 1);
-				ASSERT_EQ(::kill(silentPreviewPid, SIGSTOP), 0);
-			}
-			const auto resumePreviewHost = vstd::makeScopeGuard([&]() { if(silentPreviewPid > 1) ::kill(silentPreviewPid, SIGCONT); });
-
-			pid_t rejectedPid = ::fork();
-			if(rejectedPid == 0)
-			{
-				if(::setpgid(0, 0) != 0)
-					::_exit(126);
-				::setenv("XDG_CONFIG_HOME", rejectedConfig.c_str(), 1);
-				::setenv("XDG_DATA_HOME", rejectedData.c_str(), 1);
-				::setenv("XDG_CACHE_HOME", rejectedCache.c_str(), 1);
-				::setenv("SDL_AUDIODRIVER", "dummy", 1);
-				::execl(executable.c_str(), executable.c_str(), "--nointro",
-					"--logLocation", rejectedLogs.c_str(), "--lan-relaunch-token", rejectedToken.c_str(),
-					static_cast<char *>(nullptr));
-				::_exit(127);
-			}
-			ASSERT_GT(rejectedPid, 0);
-			const auto stopRejected = vstd::makeScopeGuard([&]()
-			{
-				::kill(-rejectedPid, SIGKILL);
-				::kill(rejectedPid, SIGKILL);
-				int status = 0;
-				while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
-			});
-
-			bool rejectedRestored = false;
-			bool previewConnected = false;
-			bool previewTimedOut = false;
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 250 : 40);
-			while(std::chrono::steady_clock::now() < deadline)
-			{
-				network->getContext().restart();
-				network->getContext().run_for(std::chrono::milliseconds(250));
-				std::ifstream log(rejectedLogs / "VCMI_Client_log.txt");
-				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-				previewConnected = previewConnected || logText.find("Connection established") != std::string::npos;
-				previewTimedOut = previewTimedOut || logText.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
-				std::ifstream input(rejectedSettings, std::ios::binary);
-				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-				if(!bytes.empty())
-				{
-					const JsonNode state(bytes.data(), bytes.size(), "Rejected GUI LAN rejoin settings");
-					rejectedRestored = state["lanSession"].isNull()
-						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
-						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
-				}
-				if(rejectedRestored && previewConnected && (silentPreviewPid <= 1 || previewTimedOut))
-					break;
-			}
-			EXPECT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
-			EXPECT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
-			if(silentPreviewPid > 1)
-			{
-				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
-				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
-			}
-			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
-				<< rejectedName << " must not register before a valid preview response";
-		}
 
 		pid_t guiPid = ::fork();
 		if(guiPid == 0)
