@@ -6257,6 +6257,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			pid_t rejectedPid = ::fork();
 			if(rejectedPid == 0)
 			{
+				if(::setpgid(0, 0) != 0)
+					::_exit(126);
 				::setenv("XDG_CONFIG_HOME", rejectedConfig.c_str(), 1);
 				::setenv("XDG_DATA_HOME", rejectedData.c_str(), 1);
 				::setenv("XDG_CACHE_HOME", rejectedCache.c_str(), 1);
@@ -6269,6 +6271,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_GT(rejectedPid, 0);
 			const auto stopRejected = vstd::makeScopeGuard([&]()
 			{
+				::kill(-rejectedPid, SIGKILL);
 				::kill(rejectedPid, SIGKILL);
 				int status = 0;
 				while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
@@ -6305,6 +6308,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		pid_t guiPid = ::fork();
 		if(guiPid == 0)
 		{
+			if(::setpgid(0, 0) != 0)
+				::_exit(126);
 			::setenv("XDG_CONFIG_HOME", configRoot.c_str(), 1);
 			::setenv("XDG_DATA_HOME", firstDataHome.c_str(), 1);
 			::setenv("XDG_CACHE_HOME", firstCacheHome.c_str(), 1);
@@ -6315,8 +6320,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			::_exit(127);
 		}
 		ASSERT_GT(guiPid, 0);
+		const pid_t guiGroup = guiPid;
 		const auto stopClient = vstd::makeScopeGuard([&]()
 		{
+			// The restored client inherits the original process group.
+			::kill(-guiGroup, SIGKILL);
 			if(guiPid > 0)
 			{
 				::kill(guiPid, SIGKILL);
@@ -6330,6 +6338,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const pid_t child = ::fork();
 			if(child == 0)
 			{
+				if(::setpgid(0, 0) != 0)
+					::_exit(126);
 				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
 				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
 				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
@@ -6343,8 +6353,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		};
 		pid_t secondGuiPid = launchCachedGuest(secondToken);
 		ASSERT_GT(secondGuiPid, 0);
+		pid_t secondGuiGroup = secondGuiPid;
 		const auto stopSecondClient = vstd::makeScopeGuard([&]()
 		{
+			::kill(-secondGuiGroup, SIGKILL);
 			if(secondGuiPid > 0)
 			{
 				::kill(secondGuiPid, SIGKILL);
@@ -6482,6 +6494,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(waited, secondGuiPid);
 			secondGuiPid = -1;
 			ASSERT_TRUE(WIFSIGNALED(childStatus));
+			::kill(-secondGuiGroup, SIGKILL);
 
 			pid_t recoveryPid = ::fork();
 			if(recoveryPid == 0)
@@ -6563,6 +6576,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			fs::remove(secondLogs / "VCMI_Client_log.txt");
 			secondGuiPid = launchCachedGuest(repeatToken);
 			ASSERT_GT(secondGuiPid, 0);
+			secondGuiGroup = secondGuiPid;
 			const auto repeatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
 			while(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
 				secondGuiGuestName) <= joinsBefore && std::chrono::steady_clock::now() < repeatDeadline)
@@ -6868,53 +6882,64 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				pid = -1;
 			};
 			terminate(secondGuiPid);
+			const auto restartedLog = firstCacheHome / "vcmi" / "VCMI_Client_log.txt";
+			ASSERT_FALSE(fs::exists(restartedLog));
 			host.connection->close();
-			const auto lostHostDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
-			while(!restored(modSettings, original) && std::chrono::steady_clock::now() < lostHostDeadline)
+			bool originalExited = false;
+			int originalStatus = 0;
+			std::string restartedOutput;
+			std::string originalOutput;
+			const auto lostHostDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+			while(std::chrono::steady_clock::now() < lostHostDeadline)
 			{
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(100));
+				if(guiPid > 0 && ::waitpid(guiPid, &originalStatus, WNOHANG) == guiPid)
+				{
+					originalExited = true;
+					guiPid = -1;
+				}
+				std::ifstream previous(sandbox / "VCMI_Client_log.txt");
+				originalOutput.assign(std::istreambuf_iterator<char>(previous), std::istreambuf_iterator<char>());
+				std::ifstream restarted(restartedLog);
+				restartedOutput.assign(std::istreambuf_iterator<char>(restarted), std::istreambuf_iterator<char>());
+				if(originalExited && restored(modSettings, original)
+					&& originalOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
+					&& restartedOutput.find("Initialization of VCMI (together):") != std::string::npos)
+					break;
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			}
 			EXPECT_TRUE(restored(modSettings, original))
 				<< "Live GUI guest did not restore its personal preset after host transport loss in the lobby";
-			terminate(guiPid);
-			const auto launchRecovery = [&](const fs::path & profile) -> pid_t
+			EXPECT_TRUE(originalExited && WIFEXITED(originalStatus) && WEXITSTATUS(originalStatus) == 0)
+				<< "The old GUI client did not exit cleanly for the personal preset reload";
+			EXPECT_NE(originalOutput.find("Restarted client with personal mods, process ID:"), std::string::npos)
+				<< "The live client did not initiate its own personal-preset restart";
+			EXPECT_NE(restartedOutput.find("Initialization of VCMI (together):"), std::string::npos)
+				<< "The automatically restarted GUI did not finish loading the personal preset";
+			EXPECT_EQ(restartedOutput.find("Loading mod: OK (" + std::string(requiredMod) + ")"), std::string::npos);
+			EXPECT_EQ(restartedOutput.find("Loading mod: OK (" + cachedRootId + ")"), std::string::npos);
+
+			// Only the guest deliberately killed above needs a manual crash-recovery launch.
+			pid_t recoveredSecondPid = ::fork();
+			if(recoveredSecondPid == 0)
 			{
-				const pid_t child = ::fork();
-				if(child == 0)
-				{
-					if(::setenv("XDG_CONFIG_HOME", profile.c_str(), 1) != 0)
-						::_exit(126);
-					const auto & dataHome = profile == configRoot ? firstDataHome : secondDataHome;
-					const auto & cacheHome = profile == configRoot ? firstCacheHome : secondCacheHome;
-					::setenv("XDG_DATA_HOME", dataHome.c_str(), 1);
-					::setenv("XDG_CACHE_HOME", cacheHome.c_str(), 1);
-					::setenv("SDL_VIDEODRIVER", "dummy", 1);
-					::setenv("SDL_AUDIODRIVER", "dummy", 1);
-					::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
-						static_cast<char *>(nullptr));
-					::_exit(127);
-				}
-				return child;
-			};
-			pid_t recoveredFirstPid = launchRecovery(configRoot);
-			ASSERT_GT(recoveredFirstPid, 0);
-			const auto stopRecoveredFirst = vstd::makeScopeGuard([&](){ terminate(recoveredFirstPid); });
-			pid_t recoveredSecondPid = launchRecovery(secondConfigRoot);
+				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
+				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
+				::setenv("SDL_VIDEODRIVER", "dummy", 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
 			ASSERT_GT(recoveredSecondPid, 0);
 			const auto stopRecoveredSecond = vstd::makeScopeGuard([&](){ terminate(recoveredSecondPid); });
-			bool restoredFirst = false;
-			bool restoredSecond = false;
-			for(int attempt = 0; attempt < 120 && (!restoredFirst || !restoredSecond); ++attempt)
-			{
-				restoredFirst = restored(modSettings, original);
-				restoredSecond = restored(secondModSettings, secondOriginal);
-				if(!restoredFirst || !restoredSecond)
-					std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			}
-			EXPECT_TRUE(restoredFirst) << "First GUI client did not retain its restored personal preset";
-			EXPECT_TRUE(restoredSecond) << "Second crashed GUI client did not recover its distinct personal preset";
+			for(int attempt = 0; attempt < 120 && !restored(secondModSettings, secondOriginal); ++attempt)
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			EXPECT_TRUE(restored(modSettings, original)) << "First GUI client did not retain its restored personal preset";
+			EXPECT_TRUE(restored(secondModSettings, secondOriginal))
+				<< "Second crashed GUI client did not recover its distinct personal preset";
 			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
 				secondUserData, cachedRootId, cachedOffer->second.sha256))
 				<< "Crash recovery discarded a valid host package needed by the next LAN match";

@@ -1,2 +1,2 @@
-Checkpoint after cce51dcceff1e8e62eab6aeeea6c39a0dbde3029: fix proven Linux CI #47457656813 private isServerLocal() access in lobby disconnect visitor; validate full client and LAN tests.
+Checkpoint after 811d13e993cd96a3a14c2b464449664db7044279: compile the real SDL lobby-loss regression requiring automatic personal-preset relaunch without manual restart.
 Full-CTest: no
