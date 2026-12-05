@@ -5270,6 +5270,47 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto originalPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 					bothMissing, bothExpected, guestDataPaths.front());
 				EXPECT_TRUE(originalPlan.downloadOrUpdate.empty());
+
+				// Retry the rejected player after a fresh preview and selective cache refresh.
+				PreviewGuest refreshedPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(refreshedPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(refreshedPreview.error.empty()) << refreshedPreview.error;
+				const auto * refreshedLobby = dynamic_cast<LobbyModSyncPreview *>(refreshedPreview.response.get());
+				ASSERT_NE(refreshedLobby, nullptr);
+				ASSERT_TRUE(refreshedLobby->acceptingPlayers);
+				ASSERT_EQ(refreshedLobby->participantNames, updatedLobby->participantNames);
+				const auto refreshedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(refreshedLobby->mods, refreshedLobby->archives);
+				ASSERT_EQ(refreshedFingerprint, ModVerificationInfo::fingerprintLanHostOffer(updatedLobby->mods, updatedLobby->archives));
+				refreshedPreview.connection->close();
+
+				JoinGuest refreshedGuest;
+				refreshedGuest.playerName = staleGuest.playerName;
+				refreshedGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ refreshedFingerprint + ":00000000-0000-4000-8000-000000000019";
+				network->getContext().restart();
+				network->connectToRemote(refreshedGuest, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(refreshedGuest.joined) << refreshedGuest.error;
+				EXPECT_EQ(refreshedGuest.assignedHostId, originalHostId);
+				EXPECT_NE(refreshedGuest.assignedClientId, guest.assignedClientId);
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), refreshedGuest.playerName), 1);
+				refreshedGuest.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+
+				PreviewGuest afterRefreshDeparture(true);
+				network->getContext().restart();
+				network->connectToRemote(afterRefreshDeparture, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(afterRefreshDeparture.error.empty()) << afterRefreshDeparture.error;
+				const auto * afterDepartureLobby = dynamic_cast<LobbyModSyncPreview *>(afterRefreshDeparture.response.get());
+				ASSERT_NE(afterDepartureLobby, nullptr);
+				ASSERT_TRUE(afterDepartureLobby->acceptingPlayers);
+				ASSERT_EQ(afterDepartureLobby->participantNames, updatedLobby->participantNames);
+				afterRefreshDeparture.connection->close();
+				RecordProperty("refreshedLanOfferRejoin", "passed");
 				updatedPreview.connection->close();
 				// NetworkConnection reports cancelled reads through its listener.
 				network->getContext().restart();
