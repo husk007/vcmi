@@ -131,7 +131,7 @@ static std::string getJoinRoomErrorMessage(const GlobalLobbyRoom & roomDescripti
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel,
-	bool lanPreview, ModArchiveManifest hostArchives, std::function<void()> onDownload)
+	bool lanPreview, ModArchiveManifest hostArchives, std::function<void()> onDownload, std::function<void()> onRefresh)
 	: CWindowObject(BORDERED)
 	, onJoinCallback(onJoin)
 	, onCancelCallback(onCancel)
@@ -281,6 +281,17 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
 	}
+	// A blocked LAN room is a snapshot, not a permanent failure: seats and
+	// published packages can change while the player is looking at it.
+	if(onRefresh && !directJoinAllowed && !installedOnlyLanJoinAllowed
+		&& !cachedLanJoinPrepared && !buttonDownload)
+	{
+		buttonJoin->assignedKey = EShortcut::NONE;
+		buttonRefresh = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
+			CButton::tooltip(), std::move(onRefresh), EShortcut::GLOBAL_ACCEPT);
+		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
+			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRefreshButton"), 120);
+	}
 	if (!errorMessage.empty())
 	{
 		// The TCP lobby response already carries the host's active mod list.
@@ -357,7 +368,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	};
 
 	// Reserve the bottom row for Prepare host mods, outside the mod list's input area.
-	const int visibleModRows = buttonDownload ? 4 : 5;
+	const int visibleModRows = (buttonDownload || buttonRefresh) ? 4 : 5;
 	const int modListHeight = visibleModRows * 64;
 	modListBackground = std::make_shared<TransparentFilledRectangle>(Rect(178, 48, 220, modListHeight + 20), ColorRGBA(0, 0, 0, 64), ColorRGBA(64, 80, 128, 255), 1);
 	modList = std::make_shared<CListBox>(createModCardCallback, Point(180, 66), Point(0, 64), visibleModRows, modVerificationList.size(), 0, 1 | 4, Rect(200, 0, modListHeight, modListHeight));
@@ -375,6 +386,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		logGlobal->info("LAN mod preview awaiting explicit archive consent");
 	else if(cachedLanJoinPrepared)
 		logGlobal->info("LAN mod preview ready with approved cached archives");
+	else if(buttonRefresh)
+		logGlobal->info("LAN mod preview awaiting refresh");
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID)

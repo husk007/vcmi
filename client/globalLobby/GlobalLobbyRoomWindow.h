@@ -93,13 +93,15 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::shared_ptr<CButton> buttonClose;
 	std::shared_ptr<CButton> buttonDownload;
 	std::shared_ptr<CLabel> labelDownload;
+	std::shared_ptr<CButton> buttonRefresh;
 
 	void onJoin();
 	void onClose();
 
 public:
 	GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel = nullptr,
-		bool lanPreview = false, ModArchiveManifest hostArchives = {}, std::function<void()> onDownload = {});
+		bool lanPreview = false, ModArchiveManifest hostArchives = {}, std::function<void()> onDownload = {},
+		std::function<void()> onRefresh = {});
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
 	/// Complete an approved LAN join only if the fresh preview is compatible.
 	bool joinIfCompatible();

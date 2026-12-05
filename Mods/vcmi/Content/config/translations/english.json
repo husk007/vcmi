@@ -931,6 +931,7 @@
 	"vcmi.lobby.preview.lanArchiveDownloadDone": "Verified host packages are cached in LAN-only staging. Your personal mods are unchanged. Join remains unavailable if private mod versions conflict.",
 	"vcmi.lobby.preview.lanArchiveDownloadFailed": "Host mod download failed or was cancelled. Your personal mod installations and settings were not changed.",
 	"vcmi.lobby.preview.lanArchiveRefreshOffer": "Host mod download failed. Verified packages are kept and your personal mods are unchanged. Refresh the host's mod list?",
+	"vcmi.lobby.preview.lanRefreshButton": "Refresh lobby",
 	"vcmi.lobby.preview.lanArchiveCached": "cached",
 	"vcmi.lobby.preview.lanArchiveOffered": "on host",
 	"vcmi.lobby.preview.lanActionDisable": "disable for LAN",

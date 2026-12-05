@@ -1773,29 +1773,30 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 		{
 			CInfoWindow::showYesNoDialog(
 				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveRefreshOffer"), {},
-				[this]()
-				{
-					if(getState() != EClientState::NONE || networkConnection
-						|| !ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
-						return;
-					const auto address = serverHostname;
-					const auto port = serverPort;
-					const auto names = localPlayerNames;
-					ENGINE->windows().popWindows(1);
-					if(ENGINE->windows().topWindow<CSimpleJoinScreen>())
-						ENGINE->windows().popWindows(1);
-					logNetwork->info("Refreshing LAN mod preview after failed archive transfer");
-					// Use the normal direct-IP entry point: probe the capability again
-					// and never auto-join or reuse consent for a changed host offer.
-					CMainMenu::openLobby(screenType, false, names, ELoadMode::MULTI,
-						battleMode, false, address, port);
-				}, []() {});
+				[this]() { refreshLanLobbyPreview(); }, []() {});
 			logNetwork->info("LAN archive preview refresh offered");
 		}
 		else
 			CInfoWindow::showInfoDialog(
 				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
 	}
+}
+
+void CServerHandler::refreshLanLobbyPreview()
+{
+	if(!ENGINE || getState() != EClientState::NONE || networkConnection
+		|| !ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
+		return;
+	const auto address = serverHostname;
+	const auto port = serverPort;
+	const auto names = localPlayerNames;
+	ENGINE->windows().popWindows(1);
+	if(ENGINE->windows().topWindow<CSimpleJoinScreen>())
+		ENGINE->windows().popWindows(1);
+	logNetwork->info("Refreshing LAN lobby preview");
+	// Probe again and never auto-join or approve a changed host offer.
+	CMainMenu::openLobby(screenType, false, names, ELoadMode::MULTI,
+		battleMode, false, address, port);
 }
 
 void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
@@ -1946,7 +1947,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
 				}, []() {});
 			logGlobal->info("LAN archive trust dialog opened");
-		});
+		},
+		canPreviewLocalPreparation ? std::function<void()>([this]() { refreshLanLobbyPreview(); }) : std::function<void()>{});
 
 	// The player approved this LAN room before relaunch. The host may have changed.
 	// Continue only if the fresh preview permits joining without further changes.

@@ -148,6 +148,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	bool lanArchiveDownloading = false;
 	std::string lanArchiveRequestedHostOffer;
 	std::string lanArchiveApprovedHostOffer;
+	void refreshLanLobbyPreview();
 	void requestNextLanArchiveChunk();
 	void reportLanArchiveProgress();
 	void finishLanArchiveDownload(bool success, bool cancelledByPlayer = false, bool connectionLost = false);

@@ -6473,6 +6473,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto payloadBefore = hostPayloadBytes();
 				const auto previousRegistrations = host.observedGuestNames.size();
 				const auto portText = std::to_string(port);
+				// Start with an unpublished required root and refresh after publication.
+				const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+				ASSERT_NE(shareDirectory, nullptr);
+				ASSERT_TRUE(cachedRootId == "lan-ci-fixture" || cachedRootId == "lan-ci-extra");
+				const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+				const fs::path withdrawnShare = liveShare.string() + ".withdrawn";
+				const auto restoreWithdrawnShare = vstd::makeScopeGuard([&]()
+				{
+					if(fs::exists(withdrawnShare))
+					{
+						std::error_code error;
+						fs::rename(withdrawnShare, liveShare, error);
+						EXPECT_FALSE(error);
+					}
+				});
+				if(firstRound)
+				{
+					ASSERT_TRUE(fs::is_regular_file(liveShare));
+					ASSERT_FALSE(fs::exists(withdrawnShare));
+					fs::rename(liveShare, withdrawnShare);
+				}
 				pid_t freshPid = ::fork();
 				if(freshPid == 0)
 				{
@@ -6501,6 +6522,26 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						while(::waitpid(freshPid, &status, 0) == -1 && errno == EINTR) {}
 					}
 				});
+				const auto sendEnter = [&]()
+				{
+					const auto pidText = std::to_string(freshPid);
+					const pid_t inputPid = ::fork();
+					if(inputPid == 0)
+					{
+						::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+							"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+							"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+						::_exit(127);
+					}
+					if(inputPid < 0)
+						return false;
+					int inputStatus = 0;
+					pid_t waited;
+					do { waited = ::waitpid(inputPid, &inputStatus, 0); }
+					while(waited == -1 && errno == EINTR);
+					return waited == inputPid && WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0;
+				};
+				bool refreshedBlockedPreview = false;
 				bool previewOpened = false;
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
 				while(std::chrono::steady_clock::now() < deadline)
@@ -6515,6 +6556,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 					std::ifstream log(freshLogs / "VCMI_Client_log.txt");
 					const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+					if(firstRound && !refreshedBlockedPreview
+						&& logText.find("LAN mod preview awaiting refresh") != std::string::npos)
+					{
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						fs::rename(withdrawnShare, liveShare);
+						ASSERT_TRUE(sendEnter()) << "Unable to refresh the blocked LAN preview";
+						refreshedBlockedPreview = true;
+					}
 					if(logText.find(firstRound ? "LAN mod preview awaiting explicit archive consent"
 						: "LAN mod preview ready with approved cached archives") != std::string::npos)
 					{
@@ -6523,6 +6574,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 				}
 				ASSERT_TRUE(previewOpened) << "GUI guest did not reach the expected first/repeat preview";
+				if(firstRound)
+				{
+					ASSERT_TRUE(refreshedBlockedPreview);
+					RecordProperty("guiBlockedLobbyRefresh", "passed");
+				}
 				const auto idleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 				while(std::chrono::steady_clock::now() < idleUntil)
 				{
@@ -6549,26 +6605,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint), !firstRound);
 				ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 
-				// Enter opens consent on the first round and directly joins on the repeat.
-				const auto sendEnter = [&]()
-				{
-					const auto pidText = std::to_string(freshPid);
-					const pid_t inputPid = ::fork();
-					if(inputPid == 0)
-					{
-						::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
-							"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
-							"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
-						::_exit(127);
-					}
-					if(inputPid < 0)
-						return false;
-					int inputStatus = 0;
-					pid_t waited;
-					do { waited = ::waitpid(inputPid, &inputStatus, 0); }
-					while(waited == -1 && errno == EINTR);
-					return waited == inputPid && WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0;
-				};
 				ASSERT_TRUE(sendEnter()) << "Install xdotool for the isolated GUI acceptance test";
 				if(firstRound)
 				{
@@ -6598,23 +6634,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					// first archive request. The real server must deny the stale
 					// request. Restore the share, refresh via the GUI, and require
 					// a new consent before the normal first-download scenario.
-					const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
-					ASSERT_NE(shareDirectory, nullptr);
-					ASSERT_TRUE(cachedRootId == "lan-ci-fixture" || cachedRootId == "lan-ci-extra");
-					const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
-					const fs::path withdrawnShare = liveShare.string() + ".withdrawn";
 					ASSERT_TRUE(fs::is_regular_file(liveShare));
 					ASSERT_FALSE(fs::exists(withdrawnShare));
 					fs::rename(liveShare, withdrawnShare);
-					const auto restoreWithdrawnShare = vstd::makeScopeGuard([&]()
-					{
-						if(fs::exists(withdrawnShare))
-						{
-							std::error_code error;
-							fs::rename(withdrawnShare, liveShare, error);
-							EXPECT_FALSE(error);
-						}
-					});
 					const auto waitForLogAfter = [&](const std::string & marker, std::size_t offset)
 					{
 						const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
