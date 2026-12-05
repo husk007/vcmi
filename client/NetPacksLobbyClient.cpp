@@ -98,6 +98,7 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyClientConnected(LobbyClientCon
 			ENGINE->windows().createAndPushWindow<CLobbyScreen>(handler.screenType, hideScreen);
 		}
 		handler.setState(EClientState::LOBBY);
+		handler.setLanPeerReceiveTimeout(std::chrono::minutes(3));
 	}
 }
 
@@ -193,6 +194,14 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyRestartGame(LobbyRestartGame &
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareStartGame & pack)
 {
 	handler.logicConnection->enterLobbyConnectionMode();
+	// Host map generation can temporarily suspend its normal heartbeat loop.
+	handler.setLanPeerReceiveTimeout(std::chrono::minutes(10));
+}
+
+void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyShowMessage(LobbyShowMessage &)
+{
+	if(handler.getState() == EClientState::LOBBY)
+		handler.setLanPeerReceiveTimeout(std::chrono::minutes(3));
 }
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyStartGame(LobbyStartGame & pack)

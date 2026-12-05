@@ -1,1 +1,3 @@
-Checkpoint: real GUI silent-host recovery fixture; previous validated HEAD 51fb15c55a24682e67d5a44c70ed2ebafb47ac54
+2026-12-05
+Base: 232d80326d122025b2fb5452833fd6d2152c4449
+Validate registered direct LAN lobby inactivity recovery and extended loading grace; real GUI test remains opt-in with licensed assets.

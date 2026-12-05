@@ -151,6 +151,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	void reportLanArchiveProgress();
 	void finishLanArchiveDownload(bool success, bool cancelledByPlayer = false, bool connectionLost = false);
 	void finishCancelledRemoteJoin();
+	void setLanPeerReceiveTimeout(std::chrono::minutes timeout);
 
 	void threadRunNetwork();
 	void waitForServerShutdown();

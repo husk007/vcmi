@@ -285,6 +285,9 @@ def run(args: argparse.Namespace) -> int:
                     if args.lobby_only:
                         print("Live host loss in the registered lobby and personal-preset rollback "
                               "were checked without starting gameplay.")
+                        if args.silent_host:
+                            print("The live guest recovered after a native TCP receive timeout while "
+                                  "the isolated host remained alive.")
                     elif args.silent_host:
                         print("Both GUI guests completed their first turn, detected the silent "
                               "host, and restored their own presets without closing the host.")
@@ -1062,8 +1065,9 @@ def main() -> int:
                                "Maps/*.h3m or *.vmap (>=3 human slots)")
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
-    gui_mode.add_argument("--silent-host", action="store_true",
-                          help="pause the isolated Linux host after day one and require TCP timeout recovery")
+    parser.add_argument("--silent-host", action="store_true",
+                        help="pause the isolated Linux host after day one, or in the registered lobby "
+                             "with --lobby-only, and require TCP timeout recovery")
     parser.add_argument("--timeout", type=int, default=900,
                         help="maximum seconds for the vcmitest run (default: 900)")
     parser.add_argument("--keep", action="store_true",
@@ -1113,6 +1117,8 @@ def main() -> int:
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active without force-stop")
+    if args.silent_host and args.start_map:
+        parser.error("--silent-host requires the generated map or --lobby-only")
     if (args.lobby_only or args.silent_host) and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--lobby-only and --silent-host require automated desktop GUI acceptance")

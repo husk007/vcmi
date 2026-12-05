@@ -830,6 +830,13 @@ void CServerHandler::enableLagCompensation(bool on)
 		networkLagCompensator.reset();
 }
 
+void CServerHandler::setLanPeerReceiveTimeout(std::chrono::minutes timeout)
+{
+	if(networkConnection && !isServerLocal() && serverMode == EServerMode::LOCAL
+		&& loadMode == ELoadMode::MULTI && !hotseatMode && !lanArchiveDownloading)
+		networkConnection->setReceiveTimeout(timeout);
+}
+
 void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 {
 	if(GAME->mainmenu())
@@ -874,11 +881,8 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 	// After everything initialized we can accept CPackToClient netpacks
 	setState(EClientState::GAMEPLAY);
 
-	// A direct LAN guest must recover its personal preset even if the peer
-	// stops sending data without closing TCP. Do not time out map loading.
-	if(networkConnection && isGuest() && !isServerLocal() && serverMode == EServerMode::LOCAL
-		&& loadMode == ELoadMode::MULTI && !hotseatMode)
-		networkConnection->setReceiveTimeout(std::chrono::minutes(3));
+	// The transport owner need not be the current lobby host after a host-role change.
+	setLanPeerReceiveTimeout(std::chrono::minutes(3));
 }
 
 void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victory, const StatisticDataSet & statistic)
@@ -1032,8 +1036,7 @@ void CServerHandler::restartGameplay()
 {
 	// Before the windows are destroyed, so that they do not send actions for the game being discarded
 	setState(EClientState::LOBBY);
-	if(networkConnection)
-		networkConnection->setReceiveTimeout(std::chrono::milliseconds(0));
+	setLanPeerReceiveTimeout(std::chrono::minutes(3));
 	client->finishGameplay();
 	client->endGame();
 	client.reset();

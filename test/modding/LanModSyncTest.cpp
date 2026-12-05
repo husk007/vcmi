@@ -6980,12 +6980,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			terminate(secondGuiPid);
 			const auto restartedLog = firstCacheHome / "vcmi" / "VCMI_Client_log.txt";
 			ASSERT_FALSE(fs::exists(restartedLog));
-			host.connection->close();
+			// A paused server keeps TCP open: the production lobby timeout must
+			// initiate recovery without a FIN or an explicit disconnect packet.
+			pid_t silentLobbyPid = -1;
+			if(const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID"))
+			{
+				silentLobbyPid = static_cast<pid_t>(std::stol(silentHost));
+				ASSERT_GT(silentLobbyPid, 1);
+				ASSERT_EQ(::kill(silentLobbyPid, SIGSTOP), 0);
+			}
+			else
+				host.connection->close();
+			const auto resumeLobbyHost = vstd::makeScopeGuard([&](){ if(silentLobbyPid > 1) ::kill(silentLobbyPid, SIGCONT); });
 			bool originalExited = false;
 			int originalStatus = 0;
 			std::string restartedOutput;
 			std::string originalOutput;
-			const auto lostHostDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+			const auto lostHostDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentLobbyPid > 1 ? 250 : 90);
 			while(std::chrono::steady_clock::now() < lostHostDeadline)
 			{
 				network->getContext().restart();
@@ -7007,6 +7018,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			EXPECT_TRUE(restored(modSettings, original))
 				<< "Live GUI guest did not restore its personal preset after host transport loss in the lobby";
+			if(silentLobbyPid > 1)
+			{
+				EXPECT_NE(originalOutput.find("TCP receive inactivity timeout; closing connection"), std::string::npos)
+					<< "Lobby rollback must be triggered by receive inactivity, not TCP closure";
+				EXPECT_EQ(::kill(silentLobbyPid, 0), 0);
+			}
 			EXPECT_TRUE(originalExited && WIFEXITED(originalStatus) && WEXITSTATUS(originalStatus) == 0)
 				<< "The old GUI client did not exit cleanly for the personal preset reload";
 			EXPECT_NE(originalOutput.find("Restarted client with personal mods, process ID:"), std::string::npos)
