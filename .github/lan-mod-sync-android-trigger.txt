@@ -1,1 +1,1 @@
-Checkpoint after 592a05ff6f0a5607a0f69a4a0382dc76dbb8dba1: compile the platform-aware personal preset reload on cancelled/failed automatic LAN rejoin.
+Checkpoint after 2bdb6e55496f0ff961ac469de81c86f27e29e895: build Android with validated lobby disconnect fixes and device-side personal preset relaunch evidence for M5.

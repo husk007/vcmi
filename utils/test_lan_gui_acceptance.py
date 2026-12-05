@@ -483,6 +483,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             first_payload += f"LAN archive payload: root={root} sha256={digest} bytes={chunk}\n"
             remaining -= chunk
         pulled = []
+        guest_pid = "101"
+        helper_log = ""
 
         def fake_adb(command, **kwargs):
             self.assertEqual(command[:2], ["adb", "-s"])
@@ -495,6 +497,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 path = args[1].removeprefix(ANDROID_ACCEPTANCE_DATA + "/")
                 pulled.append(path)
                 shutil.copyfile(source / path, args[2])
+            elif args == ["shell", "pidof", "is.xyz.vcmi.lanacceptance"]:
+                self.assertEqual(command[2], "guest-device")
+                output = guest_pid + "\n"
+            elif args == ["logcat", "-d", "-s", "VCMILanRelaunch:I"]:
+                self.assertEqual(command[2], "guest-device")
+                output = helper_log
             elif args[:3] == ["shell", "ls", "-1a"]:
                 output = "\n".join(p.name for p in (source / "Mods").iterdir())
             elif args[0] == "shell" and args[1].startswith("if [ -e "):
@@ -575,7 +583,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("loss-active")
             host_log.write_text(offer + "Player red will be lead by human\n")
             guest_log.write_text("Player blue will be lead by human\n")
-            self.assertTrue(capture("loss-active")["temporary_preset_active"])
+            helper_log = "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
+            active = capture("loss-active")
+            self.assertTrue(active["temporary_preset_active"])
+            self.assertEqual(active["guest_game_pid"], 101)
             with self.assertRaisesRegex(ValueError, "temporary LAN session"):
                 capture("loss-restored")
             settings_path.write_text(original)
@@ -584,7 +595,20 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cache does not match"):
                 capture("loss-restored")
             cached.write_bytes(cache_bytes)
-            self.assertTrue(capture("loss-restored")["preset_restored"])
+            with self.assertRaisesRegex(ValueError, "has not restarted"):
+                capture("loss-restored")
+            guest_pid = "102"
+            with self.assertRaisesRegex(ValueError, "missing fresh Android"):
+                capture("loss-restored")
+            helper_log += "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
+            with self.assertRaisesRegex(ValueError, "fresh personal-preset client"):
+                capture("loss-restored")
+            guest_log.write_text("Initialization of VCMI (together): 1234 ms\n")
+            restored = capture("loss-restored")
+            self.assertTrue(restored["preset_restored"])
+            self.assertTrue(restored["personal_relaunch_helper_observed"])
+            self.assertTrue(restored["personal_client_initialized"])
+            self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (101, 102))
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
         self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
                             for path in pulled))

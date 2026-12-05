@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.util.Log;
 
 /**
  * Runs in its own process, ends the game process and starts the game again.
@@ -36,6 +37,8 @@ public class ActivityLanRelaunch extends Activity
             if (token != null && !token.isEmpty())
                 game.putExtra(VcmiSDLActivity.EXTRA_LAN_RELAUNCH_TOKEN, token);
             startActivity(game);
+            if (gamePid > 0 && (token == null || token.isEmpty()))
+                Log.i("VCMILanRelaunch", "Personal preset relaunch started for game PID " + gamePid);
             finish();
             Runtime.getRuntime().exit(0);
         }, GAME_EXIT_DELAY_MS);

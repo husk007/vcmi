@@ -577,8 +577,9 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "For machine-checked evidence of gameplay interruption, restart both clients normally\n"
         "after the repeat capture, join and start a third match, then capture loss-active\n"
         "before interrupting the host. Once the guest has returned to its personal mods,\n"
-        "capture loss-restored. Observe the actual interruption and automatic relaunch;\n"
-        "the snapshots alone do not prove the cause of the restoration.\n",
+        "capture loss-restored without manually reopening the guest. The verifier requires\n"
+        "a new game PID, a fresh Android relaunch-helper event for the old PID and a\n"
+        "completed native initialization log. Still observe the actual host interruption.\n",
         encoding="utf-8")
     return evidence
 
@@ -683,6 +684,19 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         if adb(serial, "get-state").strip() != "device":
             raise ValueError(f"ADB device not ready: {serial}")
 
+    def guest_process():
+        pid = adb(guest_serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip()
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            raise ValueError("expected one running Android guest game process")
+        return int(pid)
+
+    def relaunch_log():
+        return adb(guest_serial, "logcat", "-d", "-s", "VCMILanRelaunch:I")
+
+    def relaunch_events(log, pid):
+        marker = f"Personal preset relaunch started for game PID {pid}"
+        return sum(line.rstrip().endswith(marker) for line in log.splitlines())
+
     # The guest can relaunch when returning to its personal mods, replacing its
     # gameplay log. Capture both clients while the result screens are still open,
     # before checking restoration in the separate first/repeat checkpoints.
@@ -775,13 +789,39 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     raise ValueError("connection-loss match requires distinct human colors")
                 if read_host_payload_bytes(stage / "host.log", digest, root) != 0:
                     raise ValueError("connection-loss match must reuse the verified archive")
+                guest_pid = guest_process()
+                before = relaunch_log()
+                (stage / "guest-relaunch.log").write_text(before, encoding="utf-8")
                 evidence = {"phase": phase, "temporary_preset_active": True,
                             "host_color": colors[0], "guest_color": colors[1],
-                            "host_payload_bytes": 0, "sha256": actual, "bytes": size}
+                            "host_payload_bytes": 0, "sha256": actual, "bytes": size,
+                            "guest_game_pid": guest_pid}
             elif phase == "loss-restored":
+                active = workspace / "loss-active"
+                previous = json.loads((active / "evidence.json").read_text(encoding="utf-8"))
+                old_pid = previous["guest_game_pid"]
+                new_pid = guest_process()
+                if new_pid == old_pid:
+                    raise ValueError("guest game process has not restarted")
+                before = (active / "guest-relaunch.log").read_text(encoding="utf-8")
+                after = relaunch_log()
+                if relaunch_events(after, old_pid) <= relaunch_events(before, old_pid):
+                    raise ValueError("missing fresh Android personal-preset relaunch event for the old game PID")
+                (stage / "guest-relaunch.log").write_text(after, encoding="utf-8")
+                pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
+                log = (stage / "guest.log").read_text(encoding="utf-8", errors="replace")
+                if ("Initialization of VCMI (together):" not in log
+                        or "Rejoining selected LAN host after mod preset relaunch" in log
+                        or re.search(r"Player [^\r\n]+? will be lead by human\b", log)):
+                    raise ValueError("wait for a fresh personal-preset client initialization")
+                if guest_process() != new_pid:
+                    raise ValueError("guest game process changed during evidence capture")
                 evidence = {"phase": phase, "preset_restored": True,
                             "sha256": actual, "bytes": size,
-                            "prior_active_match_captured": True}
+                            "prior_active_match_captured": True,
+                            "old_guest_game_pid": old_pid, "guest_game_pid": new_pid,
+                            "personal_relaunch_helper_observed": True,
+                            "personal_client_initialized": True}
             else:
                 evidence = None
             if evidence is not None:
