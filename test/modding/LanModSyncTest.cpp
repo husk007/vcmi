@@ -2904,6 +2904,34 @@ TEST(LanModSyncTest, RestoredPersonalPresetRestartDoesNotPassLanRejoinToken)
 }
 #endif
 
+#if !defined(VCMI_MOBILE) && !defined(_WIN32)
+TEST(LanModSyncTest, ControlledDesktopRelaunchKeepsExplicitAutoSkip)
+{
+	namespace fs = std::filesystem;
+	const auto directory = fs::temp_directory_path() / ("vcmi-lan-autoskip-" + LanRelaunchToken::generate());
+	ASSERT_TRUE(fs::create_directories(directory));
+	const auto cleanup = vstd::makeScopeGuard([&]()
+	{
+		std::error_code ignored;
+		fs::remove_all(directory, ignored);
+	});
+	const auto executable = directory / "check-arguments.sh";
+	{
+		std::ofstream script(executable);
+		ASSERT_TRUE(script.good());
+		script << "#!/bin/sh\n[ \"$#\" -eq 3 ] && [ \"$1\" = --lan-relaunch-token ] "
+			"&& [ \"$2\" = " << std::string(64, 'a') << " ] && [ \"$3\" = --autoSkip ]\n";
+	}
+	fs::permissions(executable, fs::perms::owner_exec, fs::perm_options::add);
+	const auto pid = LanRelaunchProcess::spawnWithRollback(executable,
+		[](){ return std::string(64, 'a'); }, [](){}, true);
+	int status = 0;
+	ASSERT_EQ(::waitpid(static_cast<pid_t>(pid), &status, 0), static_cast<pid_t>(pid));
+	ASSERT_TRUE(WIFEXITED(status));
+	EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+#endif
+
 #ifndef VCMI_MOBILE
 TEST(LanModSyncTest, DesktopRelaunchResolvesActualExecutablePath)
 {
@@ -6140,12 +6168,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 		// A second desktop process must connect to the same live host at the
 		// same time, but with its own durable LAN preset and one-shot token.
-		const std::string secondGuiGuestName = "LAN GUI second guest";
+		std::string secondGuiGuestName;
+		pid_t secondGuiGroup = -1;
+		const auto stopSecondClient = vstd::makeScopeGuard([&]()
+		{
+			if(secondGuiGroup > 0)
+				::kill(-secondGuiGroup, SIGKILL);
+		});
 		const auto secondConfigRoot = sandbox / "second-config";
 		const auto secondModSettings = secondConfigRoot / "vcmi" / "modSettings.json";
-		const auto secondLogs = sandbox / "second-logs";
 		ASSERT_TRUE(fs::create_directories(secondModSettings.parent_path()));
-		ASSERT_TRUE(fs::create_directories(secondLogs));
 
 		// Give each real GUI process an independent user-data and cache root.
 		// Only locally owned game resources are linked; installed fixture mods
@@ -6155,6 +6187,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto secondDataHome = sandbox / "second-data";
 		const auto firstCacheHome = sandbox / "first-cache";
 		const auto secondCacheHome = sandbox / "second-cache";
+		const auto secondLogs = secondCacheHome / "vcmi";
 		const char * secondRequiredMod = std::getenv("VCMI_LAN_TEST_SECOND_MOD");
 		ASSERT_NE(secondRequiredMod, nullptr);
 		ASSERT_NE(secondSubmod, nullptr);
@@ -6202,16 +6235,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_FALSE(fs::exists(secondDataHome / "vcmi" / "Mods" / cachedRootId));
 		ASSERT_NE(fs::canonical(firstDataHome), fs::canonical(secondDataHome));
 
-		// Join from an empty cache, then reuse the same restored GUI profile and host offer.
+		const auto cachedOffer = syncedMods->archives.find(cachedRootId);
+		ASSERT_NE(cachedOffer, syncedMods->archives.end());
+		const auto secondUserData = secondDataHome / "vcmi";
+		JsonNode secondOriginal = original;
+		secondOriginal["activePreset"].String() = "second-personal";
+		secondOriginal["presets"]["second-personal"] = secondOriginal["presets"]["personal"];
+		const std::string secondOriginalBytes = secondOriginal.toCompactString();
+
+		// The second gameplay client must obtain its own archive via the production
+		// consent UI, recover after a crash, and rejoin without test-side staging.
 		{
-			const auto freshConfig = sandbox / "fresh-preview-config";
-			const auto freshData = sandbox / "fresh-preview-data";
-			const auto freshCache = sandbox / "fresh-preview-cache";
-			const auto freshSettings = freshConfig / "vcmi" / "modSettings.json";
-			const auto freshUserData = freshData / "vcmi";
-			ASSERT_TRUE(fs::create_directories(freshSettings.parent_path()));
-			ASSERT_NO_THROW(stageIsolatedGuestData(freshData, false));
-			ASSERT_TRUE(AtomicModSettings::replace(freshSettings, originalBytes));
+			const auto & freshConfig = secondConfigRoot;
+			const auto & freshData = secondDataHome;
+			const auto & freshCache = secondCacheHome;
+			const auto & freshSettings = secondModSettings;
+			const auto & freshUserData = secondUserData;
+			ASSERT_TRUE(AtomicModSettings::replace(freshSettings, secondOriginalBytes));
 			ASSERT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
 			ASSERT_FALSE(fs::exists(freshUserData / "lan-mod-archives"));
 			const auto fingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
@@ -6240,10 +6280,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				return total;
 			};
 
+			std::optional<fs::file_time_type> firstArchiveWriteTime;
 			for(bool firstRound : {true, false})
 			{
 				const auto freshLogs = sandbox / (firstRound ? "fresh-preview-logs" : "repeat-preview-logs");
 				ASSERT_TRUE(fs::create_directories(freshLogs));
+				fs::remove(secondLogs / "VCMI_Client_log.txt");
 				const auto payloadBefore = hostPayloadBytes();
 				const auto previousRegistrations = host.observedGuestNames.size();
 				const auto portText = std::to_string(port);
@@ -6256,7 +6298,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					::setenv("XDG_DATA_HOME", freshData.c_str(), 1);
 					::setenv("XDG_CACHE_HOME", freshCache.c_str(), 1);
 					::setenv("SDL_AUDIODRIVER", "dummy", 1);
-					::execl(executable.c_str(), executable.c_str(), "--nointro",
+					::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
 						"--logLocation", freshLogs.c_str(), "--lan-preview-host", hostAddress.c_str(),
 						"--lan-preview-port", portText.c_str(), static_cast<char *>(nullptr));
 					::_exit(127);
@@ -6265,6 +6307,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const pid_t freshGroup = freshPid;
 				const auto stopFresh = vstd::makeScopeGuard([&]()
 				{
+					if(secondGuiGroup == freshGroup)
+						return; // The repeat client remains registered for gameplay.
 					::kill(-freshGroup, SIGKILL);
 					if(freshPid > 0)
 					{
@@ -6311,8 +6355,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(bytes.empty());
 				const JsonNode actual(bytes.data(), bytes.size(), "Fresh GUI LAN preview settings");
 				EXPECT_TRUE(actual["lanSession"].isNull());
-				EXPECT_EQ(actual["activePreset"].String(), original["activePreset"].String());
-				EXPECT_EQ(actual["presets"].toCompactString(), original["presets"].toCompactString());
+				EXPECT_EQ(actual["activePreset"].String(), secondOriginal["activePreset"].String());
+				EXPECT_EQ(actual["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
 				EXPECT_EQ(host.observedGuestNames.size(), previousRegistrations);
 				EXPECT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
 				EXPECT_FALSE(fs::exists(freshCache / "vcmi" / "lan-mod-incoming"));
@@ -6407,6 +6451,22 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_TRUE(joinedState["presets"][LanModSessionState::temporaryPresetName()]["settings"][cachedRootId][cachedSubmodSetting].Bool());
 				EXPECT_TRUE(joinedState["lanSession"]["relaunchToken"].isNull());
 
+				const auto verifiedArchive = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+					syncedMods->archives.at(cachedRootId).sha256);
+				ASSERT_TRUE(verifiedArchive);
+				if(!firstRound)
+				{
+					ASSERT_TRUE(firstArchiveWriteTime.has_value());
+					EXPECT_EQ(fs::last_write_time(*verifiedArchive), *firstArchiveWriteTime);
+					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + 1);
+					secondGuiGuestName = host.observedGuestNames.back();
+					ASSERT_FALSE(secondGuiGuestName.empty());
+					ASSERT_NE(secondGuiGuestName, guiGuestName);
+					secondGuiGroup = freshGroup;
+					continue;
+				}
+				firstArchiveWriteTime = fs::last_write_time(*verifiedArchive);
+
 				// Release the seat, then let an ordinary startup recover this exact profile.
 				ASSERT_EQ(::kill(-freshGroup, SIGKILL), 0);
 				const pid_t recoveredPid = ::fork();
@@ -6439,8 +6499,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						continue;
 					const JsonNode recovered(recoveredBytes.data(), recoveredBytes.size(), "Fresh GUI recovered settings");
 					freshRestored = recovered["lanSession"].isNull()
-						&& recovered["activePreset"].String() == original["activePreset"].String()
-						&& recovered["presets"].toCompactString() == original["presets"].toCompactString();
+						&& recovered["activePreset"].String() == secondOriginal["activePreset"].String()
+						&& recovered["presets"].toCompactString() == secondOriginal["presets"].toCompactString();
 					if(freshRestored)
 						break;
 				}
@@ -6451,108 +6511,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			RecordProperty("guiFirstAndRepeatArchivePayload", "passed");
 		}
-
-		// Populate the second desktop's own cache over the live host TCP connection,
-		// not by copying the publisher's local ZIP into the guest.
-		const auto cachedOffer = syncedMods->archives.find(cachedRootId);
-		ASSERT_NE(cachedOffer, syncedMods->archives.end());
-		const auto secondUserData = secondDataHome / "vcmi";
-		const ModListVerificationStatus absentFromSecondGuest = {
-			{cachedRootId, ModVerificationStatus::NOT_INSTALLED},
-			{cachedSubmodId, ModVerificationStatus::NOT_INSTALLED}
-		};
-		const ModArchiveHashes expectedCachedRoot = {{cachedRootId, cachedOffer->second.sha256}};
-		const auto uncachedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
-			absentFromSecondGuest, expectedCachedRoot, secondUserData);
-		ASSERT_TRUE(uncachedPlan.downloadOrUpdate.contains(cachedRootId));
-		ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(
-			secondUserData, cachedRootId, cachedOffer->second.sha256));
-		{
-			JoinGuest desktopTransfer;
-			desktopTransfer.archiveOnly = true;
-			desktopTransfer.uuid = "00000000-0000-4000-8000-000000000007";
-			const auto closeTransfer = vstd::makeScopeGuard([&]()
-			{
-				if(desktopTransfer.connection)
-				{
-					desktopTransfer.connection->close();
-					network->getContext().restart();
-					network->getContext().run_for(std::chrono::milliseconds(250));
-				}
-			});
-			network->getContext().restart();
-			network->connectToRemote(desktopTransfer, hostAddress, static_cast<std::uint16_t>(port));
-			network->getContext().run_for(std::chrono::seconds(4));
-			ASSERT_TRUE(desktopTransfer.joined) << desktopTransfer.error;
-			const auto & offer = cachedOffer->second;
-			const auto receivedZip = sandbox / "second-guest-download.zip";
-			std::ofstream output(receivedZip, std::ios::binary);
-			ASSERT_TRUE(output.good());
-			std::uint64_t received = 0;
-			while(received < offer.bytes)
-			{
-				LobbyQueryLanModArchiveChunk request;
-				request.rootId = cachedRootId;
-				request.sha256 = offer.sha256;
-				request.offset = static_cast<std::int64_t>(received);
-				desktopTransfer.peer->sendPack(request);
-				network->getContext().restart();
-				network->getContext().run_for(std::chrono::seconds(2));
-				ASSERT_NE(desktopTransfer.archiveChunk, nullptr);
-				const auto & chunk = *desktopTransfer.archiveChunk;
-				ASSERT_TRUE(chunk.granted);
-				ASSERT_EQ(chunk.rootId, cachedRootId);
-				ASSERT_EQ(chunk.sha256, offer.sha256);
-				ASSERT_EQ(chunk.offset, received);
-				ASSERT_EQ(chunk.totalBytes, offer.bytes);
-				ASSERT_FALSE(chunk.data.empty());
-				ASSERT_LE(chunk.data.size(), 64U * 1024U);
-				ASSERT_LE(chunk.data.size(), offer.bytes - received);
-				output.write(chunk.data.data(), static_cast<std::streamsize>(chunk.data.size()));
-				ASSERT_TRUE(output.good());
-				received += chunk.data.size();
-				desktopTransfer.archiveChunk.reset();
-			}
-			output.close();
-			ASSERT_TRUE(output.good());
-			ASSERT_EQ(received, offer.bytes);
-			ASSERT_GT(received, 64U * 1024U);
-			ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
-				secondUserData, cachedRootId, offer.sha256, receivedZip));
-			ASSERT_TRUE(fs::remove(receivedZip));
-		}
-		const auto cachedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
-			absentFromSecondGuest, syncedMods->archives, secondUserData);
-		ASSERT_EQ(cachedAvailability.at(cachedRootId), LanArchivePreviewState::VERIFIED_IN_CACHE);
-		EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
-			cachedAvailability, syncedMods->archives), 0U);
-		const auto secondCachePlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
-			absentFromSecondGuest, expectedCachedRoot, secondUserData);
-		ASSERT_TRUE(secondCachePlan.downloadOrUpdate.empty());
-		ASSERT_TRUE(secondCachePlan.reuseCachedArchive.contains(cachedRootId));
-
-		ASSERT_EQ(secondCachePlan.reuseCachedArchive.size(), 1U);
-		ASSERT_TRUE(secondCachePlan.activate.contains(cachedSubmodId));
-		ModSyncPlan secondInstalled = installed;
-		secondInstalled.activate.insert(secondCachePlan.activate.begin(), secondCachePlan.activate.end());
-
-		JsonNode secondOriginal = original;
-		secondOriginal["activePreset"].String() = "second-personal";
-		secondOriginal["presets"]["second-personal"] = secondOriginal["presets"]["personal"];
-		JsonNode secondStaged = secondOriginal;
-		LanModSessionState::begin(secondStaged);
-		LanModSessionState::applyInstalledOnlyPlan(secondStaged, secondInstalled);
-		LanModSessionState::setStagedMods(secondStaged, expectedCachedRoot);
-		LanModSessionState::setRejoinTarget(secondStaged,
-			{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
-				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)});
-		const std::string secondToken = LanRelaunchToken::generate();
-		LanModSessionState::prepareControlledRelaunch(secondStaged, secondToken);
-		ASSERT_NE(secondToken, token);
-		const std::string secondOriginalBytes = secondOriginal.toCompactString();
-		ASSERT_TRUE(AtomicModSettings::replace(secondModSettings, secondOriginalBytes));
-		ASSERT_TRUE(LanModRecoveryJournal::persist(secondModSettings, secondOriginalBytes));
-		ASSERT_TRUE(AtomicModSettings::replace(secondModSettings, secondStaged.toCompactString()));
 
 		// Exercise the real post-relaunch compatibility gate before the two
 		// successful joins. The approved offer represents a different manifest
@@ -6688,38 +6646,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				guiPid = -1;
 			}
 		});
-		const auto launchCachedGuest = [&](const std::string & relaunchToken) -> pid_t
-		{
-			const pid_t child = ::fork();
-			if(child == 0)
-			{
-				if(::setpgid(0, 0) != 0)
-					::_exit(126);
-				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
-				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
-				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
-				::setenv("SDL_AUDIODRIVER", "dummy", 1);
-				::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
-					"--logLocation", secondLogs.c_str(), "--lan-relaunch-token", relaunchToken.c_str(),
-					static_cast<char *>(nullptr));
-				::_exit(127);
-			}
-			return child;
-		};
-		pid_t secondGuiPid = launchCachedGuest(secondToken);
-		ASSERT_GT(secondGuiPid, 0);
-		pid_t secondGuiGroup = secondGuiPid;
-		const auto stopSecondClient = vstd::makeScopeGuard([&]()
-		{
-			::kill(-secondGuiGroup, SIGKILL);
-			if(secondGuiPid > 0)
-			{
-				::kill(secondGuiPid, SIGKILL);
-				int status = 0;
-				while(::waitpid(secondGuiPid, &status, 0) == -1 && errno == EINTR) {}
-				secondGuiPid = -1;
-			}
-		});
 		bool guiJoined = false;
 		bool secondGuiJoined = false;
 		for(int attempt = 0; attempt < 120 && (!guiJoined || !secondGuiJoined); ++attempt)
@@ -6736,11 +6662,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				guiPid = -1;
 				break;
 			}
-			if(!secondGuiJoined && ::waitpid(secondGuiPid, &status, WNOHANG) == secondGuiPid)
-			{
-				secondGuiPid = -1;
+			if(!secondGuiJoined && ::kill(-secondGuiGroup, 0) != 0)
 				break;
-			}
 		}
 		if(!guiJoined)
 		{
@@ -6824,131 +6747,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				return false; // The recovery process may be replacing the settings file.
 			}
 		};
-
-		// Before starting gameplay, exercise a second session on the same host
-		// using the cached guest's actual data/config directories. Its first
-		// process is killed, a normal startup recovers the personal preset,
-		// and a fresh one-shot token resumes the unchanged host offer.
-		if(guiJoined && secondGuiJoined && std::getenv("VCMI_LAN_TEST_START_MAP"))
-		{
-			const auto archiveBefore = LanModArchiveCache::findVerifiedArchive(
-				secondUserData, cachedRootId, cachedOffer->second.sha256);
-			ASSERT_TRUE(archiveBefore);
-			const auto archiveWriteTime = fs::last_write_time(*archiveBefore);
-			const auto joinsBefore = std::count(host.observedGuestNames.begin(),
-				host.observedGuestNames.end(), secondGuiGuestName);
-
-			::kill(secondGuiPid, SIGKILL);
-			int childStatus = 0;
-			pid_t waited;
-			do
-			{
-				waited = ::waitpid(secondGuiPid, &childStatus, 0);
-			}
-			while(waited == -1 && errno == EINTR);
-			ASSERT_EQ(waited, secondGuiPid);
-			secondGuiPid = -1;
-			ASSERT_TRUE(WIFSIGNALED(childStatus));
-			::kill(-secondGuiGroup, SIGKILL);
-
-			pid_t recoveryPid = ::fork();
-			if(recoveryPid == 0)
-			{
-				::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
-				::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
-				::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
-				::setenv("SDL_VIDEODRIVER", "dummy", 1);
-				::setenv("SDL_AUDIODRIVER", "dummy", 1);
-				::execl(executable.c_str(), executable.c_str(), "--headless", "--nointro",
-					static_cast<char *>(nullptr));
-				::_exit(127);
-			}
-			ASSERT_GT(recoveryPid, 0);
-			const auto stopRecovery = vstd::makeScopeGuard([&]()
-			{
-				if(recoveryPid > 0)
-				{
-					::kill(recoveryPid, SIGKILL);
-					int status = 0;
-					while(::waitpid(recoveryPid, &status, 0) == -1 && errno == EINTR) {}
-				}
-			});
-			const auto recoveryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
-			while(!restored(secondModSettings, secondOriginal)
-				&& std::chrono::steady_clock::now() < recoveryDeadline)
-			{
-				network->getContext().restart();
-				network->getContext().run_for(std::chrono::milliseconds(100));
-				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			}
-			ASSERT_TRUE(restored(secondModSettings, secondOriginal))
-				<< "Cached GUI guest did not recover its personal preset before a second session";
-			::kill(recoveryPid, SIGKILL);
-			int recoveryStatus = 0;
-			while(::waitpid(recoveryPid, &recoveryStatus, 0) == -1 && errno == EINTR) {}
-			recoveryPid = -1;
-
-			PreviewGuest roomAfterCrash(true);
-			network->getContext().restart();
-			network->connectToRemote(roomAfterCrash, hostAddress, static_cast<std::uint16_t>(port));
-			network->getContext().run_for(std::chrono::seconds(4));
-			ASSERT_TRUE(roomAfterCrash.error.empty()) << roomAfterCrash.error;
-			const auto * vacantRoom = dynamic_cast<LobbyModSyncPreview *>(roomAfterCrash.response.get());
-			ASSERT_NE(vacantRoom, nullptr);
-			EXPECT_EQ(std::count(vacantRoom->participantNames.begin(), vacantRoom->participantNames.end(),
-				secondGuiGuestName), 0);
-			EXPECT_EQ(std::count(vacantRoom->participantNames.begin(), vacantRoom->participantNames.end(),
-				guiGuestName), 1);
-			ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(vacantRoom->mods, vacantRoom->archives),
-				ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
-			roomAfterCrash.connection->close();
-
-			const auto repeatAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
-				absentFromSecondGuest, vacantRoom->archives, secondUserData);
-			ASSERT_EQ(repeatAvailability.at(cachedRootId), LanArchivePreviewState::VERIFIED_IN_CACHE);
-			EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
-				repeatAvailability, vacantRoom->archives), 0U);
-			const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
-				absentFromSecondGuest, expectedCachedRoot, secondUserData);
-			ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
-			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(cachedRootId));
-
-			JsonNode repeatStaged = secondOriginal;
-			LanModSessionState::begin(repeatStaged);
-			LanModSessionState::applyInstalledOnlyPlan(repeatStaged, secondInstalled);
-			LanModSessionState::setStagedMods(repeatStaged, expectedCachedRoot);
-			LanModSessionState::setRejoinTarget(repeatStaged,
-				{hostAddress, static_cast<std::uint16_t>(port), true, {secondGuiGuestName}, false,
-					ModVerificationInfo::fingerprintLanHostOffer(vacantRoom->mods, vacantRoom->archives)});
-			const auto repeatToken = LanRelaunchToken::generate();
-			ASSERT_NE(repeatToken, secondToken);
-			LanModSessionState::prepareControlledRelaunch(repeatStaged, repeatToken);
-			ASSERT_TRUE(LanModRecoveryJournal::persist(secondModSettings, secondOriginalBytes));
-			ASSERT_TRUE(AtomicModSettings::replace(secondModSettings, repeatStaged.toCompactString()));
-
-			// Remove the first process's log so later gameplay assertions must
-			// refer to the newly relaunched real client.
-			fs::remove(secondLogs / "VCMI_Client_log.txt");
-			secondGuiPid = launchCachedGuest(repeatToken);
-			ASSERT_GT(secondGuiPid, 0);
-			secondGuiGroup = secondGuiPid;
-			const auto repeatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
-			while(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
-				secondGuiGuestName) <= joinsBefore && std::chrono::steady_clock::now() < repeatDeadline)
-			{
-				network->getContext().restart();
-				network->getContext().run_for(std::chrono::milliseconds(250));
-			}
-			ASSERT_GT(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
-				secondGuiGuestName), joinsBefore)
-				<< "The second real GUI session did not rejoin from its own persistent cache";
-			const auto archiveAfter = LanModArchiveCache::findVerifiedArchive(
-				secondUserData, cachedRootId, cachedOffer->second.sha256);
-			ASSERT_TRUE(archiveAfter);
-			EXPECT_EQ(*archiveAfter, *archiveBefore);
-			EXPECT_EQ(fs::last_write_time(*archiveAfter), archiveWriteTime);
-			EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
-		}
 
 		// The generated map can finish a deterministic match. An arbitrary
 		// owner-supplied map is still useful for testing startup and socket loss.
@@ -7211,16 +7009,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							<< "First GUI did not restore its personal preset on match completion";
 						EXPECT_TRUE(restored(secondModSettings, secondOriginal))
 							<< "Cached GUI did not restore its personal preset on match completion";
+						EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(secondUserData, cachedRootId,
+							cachedOffer->second.sha256));
+						RecordProperty("guiDownloadedGuestCompletedMatch", "passed");
 					}
 				}
 				else
 				{
 					int firstStatus = 0;
-					int secondStatus = 0;
 					EXPECT_EQ(::waitpid(guiPid, &firstStatus, WNOHANG), 0)
 						<< "First GUI client exited after the host started the game";
-					EXPECT_EQ(::waitpid(secondGuiPid, &secondStatus, WNOHANG), 0)
-						<< "Second GUI client exited after the host started the game";
+					EXPECT_EQ(::kill(-secondGuiGroup, 0), 0)
+						<< "Second GUI process group exited after the host started the game";
 				}
 			}
 		}
@@ -7271,7 +7071,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
 				pid = -1;
 			};
-			terminate(secondGuiPid);
+			ASSERT_EQ(::kill(-secondGuiGroup, SIGKILL), 0);
+			secondGuiGroup = -1;
 			const auto restartedLog = firstCacheHome / "vcmi" / "VCMI_Client_log.txt";
 			ASSERT_FALSE(fs::exists(restartedLog));
 			// A paused server keeps TCP open: the production lobby timeout must

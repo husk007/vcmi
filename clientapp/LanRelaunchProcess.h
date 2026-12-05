@@ -47,7 +47,7 @@ inline bool isValidToken(const std::string & token)
 #if defined(VCMI_ANDROID)
 /// Android cannot spawn a second client process. NativeMethods.relaunchGame starts a helper
 /// activity that ends this process and opens the game again with the token as argument.
-inline std::uint64_t spawnImpl(const std::filesystem::path &, const std::string * token)
+inline std::uint64_t spawnImpl(const std::filesystem::path &, const std::string * token, bool)
 {
 	if(token && !isValidToken(*token))
 		throw std::invalid_argument("LAN relaunch token must contain 64 lowercase hexadecimal characters");
@@ -102,7 +102,7 @@ inline std::filesystem::path executableForRelaunch(
 }
 
 /// A successful return means the replacement was started, not that it finished initialization.
-inline std::uint64_t spawnImpl(const std::filesystem::path & executable, const std::string * token)
+inline std::uint64_t spawnImpl(const std::filesystem::path & executable, const std::string * token, bool autoSkip)
 {
 	if(executable.empty())
 		throw std::invalid_argument("LAN relaunch executable path is empty");
@@ -122,6 +122,8 @@ inline std::uint64_t spawnImpl(const std::filesystem::path & executable, const s
 	{
 		command += L" --lan-relaunch-token ";
 		command.append(token->begin(), token->end());
+		if(autoSkip)
+			command += L" --autoSkip";
 	}
 	std::vector<wchar_t> writable(command.begin(), command.end());
 	writable.push_back(L'\0');
@@ -141,7 +143,8 @@ inline std::uint64_t spawnImpl(const std::filesystem::path & executable, const s
 	std::string binary = absoluteExecutable.native();
 	std::string option = "--lan-relaunch-token";
 	std::string marker = token ? *token : std::string{};
-	char * withToken[] = {binary.data(), option.data(), marker.data(), nullptr};
+	std::string skipOption = "--autoSkip";
+	char * withToken[] = {binary.data(), option.data(), marker.data(), autoSkip ? skipOption.data() : nullptr, nullptr};
 	char * noToken[] = {binary.data(), nullptr};
 	pid_t pid{};
 	const int result = ::posix_spawn(&pid, binary.c_str(), nullptr, nullptr, token ? withToken : noToken, environ);
@@ -153,27 +156,27 @@ inline std::uint64_t spawnImpl(const std::filesystem::path & executable, const s
 #endif
 
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
-inline std::uint64_t spawn(const std::filesystem::path & executable, const std::string & token)
+inline std::uint64_t spawn(const std::filesystem::path & executable, const std::string & token, bool autoSkip = false)
 {
-	return spawnImpl(executable, &token);
+	return spawnImpl(executable, &token, autoSkip);
 }
 
 /// The original mod preset is already restored; pass no one-shot LAN rejoin token.
 inline std::uint64_t spawnRestoredPreset(const std::filesystem::path & executable)
 {
-	return spawnImpl(executable, nullptr);
+	return spawnImpl(executable, nullptr, false);
 }
 
 /// Persist the one-shot marker before spawning; restore the player's preset if handoff fails.
 /// The caller must release gameplay resources before using this handoff.
 template<typename PersistMarker, typename RestorePreset>
 inline std::uint64_t spawnWithRollback(const std::filesystem::path & executable,
-	PersistMarker && persistMarker, RestorePreset && restorePreset)
+	PersistMarker && persistMarker, RestorePreset && restorePreset, bool autoSkip = false)
 {
 	try
 	{
 		const std::string token = persistMarker();
-		return spawn(executable, token);
+		return spawn(executable, token, autoSkip);
 	}
 	catch(const std::exception & launchError)
 	{

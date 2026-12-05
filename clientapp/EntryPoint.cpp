@@ -562,7 +562,7 @@ int main(int argc, char * argv[])
 				{
 					const auto pid = LanRelaunchProcess::spawnWithRollback(lanRelaunchExecutable,
 						[&]() { return LIBRARY->modh->prepareControlledLanRelaunch(); },
-						[&]() { LIBRARY->modh->restoreLanSession(); });
+						[&]() { LIBRARY->modh->restoreLanSession(); }, vm.count("autoSkip") != 0);
 					logGlobal->info("Started controlled LAN client relaunch, process ID: %llu", static_cast<unsigned long long>(pid));
 				}
 				catch(const std::exception & e)
