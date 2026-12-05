@@ -19,7 +19,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
-                                      ANDROID_ACCEPTANCE_DATA)
+                                      interrupt_android_host, ANDROID_ACCEPTANCE_DATA)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -619,6 +619,39 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual((workspace / "repeat-result/guest.log").read_text(), guest_result)
         self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
                              for p in workspace.rglob("*")))
+
+    def test_controlled_android_loss_stops_only_host_and_waits_for_guest(self):
+        workspace = self.base / "controlled"
+        workspace.mkdir()
+        expected = self.base / "expected.json"
+        package = "is.xyz.vcmi.lanacceptance"
+        restored = {"preset_restored": True, "guest_game_pid": 102}
+        with patch("utils.lan_gui_acceptance.capture_android_evidence",
+                   side_effect=[{"guest_game_pid": 101}, ValueError("still active"), restored]) as capture, \
+                patch("utils.lan_gui_acceptance.subprocess.run") as adb, \
+                patch("utils.lan_gui_acceptance.time.sleep"):
+            adb.side_effect = [subprocess.CompletedProcess([], 0, stdout=value)
+                               for value in ("201", "101", "", "stopped")]
+            evidence = interrupt_android_host(workspace, expected, "host", "guest")
+            self.assertEqual(evidence["guest_recovery"], restored)
+            self.assertEqual(evidence["host_game_pid_before_force_stop"], 201)
+            self.assertTrue(evidence["isolated_host_force_stopped"])
+            self.assertEqual(adb.call_args_list[2].args[0],
+                             ["adb", "-s", "host", "shell", "am", "force-stop", package])
+            self.assertEqual(adb.call_count, 4)
+            self.assertEqual([call.args[0] for call in capture.call_args_list],
+                             ["loss-active", "loss-restored", "loss-restored"])
+            self.assertEqual(json.loads((workspace / "controlled-host-loss.json").read_text()), evidence)
+
+    def test_controlled_android_loss_rejects_changed_guest_before_stopping_host(self):
+        with patch("utils.lan_gui_acceptance.capture_android_evidence",
+                   return_value={"guest_game_pid": 101}), \
+                patch("utils.lan_gui_acceptance.subprocess.run") as adb:
+            adb.side_effect = [subprocess.CompletedProcess([], 0, stdout=value)
+                               for value in ("201", "102")]
+            with self.assertRaisesRegex(ValueError, "process changed"):
+                interrupt_android_host(self.base, self.base / "expected.json", "host", "guest")
+            self.assertEqual(adb.call_count, 2)
 
     def test_requires_owned_data_and_does_not_touch_workspace_on_failure(self):
         (self.owned / "Data" / "H3sprite.lod").unlink()

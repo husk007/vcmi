@@ -579,7 +579,9 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "before interrupting the host. Once the guest has returned to its personal mods,\n"
         "capture loss-restored without manually reopening the guest. The verifier requires\n"
         "a new game PID, a fresh Android relaunch-helper event for the old PID and a\n"
-        "completed native initialization log. Still observe the actual host interruption.\n",
+        "completed native initialization log. Still observe the actual host interruption.\n"
+        "Alternatively, use --capture-android loss-active --interrupt-android-host to\n"
+        "capture the match, force-stop only the isolated host and verify automatic guest recovery.\n",
         encoding="utf-8")
     return evidence
 
@@ -672,7 +674,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
 
     def adb(serial, *args):
         return subprocess.run(["adb", "-s", serial, *args], check=True,
-                              capture_output=True, text=True).stdout
+                              capture_output=True, text=True, timeout=30).stdout
 
     def pull(serial, relative, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -856,6 +858,48 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     return evidence
 
 
+def interrupt_android_host(workspace: Path, expected_file: Path,
+                           host_serial: str, guest_serial: str, timeout: int = 120) -> dict:
+    """Force-stop the isolated host during a verified live match; never restart the guest."""
+    if timeout <= 0:
+        raise ValueError("Android recovery timeout must be positive")
+    package = "is.xyz.vcmi.lanacceptance"
+
+    def adb(serial, *args):
+        return subprocess.run(["adb", "-s", serial, *args], check=True,
+                              capture_output=True, text=True, timeout=30).stdout.strip()
+
+    active = capture_android_evidence("loss-active", workspace, expected_file,
+                                      host_serial, guest_serial)
+    host_pid = adb(host_serial, "shell", "pidof", package)
+    guest_pid = adb(guest_serial, "shell", "pidof", package)
+    if not re.fullmatch(r"[1-9][0-9]*", host_pid) or guest_pid != str(active["guest_game_pid"]):
+        raise ValueError("host or guest process changed before the interruption")
+
+    adb(host_serial, "shell", "am", "force-stop", package)
+    if adb(host_serial, "shell", f"if pidof {package} >/dev/null; then echo running; else echo stopped; fi") != "stopped":
+        raise ValueError("isolated Android host did not stop")
+
+    deadline = time.monotonic() + timeout
+    last_error = "guest recovery was not captured"
+    while time.monotonic() < deadline:
+        try:
+            restored = capture_android_evidence("loss-restored", workspace, expected_file,
+                                                host_serial, guest_serial)
+        except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            last_error = str(error)
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+            continue
+        evidence = {"host_game_pid_before_force_stop": int(host_pid),
+                    "isolated_host_force_stopped": True,
+                    "guest_recovery": restored}
+        (workspace.expanduser().resolve() / "controlled-host-loss.json").write_text(
+            json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        return evidence
+    raise ValueError(f"guest did not demonstrate automatic recovery within {timeout}s: {last_error}; "
+                     "preserve logs and use loss-restored to capture a late recovery")
+
+
 def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, workspace: Path) -> Path:
     """Keep the per-executable Windows dirs.json separate from the shared build."""
     runtime = workspace / "windows-bin"
@@ -1014,10 +1058,14 @@ def main() -> int:
                         choices=("baseline", "first-result", "first", "repeat-result", "repeat",
                                  "loss-active", "loss-restored"),
                         help="collect fixture evidence and optional live result screens from two ADB devices")
+    parser.add_argument("--interrupt-android-host", action="store_true",
+                        help="with loss-active, explicitly force-stop the isolated host and verify automatic guest recovery")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.interrupt_android_host and args.capture_android != "loss-active":
+        parser.error("--interrupt-android-host requires --capture-android loss-active")
     if args.lobby_only and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--lobby-only requires automated desktop GUI acceptance")
@@ -1045,11 +1093,17 @@ def main() -> int:
                 args.first_host_log, args.repeat_host_log, args.prepare_android_fixture)):
             parser.error("--capture-android is a separate read-only device mode")
         try:
-            evidence = capture_android_evidence(args.capture_android, args.workspace,
-                                                args.fixture_expected, args.host_serial,
-                                                args.guest_serial)
+            if args.interrupt_android_host:
+                evidence = interrupt_android_host(args.workspace, args.fixture_expected,
+                                                  args.host_serial, args.guest_serial, args.timeout)
+            else:
+                evidence = capture_android_evidence(args.capture_android, args.workspace,
+                                                    args.fixture_expected, args.host_serial,
+                                                    args.guest_serial)
             print(json.dumps(evidence, indent=2))
-            if args.capture_android == "loss-active":
+            if args.interrupt_android_host:
+                print("Controlled host interruption and automatic guest recovery verified.")
+            elif args.capture_android == "loss-active":
                 print("Active LAN preset and unfinished third match recorded. Interrupt the host now.")
             elif args.capture_android == "loss-restored":
                 print("Original guest preset and cached archive verified after the active-match capture.")
@@ -1058,7 +1112,8 @@ def main() -> int:
             else:
                 print("Device evidence collected; complete gameplay evidence requires both result captures.")
             return 0
-        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError,
+                subprocess.TimeoutExpired) as error:
             print(f"Android LAN device capture failed: {error}", file=sys.stderr)
             return 1
     if args.fixture_expected or args.host_serial or args.guest_serial:
