@@ -1,3 +1,3 @@
 2026-12-05
-Base: daf481f63fa703a9f85494944e717442bed55270
-Validate integrated GUI acceptance ordering and live server seat release/rejoin assertions.
+Base: 5f50574f247ca6f7ef24f0585957a330aad30c03
+Validate installed-only GUI join integration and manual log path across controlled relaunch.

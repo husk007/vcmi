@@ -1043,12 +1043,14 @@ def run_manual(args: argparse.Namespace) -> int:
     else:
         print("Join the host using the normal LAN menu. On first join inspect and approve "
               "the fixture transfer; on repeat join use the same workspace and host offer.")
-    logs = Path(tempfile.mkdtemp(prefix="manual-logs-", dir=workspace))
-    print(f"Client logs: {logs}", flush=True)
-    print("For full-match evidence, copy VCMI_Client_log.txt while the result screen is open, "
-          "before dismissing it or restarting the client.", flush=True)
+    # Controlled LAN relaunch uses the profile's default log directory. Use it
+    # from the first process too, so the advertised path is valid after rejoin.
+    client_log = server_log.with_name("VCMI_Client_log.txt")
+    print(f"Client log: {client_log}", flush=True)
+    print("For full-match evidence, copy this file while the result screen is open, "
+          "before dismissing it or restarting the client. Save each round separately.", flush=True)
     # Use the normal desktop UI and its production restart path, not staged tokens.
-    command = [str(client), "--nointro", "--logLocation", str(logs)]
+    command = [str(client), "--nointro"]
     if args.first_join_host:
         command.extend(["--lan-preview-host", args.first_join_host,
                         "--lan-preview-port", str(args.first_join_port)])

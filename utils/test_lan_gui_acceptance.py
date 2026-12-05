@@ -1,4 +1,5 @@
 """Checks that the opt-in two-GUI acceptance setup never changes personal game data."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -19,7 +20,8 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
-                                      interrupt_android_host, ANDROID_ACCEPTANCE_DATA)
+                                      interrupt_android_host, ANDROID_ACCEPTANCE_DATA,
+                                      run_manual)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -211,6 +213,41 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual((self.owned / "Data" / "H3sprite.lod").read_bytes(), b"original game placeholder")
         self.assertNotEqual((self.base / "host/windows-bin/config/dirs.json").read_bytes(),
                             (self.base / "guest/windows-bin/config/dirs.json").read_bytes())
+
+    @unittest.skipIf(sys.platform == "win32", "Linux execve and XDG profile test")
+    def test_manual_guest_uses_same_profile_log_after_controlled_relaunch(self):
+        binaries = self.base / "bin"
+        binaries.mkdir()
+        executable = binaries / "vcmiclient"
+        executable.touch()
+        executable.chmod(0o755)
+        workspace = self.base / "guest"
+        args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
+                                  manual_role="guest", verify_only=False,
+                                  first_join_host="192.0.2.2", first_join_port=3030,
+                                  manual_map=None, bin_dir=binaries)
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("builtins.print") as output:
+            self.assertEqual(run_manual(args), 0)
+        _, command, env = launch.call_args.args
+        self.assertNotIn("--logLocation", command)
+        self.assertEqual(command[-4:], ["--lan-preview-host", "192.0.2.2",
+                                       "--lan-preview-port", "3030"])
+        self.assertEqual(env["XDG_CACHE_HOME"], str(workspace / "cache"))
+        expected = workspace / "cache" / "vcmi" / "VCMI_Client_log.txt"
+        output.assert_any_call(f"Client log: {expected}", flush=True)
+        self.assertFalse((workspace / "share" / "vcmi" / "lan-mod-archives").exists())
+        # Repeat launch must retain the same isolated log destination.
+        args.first_join_host = None
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("builtins.print") as output:
+            self.assertEqual(run_manual(args), 0)
+        _, command, env = launch.call_args.args
+        self.assertNotIn("--logLocation", command)
+        self.assertEqual(env["XDG_CACHE_HOME"], str(workspace / "cache"))
+        output.assert_any_call(f"Client log: {expected}", flush=True)
 
     def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
         host = self.base / "host"
