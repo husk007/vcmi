@@ -1,3 +1,3 @@
 2026-12-05
-Base: 232d80326d122025b2fb5452833fd6d2152c4449
-Validate registered direct LAN lobby inactivity recovery and extended loading grace; real GUI test remains opt-in with licensed assets.
+Base: dbb4d41df8aa3f7a42c985f75d98ea721476221a
+Validate pre-lobby TCP inactivity rollback and independent stale-offer / valid-offer silent-host GUI regression scenarios; licensed GUI remains opt-in.

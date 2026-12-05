@@ -6288,13 +6288,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// successful joins. The approved offer represents a different manifest
 		// from the one served by this live host; the guest must restore its
 		// entire personal preset collection without registering as a player.
-		// In silent-host mode, keep the same TCP endpoint alive but suspend
-		// the server before preview to exercise pre-registration rollback.
+		// Also test a valid approved offer against a suspended host in silent mode.
+		// Keep the stale-offer rejection independent of the transport failure.
+		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
+		for(const bool silentPreview : {false, true})
 		{
-			const auto rejectedConfig = sandbox / "rejected-config";
-			const auto rejectedData = sandbox / "rejected-data";
-			const auto rejectedCache = sandbox / "rejected-cache";
-			const auto rejectedLogs = sandbox / "rejected-logs";
+			if(silentPreview && !silentHostForPreview)
+				continue;
+			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
+			const auto rejectedConfig = sandbox / (profilePrefix + "config");
+			const auto rejectedData = sandbox / (profilePrefix + "data");
+			const auto rejectedCache = sandbox / (profilePrefix + "cache");
+			const auto rejectedLogs = sandbox / (profilePrefix + "logs");
 			const auto rejectedSettings = rejectedConfig / "vcmi" / "modSettings.json";
 			ASSERT_TRUE(fs::create_directories(rejectedSettings.parent_path()));
 			ASSERT_TRUE(fs::create_directories(rejectedLogs));
@@ -6304,12 +6309,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			JsonNode rejectedStaged = rejectedOriginal;
 			LanModSessionState::begin(rejectedStaged);
 			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
-			auto staleFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
-			ASSERT_EQ(staleFingerprint.size(), 64U);
-			staleFingerprint[0] = staleFingerprint[0] == '0' ? '1' : '0';
-			const std::string rejectedName = "LAN GUI stale offer guest";
+			auto approvedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+			ASSERT_EQ(approvedFingerprint.size(), 64U);
+			if(!silentPreview)
+				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
+			const std::string rejectedName = silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest";
 			LanModSessionState::setRejoinTarget(rejectedStaged,
-				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, staleFingerprint});
+				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
 			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
 			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
@@ -6318,9 +6324,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
 
 			pid_t silentPreviewPid = -1;
-			if(const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID"))
+			if(silentPreview)
 			{
-				silentPreviewPid = static_cast<pid_t>(std::stol(silentHost));
+				silentPreviewPid = static_cast<pid_t>(std::stol(silentHostForPreview));
 				ASSERT_GT(silentPreviewPid, 1);
 				ASSERT_EQ(::kill(silentPreviewPid, SIGSTOP), 0);
 			}
@@ -6373,15 +6379,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				if(rejectedRestored && previewConnected && (silentPreviewPid <= 1 || previewTimedOut))
 					break;
 			}
-			EXPECT_TRUE(previewConnected) << "Stale-offer GUI did not reach the live host";
-			EXPECT_TRUE(rejectedRestored) << "Rejected LAN rejoin did not restore all personal presets";
+			EXPECT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
+			EXPECT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
 			if(silentPreviewPid > 1)
 			{
 				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
 				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
 			}
 			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
-				<< "A stale approved manifest must not register the graphical guest";
+				<< rejectedName << " must not register before a valid preview response";
 		}
 
 		pid_t guiPid = ::fork();
