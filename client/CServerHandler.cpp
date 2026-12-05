@@ -210,6 +210,7 @@ void CServerHandler::threadRunNetwork()
 void CServerHandler::resetStateForLobby(EStartMode mode, ESelectionScreen screen, EServerMode newServerMode, const std::vector<std::string> & playerNames)
 {
 	hostClientId = GameConnectionID::INVALID;
+	pendingLanJoinFingerprint.clear();
 	setState(EClientState::NONE);
 	serverMode = newServerMode;
 	loadMode = ELoadMode::NONE;
@@ -310,6 +311,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
+	pendingLanJoinFingerprint.clear();
 	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && serverMode == EServerMode::LOCAL)
 	{
 		finishCancelledRemoteJoin();
@@ -419,6 +421,9 @@ void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netCon
 	// Reuse the legacy registration packet, but explicitly mark a temporary
 	// archive-only socket. Older servers can still treat this as an opaque UUID.
 	logicConnection->uuid = lanArchiveDownloading ? "vcmi-lan-archive:" + uuid : uuid;
+	if(!lanArchiveDownloading && !pendingLanJoinFingerprint.empty())
+		logicConnection->uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix) + pendingLanJoinFingerprint + ":" + uuid;
+	pendingLanJoinFingerprint.clear();
 	logicConnection->enterLobbyConnectionMode();
 
 	// A silent peer can also stall the preview or registration after TCP connects.
@@ -1472,6 +1477,7 @@ void CServerHandler::sendGamePack(const CPackForServer & pack) const
 void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256)
 {
 	lanArchiveApprovedHostOffer.clear(); // A different preview needs fresh content approval.
+	pendingLanJoinFingerprint.clear();
 	lobbyPreviewExpectedHostModsSha256 = std::move(approvedHostModsSha256);
 	lobbyPreviewMode = true;
 	lobbyPreviewCapabilityAdvertised = capabilityAdvertised;
@@ -1506,6 +1512,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewExpectedHostModsSha256.clear();
+	pendingLanJoinFingerprint.clear();
 	onLobbyPreviewJoin = {};
 	const auto oldConnection = std::move(networkConnection);
 	logicConnection.reset();
@@ -1860,7 +1867,10 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			}
 			ENGINE->windows().popWindows(1);
 			if(onLobbyPreviewJoin)
+			{
+				pendingLanJoinFingerprint = selectedHost.approvedHostModsSha256;
 				onLobbyPreviewJoin();
+			}
 		},
 		[this]()
 		{

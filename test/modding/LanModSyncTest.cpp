@@ -4813,6 +4813,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 	} guest;
 
+	const auto approvedJoinFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+	guest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix) + approvedJoinFingerprint + ":" + guest.uuid;
 	network->getContext().restart();
 	network->connectToRemote(guest, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
@@ -5196,6 +5198,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(updatedLobby->mods.at(requiredMod).version, syncedMods->mods.at(requiredMod).version);
 				EXPECT_NE(changed.sha256, archive.sha256);
 				EXPECT_EQ(updatedLobby->archives.at(secondMod).sha256, nextArchive.sha256);
+
+				// A previously approved preview cannot register a player after
+				// the live host's offer changes, even with the same mod version.
+				ASSERT_TRUE(updatedLobby->acceptingPlayers);
+				ASSERT_NE(approvedJoinFingerprint,
+					ModVerificationInfo::fingerprintLanHostOffer(updatedLobby->mods, updatedLobby->archives));
+				JoinGuest staleGuest;
+				staleGuest.playerName = "LAN stale registration guest";
+				staleGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ approvedJoinFingerprint + ":00000000-0000-4000-8000-000000000019";
+				network->getContext().restart();
+				network->connectToRemote(staleGuest, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(staleGuest.disconnected);
+				ASSERT_FALSE(staleGuest.joined);
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), staleGuest.playerName), 0);
+				RecordProperty("staleLanOfferRegistration", "passed");
 				const auto changedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
 					bothMissing, updatedLobby->archives, guestDataPaths.front());
 				ASSERT_EQ(changedAvailability.at(requiredMod), LanArchivePreviewState::OFFERED_BY_HOST);

@@ -166,6 +166,33 @@ void ApplyOnServerNetPackVisitor::visitLobbyClientConnected(LobbyClientConnected
 		return;
 	}
 
+	// The opt-in guest's last preview must still describe the live host offer.
+	// Legacy UUIDs keep their existing registration path.
+	if(pack.uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix))
+	{
+		constexpr auto prefixLength = sizeof(LobbyClientConnected::lanJoinUuidPrefix) - 1;
+		const auto separator = pack.uuid.find(':', prefixLength);
+		bool matchesOffer = false;
+		if(separator == prefixLength + 64 && separator + 1 < pack.uuid.size()
+			&& srv.hostClientId != GameConnectionID::INVALID && !pack.names.empty())
+		{
+			ModCompatibilityInfo activeMods;
+			for(const auto & modId : LIBRARY->modh->getActiveMods())
+				activeMods.emplace(modId, LIBRARY->modh->getModInfo(modId).getVerificationInfo());
+			const auto archives = ModVerificationInfo::buildHostArchiveManifest(activeMods,
+				std::filesystem::path(VCMIDirs::get().userDataPath().native()));
+			matchesOffer = pack.uuid.compare(prefixLength, 64,
+				ModVerificationInfo::fingerprintLanHostOffer(activeMods, archives)) == 0;
+		}
+		if(!matchesOffer)
+		{
+			logNetwork->warn("Rejecting negotiated LAN join: host offer no longer matches the preview");
+			connection->getConnection()->close();
+			result = false;
+			return;
+		}
+	}
+
 	// A lobby preview is only a snapshot: a seat may be taken before the
 	// guest's subsequent TCP join. Enforce selected-map capacity at the actual
 	// registration boundary as well, including clients without LAN mod sync.

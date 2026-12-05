@@ -130,6 +130,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	bool lobbyPreviewCapabilityAdvertised = false;
 	bool lobbyPreviewAutoJoinAfterRelaunch = false;
 	std::string lobbyPreviewExpectedHostModsSha256;
+	std::string pendingLanJoinFingerprint;
 	std::function<void()> onLobbyPreviewJoin;
 
 	// Explicitly approved registered guest transfer. Cache only; no installation.

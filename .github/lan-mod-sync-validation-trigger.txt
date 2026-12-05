@@ -1,3 +1,3 @@
 2026-12-05
-Base: 5f50574f247ca6f7ef24f0585957a330aad30c03
-Validate installed-only GUI join integration and manual log path across controlled relaunch.
+Base: efc4742cba0487617b4fd835b04ce74142215a14
+Validate negotiated LAN registration against the last host offer and real live-share refresh rejection.
