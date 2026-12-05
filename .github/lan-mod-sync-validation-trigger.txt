@@ -1,2 +1,2 @@
-Checkpoint after a81795123579db0d5f5cc938503b9fd63af80940: validate direct-LAN lobby window-stack teardown on disconnect and lobby-only acceptance entry point.
+Checkpoint after cce51dcceff1e8e62eab6aeeea6c39a0dbde3029: fix proven Linux CI #47457656813 private isServerLocal() access in lobby disconnect visitor; validate full client and LAN tests.
 Full-CTest: no
