@@ -89,6 +89,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertNotIn("VCMI_LAN_TEST_SILENT_HOST_PID", env)
         self.assertEqual(env["VCMI_LAN_TEST_SERVER_HOST"], "127.0.0.1")
         self.assertEqual(env["VCMI_LAN_TEST_GUI_CLIENT"], "1")
+        self.assertEqual(env["VCMI_LAN_TEST_HOST_LOG"],
+                         str(workspace / "host-cache" / "vcmi" / "VCMI_Server_log.txt"))
         self.assertEqual(env["VCMI_LAN_TEST_COMPLETE_H3_DATA"], "1")
         self.assertEqual(env["XDG_CONFIG_HOME"], str(config))
         self.assertEqual(env["XDG_DATA_HOME"], str(workspace / "share"))

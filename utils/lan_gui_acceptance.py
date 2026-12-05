@@ -189,6 +189,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
         "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
         "VCMI_LAN_TEST_GUI_CLIENT": "1",
+        "VCMI_LAN_TEST_HOST_LOG": str(workspace / "host-cache" / "vcmi" / "VCMI_Server_log.txt"),
         "VCMI_LAN_TEST_COMPLETE_H3_DATA": "1",
         "VCMI_LAN_TEST_SHARE_REFRESH": "1",
         "SDL_AUDIODRIVER": "dummy",
