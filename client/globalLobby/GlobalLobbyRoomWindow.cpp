@@ -369,7 +369,9 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	buttonJoin->block(!directJoinAllowed && !installedOnlyLanJoinAllowed && !cachedLanJoinPrepared);
 	filledBackground->setPlayerColor(PlayerColor(1));
 	center();
-	if(buttonDownload)
+	if(installedOnlyLanJoinAllowed)
+		logGlobal->info("LAN mod preview ready with installed mods only");
+	else if(buttonDownload)
 		logGlobal->info("LAN mod preview awaiting explicit archive consent");
 	else if(cachedLanJoinPrepared)
 		logGlobal->info("LAN mod preview ready with approved cached archives");

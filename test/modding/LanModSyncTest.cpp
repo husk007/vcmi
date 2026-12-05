@@ -6163,8 +6163,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		LanModSessionState::prepareControlledRelaunch(staged, token);
 		const std::string originalBytes = original.toCompactString();
 		ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
-		ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
-		ASSERT_TRUE(AtomicModSettings::replace(modSettings, staged.toCompactString()));
+		// Match mode must exercise the installed-only Join button, not seed a LAN session.
+		// Lobby-only mode retains the controlled-relaunch fault-injection fixture.
+		const bool freshInstalledJoin = std::getenv("VCMI_LAN_TEST_START_MAP") != nullptr;
+		if(!freshInstalledJoin)
+		{
+			ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
+			ASSERT_TRUE(AtomicModSettings::replace(modSettings, staged.toCompactString()));
+		}
+		else
+		{
+			JsonNode playerSettings;
+			playerSettings["general"]["playerName"].String() = guiGuestName;
+			ASSERT_TRUE(AtomicModSettings::replace(modSettings.parent_path() / "settings.json", playerSettings.toCompactString()));
+		}
 
 		// A second desktop process must connect to the same live host at the
 		// same time, but with its own durable LAN preset and one-shot token.
@@ -6186,6 +6198,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto firstDataHome = sandbox / "first-data";
 		const auto secondDataHome = sandbox / "second-data";
 		const auto firstCacheHome = sandbox / "first-cache";
+		const auto firstLogs = freshInstalledJoin ? firstCacheHome / "vcmi" : sandbox;
 		const auto secondCacheHome = sandbox / "second-cache";
 		const auto secondLogs = secondCacheHome / "vcmi";
 		const char * secondRequiredMod = std::getenv("VCMI_LAN_TEST_SECOND_MOD");
@@ -6351,6 +6364,30 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< rejectedName << " must not register before a valid preview response";
 		}
 
+		const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
+		ASSERT_NE(hostLog, nullptr);
+		ASSERT_TRUE(fs::is_regular_file(hostLog));
+		const auto hostPayloadBytes = [&]()
+		{
+			std::ifstream log(hostLog);
+			if(!log)
+				throw std::runtime_error("Unable to read real LAN server payload log");
+			std::uint64_t total = 0;
+			std::string line;
+			while(std::getline(log, line))
+			{
+				const auto marker = line.find("LAN archive payload:");
+				if(marker == std::string::npos)
+					continue;
+				const auto size = line.find(" bytes=", marker);
+				if(size == std::string::npos)
+					throw std::runtime_error("Invalid LAN archive payload log");
+				total += std::stoull(line.substr(size + 7));
+			}
+			return total;
+		};
+
+
 		// The second gameplay client must obtain its own archive via the production
 		// consent UI, recover after a crash, and rejoin without test-side staging.
 		{
@@ -6365,28 +6402,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto fingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
 			ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
 
-			const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
-			ASSERT_NE(hostLog, nullptr);
-			ASSERT_TRUE(fs::is_regular_file(hostLog));
-			const auto hostPayloadBytes = [&]()
-			{
-				std::ifstream log(hostLog);
-				if(!log)
-					throw std::runtime_error("Unable to read real LAN server payload log");
-				std::uint64_t total = 0;
-				std::string line;
-				while(std::getline(log, line))
-				{
-					const auto marker = line.find("LAN archive payload:");
-					if(marker == std::string::npos)
-						continue;
-					const auto size = line.find(" bytes=", marker);
-					if(size == std::string::npos)
-						throw std::runtime_error("Invalid LAN archive payload log");
-					total += std::stoull(line.substr(size + 7));
-				}
-				return total;
-			};
 
 			std::optional<fs::file_time_type> firstArchiveWriteTime;
 			std::string firstRoundGuestName;
@@ -6659,6 +6674,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 
 
+		const auto installedPayloadBefore = hostPayloadBytes();
+		const auto installedRegistrationsBefore = host.observedGuestNames.size();
+		const auto previewPort = std::to_string(port);
 		pid_t guiPid = ::fork();
 		if(guiPid == 0)
 		{
@@ -6668,9 +6686,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			::setenv("XDG_DATA_HOME", firstDataHome.c_str(), 1);
 			::setenv("XDG_CACHE_HOME", firstCacheHome.c_str(), 1);
 			::setenv("SDL_AUDIODRIVER", "dummy", 1);
-			::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
-				"--logLocation", sandbox.c_str(), "--lan-relaunch-token", token.c_str(),
-				static_cast<char *>(nullptr));
+			if(freshInstalledJoin)
+				::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
+					"--logLocation", sandbox.c_str(), "--lan-preview-host", hostAddress.c_str(),
+					"--lan-preview-port", previewPort.c_str(), static_cast<char *>(nullptr));
+			else
+				::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
+					"--logLocation", sandbox.c_str(), "--lan-relaunch-token", token.c_str(),
+					static_cast<char *>(nullptr));
 			::_exit(127);
 		}
 		ASSERT_GT(guiPid, 0);
@@ -6687,6 +6710,78 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				guiPid = -1;
 			}
 		});
+		if(freshInstalledJoin)
+		{
+			// Observe the real installed-only preview before sending a single Join action.
+			bool previewReady = false;
+			const auto previewDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::chrono::steady_clock::now() < previewDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				int childStatus = 0;
+				if(::waitpid(guiPid, &childStatus, WNOHANG) == guiPid)
+				{
+					guiPid = -1;
+					break;
+				}
+				std::ifstream log(sandbox / "VCMI_Client_log.txt");
+				const std::string output((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+				if(output.find("LAN mod preview ready with installed mods only") != std::string::npos)
+				{
+					previewReady = true;
+					break;
+				}
+			}
+			ASSERT_TRUE(previewReady) << "Installed-only GUI did not reach the normal Join action";
+			std::ifstream input(modSettings, std::ios::binary);
+			const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			ASSERT_FALSE(bytes.empty());
+			const JsonNode beforeJoin(bytes.data(), bytes.size(), "Installed-only GUI preview settings");
+			ASSERT_TRUE(beforeJoin["lanSession"].isNull());
+			ASSERT_EQ(beforeJoin["activePreset"].String(), original["activePreset"].String());
+			ASSERT_EQ(beforeJoin["presets"].toCompactString(), original["presets"].toCompactString());
+			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
+			const auto pidText = std::to_string(guiPid);
+			const pid_t inputPid = ::fork();
+			if(inputPid == 0)
+			{
+				::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+					"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+					"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(inputPid, 0);
+			int inputStatus = 0;
+			pid_t waited;
+			do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
+			ASSERT_EQ(waited, inputPid);
+			ASSERT_TRUE(WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0);
+			bool initialExited = false;
+			const auto joinDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+			while(std::chrono::steady_clock::now() < joinDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				int childStatus = 0;
+				if(guiPid > 0 && ::waitpid(guiPid, &childStatus, WNOHANG) == guiPid)
+				{
+					guiPid = -1;
+					ASSERT_TRUE(WIFEXITED(childStatus) && WEXITSTATUS(childStatus) == 0);
+					initialExited = true;
+				}
+				if(initialExited && host.observedGuestNames.size() > installedRegistrationsBefore)
+					break;
+			}
+			ASSERT_TRUE(initialExited) << "Installed-only Join did not initiate a controlled relaunch";
+			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore + 1);
+			ASSERT_EQ(host.observedGuestNames.back(), guiGuestName);
+			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore) << "Installed-only join transferred archive bytes";
+			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
+			ASSERT_EQ(::kill(-guiGroup, 0), 0);
+			RecordProperty("guiInstalledOnlyJoinZeroPayload", "passed");
+		}
 		bool guiJoined = false;
 		bool secondGuiJoined = false;
 		for(int attempt = 0; attempt < 120 && (!guiJoined || !secondGuiJoined); ++attempt)
@@ -6698,7 +6793,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			secondGuiJoined = std::find(host.observedGuestNames.begin(), host.observedGuestNames.end(),
 				secondGuiGuestName) != host.observedGuestNames.end();
 			int status = 0;
-			if(!guiJoined && ::waitpid(guiPid, &status, WNOHANG) == guiPid)
+			if(!guiJoined && guiPid > 0 && ::waitpid(guiPid, &status, WNOHANG) == guiPid)
 			{
 				guiPid = -1;
 				break;
@@ -6708,7 +6803,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		if(!guiJoined)
 		{
-			const auto logFile = sandbox / "VCMI_Client_log.txt";
+			const auto logFile = firstLogs / "VCMI_Client_log.txt";
 			std::ifstream log(logFile);
 			if(log)
 			{
@@ -6755,6 +6850,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto & tempMods = state["presets"][LanModSessionState::temporaryPresetName()]["mods"].Vector();
 			EXPECT_NE(std::find(tempMods.begin(), tempMods.end(), JsonNode(requiredMod)), tempMods.end());
 			EXPECT_TRUE(state["lanSession"]["relaunchToken"].isNull());
+			EXPECT_TRUE(state["presets"][LanModSessionState::temporaryPresetName()]["settings"][cachedRootId][cachedSubmodSetting].Bool());
 		}
 		if(secondGuiJoined)
 		{
@@ -6835,7 +6931,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto clientsDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
 				while(std::chrono::steady_clock::now() < clientsDeadline)
 				{
-					firstHuman = humanInterfaceColor(sandbox);
+					firstHuman = humanInterfaceColor(firstLogs);
 					secondHuman = humanInterfaceColor(secondLogs);
 					if(!firstHuman.empty() && !secondHuman.empty())
 						break;
@@ -6957,7 +7053,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						bool secondRecovered = false;
 						while(std::chrono::steady_clock::now() < recoveryDeadline)
 						{
-							firstRecovered = timeoutLogged(sandbox) && restored(modSettings, original);
+							firstRecovered = timeoutLogged(firstLogs) && restored(modSettings, original);
 							secondRecovered = timeoutLogged(secondLogs) && restored(secondModSettings, secondOriginal);
 							if(firstRecovered && secondRecovered)
 								break;
@@ -7037,7 +7133,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						while(std::chrono::steady_clock::now() < resultDeadline)
 						{
 							network->getContext().run_for(std::chrono::milliseconds(50));
-							firstResult = firstResult || resultOpened(sandbox);
+							firstResult = firstResult || resultOpened(firstLogs);
 							secondResult = secondResult || resultOpened(secondLogs);
 							if(host.gameplayOutcomes == expectedOutcomes && firstResult && secondResult
 								&& restored(modSettings, original) && restored(secondModSettings, secondOriginal))
@@ -7057,8 +7153,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				}
 				else
 				{
-					int firstStatus = 0;
-					EXPECT_EQ(::waitpid(guiPid, &firstStatus, WNOHANG), 0)
+					EXPECT_EQ(::kill(-guiGroup, 0), 0)
 						<< "First GUI client exited after the host started the game";
 					EXPECT_EQ(::kill(-secondGuiGroup, 0), 0)
 						<< "Second GUI process group exited after the host started the game";
