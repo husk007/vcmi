@@ -421,6 +421,10 @@ void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netCon
 	logicConnection->uuid = lanArchiveDownloading ? "vcmi-lan-archive:" + uuid : uuid;
 	logicConnection->enterLobbyConnectionMode();
 
+	// A silent peer can also stall the preview or registration after TCP connects.
+	// Use the same disconnect/rollback path before the guest reaches the lobby.
+	setLanPeerReceiveTimeout(std::chrono::minutes(3));
+
 	if(lobbyPreviewMode)
 	{
 		if(lobbyPreviewCapabilityAdvertised)

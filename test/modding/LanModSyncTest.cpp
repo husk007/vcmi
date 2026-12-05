@@ -6288,6 +6288,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// successful joins. The approved offer represents a different manifest
 		// from the one served by this live host; the guest must restore its
 		// entire personal preset collection without registering as a player.
+		// In silent-host mode, keep the same TCP endpoint alive but suspend
+		// the server before preview to exercise pre-registration rollback.
 		{
 			const auto rejectedConfig = sandbox / "rejected-config";
 			const auto rejectedData = sandbox / "rejected-data";
@@ -6315,6 +6317,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(LanModRecoveryJournal::persist(rejectedSettings, rejectedOriginalBytes));
 			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
 
+			pid_t silentPreviewPid = -1;
+			if(const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID"))
+			{
+				silentPreviewPid = static_cast<pid_t>(std::stol(silentHost));
+				ASSERT_GT(silentPreviewPid, 1);
+				ASSERT_EQ(::kill(silentPreviewPid, SIGSTOP), 0);
+			}
+			const auto resumePreviewHost = vstd::makeScopeGuard([&]() { if(silentPreviewPid > 1) ::kill(silentPreviewPid, SIGCONT); });
+
 			pid_t rejectedPid = ::fork();
 			if(rejectedPid == 0)
 			{
@@ -6340,7 +6351,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 			bool rejectedRestored = false;
 			bool previewConnected = false;
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			bool previewTimedOut = false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 250 : 40);
 			while(std::chrono::steady_clock::now() < deadline)
 			{
 				network->getContext().restart();
@@ -6348,6 +6360,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				std::ifstream log(rejectedLogs / "VCMI_Client_log.txt");
 				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
 				previewConnected = previewConnected || logText.find("Connection established") != std::string::npos;
+				previewTimedOut = previewTimedOut || logText.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
 				std::ifstream input(rejectedSettings, std::ios::binary);
 				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 				if(!bytes.empty())
@@ -6357,11 +6370,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
 						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
 				}
-				if(rejectedRestored && previewConnected)
+				if(rejectedRestored && previewConnected && (silentPreviewPid <= 1 || previewTimedOut))
 					break;
 			}
 			EXPECT_TRUE(previewConnected) << "Stale-offer GUI did not reach the live host";
 			EXPECT_TRUE(rejectedRestored) << "Rejected LAN rejoin did not restore all personal presets";
+			if(silentPreviewPid > 1)
+			{
+				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
+				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
+			}
 			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< "A stale approved manifest must not register the graphical guest";
 		}
