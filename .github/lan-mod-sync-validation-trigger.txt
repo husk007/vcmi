@@ -1,3 +1,3 @@
 2026-12-06
-Base: 060c25111cc1cab8992d8c9da9f0325783604c78
-Compile fresh-preview recovery after a TCP disconnect before the lobby response; validate the real client fixture.
+Base: 6fa717c0f0e26e1c9ff5216f0ecef7ffe78b861e
+Validate fresh host preview after archive preparation and before installed-only preset activation; build real client and run LAN suite.

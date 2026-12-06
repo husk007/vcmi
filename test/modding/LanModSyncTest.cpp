@@ -7262,6 +7262,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					break;
 			}
 			ASSERT_TRUE(initialExited) << "Installed-only Join did not initiate a controlled relaunch";
+			std::ifstream installedPreviewLog(sandbox / "VCMI_Client_log.txt");
+			const std::string installedPreviewOutput((std::istreambuf_iterator<char>(installedPreviewLog)), std::istreambuf_iterator<char>());
+			const auto requested = installedPreviewOutput.find("LAN installed-only join requesting fresh lobby preview");
+			ASSERT_NE(requested, std::string::npos);
+			ASSERT_NE(installedPreviewOutput.find("LAN installed-only join confirmed by fresh lobby preview", requested), std::string::npos)
+				<< "Installed-only Join must confirm the live lobby before changing the preset";
+			RecordProperty("guiInstalledOnlyFreshPreview", "passed");
 			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore + 1);
 			ASSERT_EQ(host.observedGuestNames.back(), guiGuestName);
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore) << "Installed-only join transferred archive bytes";
