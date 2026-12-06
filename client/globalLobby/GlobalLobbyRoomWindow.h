@@ -105,6 +105,11 @@ public:
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
 	/// Complete an approved LAN join only if the fresh preview is compatible.
 	bool joinIfCompatible();
+	/// Whether this preview owns the completed archive preparation.
+	bool matchesLanArchiveOffer(const std::string & fingerprint) const
+	{
+		return cachedLanJoinCandidate && cachedLanHostFingerprint == fingerprint;
+	}
 	/// Unlock Join only after the matching host archives were explicitly approved and fully staged.
 	bool approvePreparedLanJoin(const std::string & hostFingerprint);
 	/// Continue the approved Join flow from a GUI confirmation after staging completes.

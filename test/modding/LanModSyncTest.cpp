@@ -7037,6 +7037,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 				}
 				ASSERT_TRUE(freshJoined) << "GUI guest did not restart and register with the live host";
+				if(firstRound)
+				{
+					std::ifstream preparedLog(freshLogs / "VCMI_Client_log.txt");
+					const std::string preparedOutput((std::istreambuf_iterator<char>(preparedLog)), std::istreambuf_iterator<char>());
+					const auto requested = preparedOutput.find("LAN archive preparation requesting fresh lobby preview");
+					ASSERT_NE(requested, std::string::npos);
+					ASSERT_NE(preparedOutput.find("LAN prepared archives confirmed by fresh lobby preview", requested), std::string::npos)
+						<< "Downloaded archives must be rechecked against the live lobby before relaunch";
+					RecordProperty("guiPreparedArchivesFreshPreview", "passed");
+				}
 				ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + 1);
 				const auto registeredName = host.observedGuestNames.back();
 				ASSERT_FALSE(registeredName.empty());

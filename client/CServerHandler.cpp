@@ -66,6 +66,7 @@
 #include "../lib/modding/LanModPackageStage.h"
 #include "../lib/modding/LanRelaunchToken.h"
 #include "../lib/modding/LanRelaunchSupport.h"
+#include "../lib/network/NetworkDiscovery.h"
 
 #include <fstream>
 #include "../lib/rmg/CMapGenOptions.h"
@@ -98,7 +99,7 @@ void CServerHandler::restartAfterRestoringLanMods()
 
 // Continue LAN Join on the next GUI frame after the player has approved
 // the host packages. A network-chunk callback must not initiate a relaunch.
-static void showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount)
+void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount)
 {
 	if(!ENGINE)
 		return;
@@ -107,17 +108,26 @@ static void showLanArchiveReadyForJoin(const std::string & fingerprint, std::siz
 		+ " (" + std::to_string(preparedCount) + ")";
 	for(const auto & room : ENGINE->windows().findWindows<GlobalLobbyRoomWindow>())
 	{
-		if(!room->approvePreparedLanJoin(fingerprint))
+		if(!room->matchesLanArchiveOffer(fingerprint))
 			continue;
 
-		// First-use trust was already confirmed before staging. Continue
-		// automatically without a second confirmation, while still allowing
-		// the player to close the room before the next frame.
+		// The host can change mods or fill its last seat during a long download.
+		// Recheck the live lobby before touching the player's preset or restarting.
 		std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-		ENGINE->dispatchMainThread([weakRoom, fingerprint]()
+		ENGINE->dispatchMainThread([this, weakRoom, fingerprint]()
 		{
-			if(auto openRoom = weakRoom.lock())
-				openRoom->joinApprovedLanSession(fingerprint);
+			auto openRoom = weakRoom.lock();
+			if(!openRoom || !ENGINE->windows().isTopWindow(openRoom.get())
+				|| getState() != EClientState::NONE || networkConnection
+				|| !openRoom->matchesLanArchiveOffer(fingerprint))
+				return;
+			const auto address = serverHostname;
+			const auto port = serverPort;
+			auto join = onLobbyPreviewJoin;
+			ENGINE->windows().popWindows(1);
+			const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
+			logNetwork->info("LAN archive preparation requesting fresh lobby preview");
+			startLobbyPreview(address, port, std::move(join), supportsPreview, false, fingerprint, true);
 		});
 		return;
 	}
@@ -345,6 +355,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			lobbyPreviewMode = false;
 			lobbyPreviewCapabilityAdvertised = false;
 			lobbyPreviewAutoJoinAfterRelaunch = false;
+			lobbyPreviewAutoJoinAfterArchives = false;
 			lobbyPreviewExpectedHostModsSha256.clear();
 			onLobbyPreviewJoin = {};
 			if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
@@ -1315,6 +1326,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		lobbyPreviewMode = false;
 		lobbyPreviewCapabilityAdvertised = false;
 		lobbyPreviewAutoJoinAfterRelaunch = false;
+		lobbyPreviewAutoJoinAfterArchives = false;
 		lobbyPreviewExpectedHostModsSha256.clear();
 		onLobbyPreviewJoin = {};
 		logicConnection.reset();
@@ -1517,7 +1529,7 @@ void CServerHandler::sendGamePack(const CPackForServer & pack) const
 	logicConnection->sendPack(pack);
 }
 
-void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256)
+void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives)
 {
 	lanArchiveApprovedHostOffer.clear(); // A different preview needs fresh content approval.
 	pendingLanJoinFingerprint.clear();
@@ -1525,6 +1537,7 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 	lobbyPreviewMode = true;
 	lobbyPreviewCapabilityAdvertised = capabilityAdvertised;
 	lobbyPreviewAutoJoinAfterRelaunch = autoJoinAfterRelaunch;
+	lobbyPreviewAutoJoinAfterArchives = autoJoinAfterArchives;
 	onLobbyPreviewJoin = std::move(onJoin);
 	connectToServer(addr, port);
 }
@@ -1554,6 +1567,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	lobbyPreviewMode = false;
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
+	lobbyPreviewAutoJoinAfterArchives = false;
 	lobbyPreviewExpectedHostModsSha256.clear();
 	pendingLanJoinFingerprint.clear();
 	onLobbyPreviewJoin = {};
@@ -1849,11 +1863,13 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	const bool canPreviewLocalPreparation = lobbyPreviewCapabilityAdvertised && extendedPreview != nullptr;
 	const ModArchiveManifest hostArchives = canPreviewLocalPreparation ? extendedPreview->archives : ModArchiveManifest{};
 	const bool resumeApprovedJoin = lobbyPreviewAutoJoinAfterRelaunch;
+	const bool resumePreparedArchives = lobbyPreviewAutoJoinAfterArchives;
 	const std::string approvedHostModsSha256 = std::move(lobbyPreviewExpectedHostModsSha256);
 	lobbyPreviewExpectedHostModsSha256.clear();
 	lobbyPreviewMode = false;
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
+	lobbyPreviewAutoJoinAfterArchives = false;
 
 	// Close the temporary query connection
 	if(networkConnection)
@@ -1892,10 +1908,12 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	roomDescription.description = selectedHost.displayEndpoint();
 	const std::string hostIdentity = pack.hostAccountDisplayName.empty() ? roomDescription.description
 		: pack.hostAccountDisplayName + " (" + roomDescription.description + ")";
+	const bool samePreparedOffer = resumePreparedArchives && canPreviewLocalPreparation
+		&& !approvedHostModsSha256.empty() && selectedHost.approvedHostModsSha256 == approvedHostModsSha256;
 	if(canPreviewLocalPreparation)
 	{
 		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
-		if(LanModArchiveCache::hasApprovedHostOffer(userData, selectedHost.approvedHostModsSha256))
+		if(samePreparedOffer || LanModArchiveCache::hasApprovedHostOffer(userData, selectedHost.approvedHostModsSha256))
 		{
 			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 			const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives, userData);
@@ -1993,6 +2011,28 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			logGlobal->info("LAN archive trust dialog opened");
 		},
 		canPreviewLocalPreparation ? std::function<void()>([this]() { refreshLanLobbyPreview(); }) : std::function<void()>{});
+
+	// A completed download is not permission to join a changed or full room.
+	// An unchanged offer with all archives still verified can continue without
+	// asking the player to approve the same content twice.
+	if(resumePreparedArchives)
+	{
+		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+		if(samePreparedOffer && lanArchiveApprovedHostOffer == approvedHostModsSha256
+			&& room && room->approvePreparedLanJoin(approvedHostModsSha256))
+		{
+			logNetwork->info("LAN prepared archives confirmed by fresh lobby preview");
+			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
+			ENGINE->dispatchMainThread([weakRoom, approvedHostModsSha256]()
+			{
+				if(auto openRoom = weakRoom.lock())
+					openRoom->joinApprovedLanSession(approvedHostModsSha256);
+			});
+		}
+		else
+			logNetwork->info("LAN prepared archive auto-join paused by fresh lobby preview");
+		return;
+	}
 
 	// The player approved this LAN room before relaunch. The host may have changed.
 	// Continue only if the fresh preview permits joining without further changes.
