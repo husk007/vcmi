@@ -191,22 +191,29 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
 })
 
 
-def missing_gui_match_evidence(report: Path) -> set[str]:
+FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
+                              - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview"}
+                              | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
+                                 "guiNoArchivePayloadDuringMatch"})
+
+
+def missing_gui_match_evidence(report: Path, *, fresh_match=False) -> set[str]:
+    required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
     try:
         root = ET.parse(report).getroot()
     except (OSError, ET.ParseError):
-        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+        return set(required)
     cases = [case for case in root.iter("testcase")
              if case.get("classname") == "LanModSyncTest"
              and case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"]
     if len(cases) != 1:
-        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+        return set(required)
     case = cases[0]
     if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
-        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+        return set(required)
     passed = {prop.get("name") for prop in case.findall("./properties/property")
               if prop.get("value") == "passed"}
-    return REQUIRED_GUI_MATCH_PROPERTIES - passed
+    return required - passed
 
 
 def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]:
@@ -214,6 +221,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
     env = os.environ.copy()
     env.pop("VCMI_LAN_TEST_START_MAP", None)
     env.pop("VCMI_LAN_TEST_SILENT_HOST_PID", None)
+    env.pop("VCMI_LAN_TEST_GUI_FRESH_MATCH", None)
     env.update({
         "XDG_CONFIG_HOME": str(host_config),
         "XDG_DATA_HOME": str(workspace / "share"),
@@ -263,6 +271,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         user_data, host_config = stage_fixture(args.assets_dir, workspace)
         env = acceptance_environment(workspace, host_config)
+        if args.fresh_match:
+            env["VCMI_LAN_TEST_GUI_FRESH_MATCH"] = "1"
         # No map is intentional for the live lobby-loss/rollback fixture.
         # The default still exercises the generated playable three-human map.
         resource = select_gui_start_map(binaries, user_data, workspace, env, args.assets_dir,
@@ -314,7 +324,7 @@ def run(args: argparse.Namespace) -> int:
                 required_pass = required_gui_tests_passed(test_log.read_text(encoding="utf-8", errors="replace"))
                 missing = set()
                 if not args.lobby_only and not args.silent_host and not args.start_map:
-                    missing = missing_gui_match_evidence(test_xml)
+                    missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match)
                 success = completed.returncode == 0 and required_pass and not missing
                 if missing:
                     print("Missing generated-map GUI match evidence: " + ", ".join(sorted(missing)),
@@ -337,6 +347,9 @@ def run(args: argparse.Namespace) -> int:
                     elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
+                        if args.fresh_match:
+                            print("The initial archive download guest played without an intervening "
+                                  "crash or repeat join; no additional archive bytes during gameplay.")
                         print("This covers two desktop GUI processes on one machine; separate-device "
                               "LAN acceptance remains to be verified.")
                     else:
@@ -1200,6 +1213,9 @@ def main() -> int:
                                "Maps/*.h3m or *.vmap (>=3 human slots)")
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
+    gui_mode.add_argument("--fresh-match", action="store_true",
+                          help="keep the first-download GUI guest connected for the entire generated match "
+                               "instead of crashing and rejoining from cache")
     parser.add_argument("--silent-host", action="store_true",
                         help="pause the isolated Linux host after day one, or in the registered lobby "
                              "with --lobby-only, and require TCP timeout recovery")
@@ -1280,11 +1296,13 @@ def main() -> int:
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active without force-stop")
+    if args.fresh_match and args.silent_host:
+        parser.error("--fresh-match requires an uninterrupted generated-map match")
     if args.silent_host and args.start_map:
         parser.error("--silent-host requires the generated map or --lobby-only")
-    if (args.lobby_only or args.silent_host) and (args.manual_role or args.verify_only or args.capture_android
+    if (args.lobby_only or args.silent_host or args.fresh_match) and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
-        parser.error("--lobby-only and --silent-host require automated desktop GUI acceptance")
+        parser.error("--lobby-only, --silent-host and --fresh-match require automated desktop GUI acceptance")
     if args.manual_map and (not args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--manual-map requires a desktop manual launch")

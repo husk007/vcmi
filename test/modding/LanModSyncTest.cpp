@@ -6474,6 +6474,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// Match mode must exercise the installed-only Join button, not seed a LAN session.
 		// Lobby-only mode retains the controlled-relaunch fault-injection fixture.
 		const bool freshInstalledJoin = std::getenv("VCMI_LAN_TEST_START_MAP") != nullptr;
+		const bool freshDownloadMatch = std::getenv("VCMI_LAN_TEST_GUI_FRESH_MATCH") != nullptr;
+		ASSERT_TRUE(!freshDownloadMatch || (freshInstalledJoin && !std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID")));
 		if(!freshInstalledJoin)
 		{
 			ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
@@ -6489,6 +6491,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// A second desktop process must connect to the same live host at the
 		// same time, but with its own durable LAN preset and one-shot token.
 		std::string secondGuiGuestName;
+		std::optional<std::uint64_t> guiArchivePayloadAfterJoin;
 		pid_t secondGuiGroup = -1;
 		const auto stopSecondClient = vstd::makeScopeGuard([&]()
 		{
@@ -6934,8 +6937,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			RecordProperty("guiRegistrationRefreshRejoin", "passed");
 		}
 
-		// The second gameplay client must obtain its own archive via the production
-		// consent UI, recover after a crash, and rejoin without test-side staging.
+		// The default run recovers after a crash and rejoins with the same cache.
+		// Fresh-match mode keeps the initial download guest connected for gameplay.
 		{
 			const auto & freshConfig = secondConfigRoot;
 			const auto & freshData = secondDataHome;
@@ -7297,14 +7300,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto verifiedArchive = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
 					syncedMods->archives.at(cachedRootId).sha256);
 				ASSERT_TRUE(verifiedArchive);
-				if(!firstRound)
+				if(!firstRound || freshDownloadMatch)
 				{
-					ASSERT_TRUE(firstArchiveWriteTime.has_value());
-					EXPECT_EQ(fs::last_write_time(*verifiedArchive), *firstArchiveWriteTime);
+					if(!firstRound)
+					{
+						ASSERT_TRUE(firstArchiveWriteTime.has_value());
+						EXPECT_EQ(fs::last_write_time(*verifiedArchive), *firstArchiveWriteTime);
+					}
+					else
+						RecordProperty("guiFreshArchivePayload", "passed");
 					secondGuiGuestName = registeredName;
 					ASSERT_NE(secondGuiGuestName, guiGuestName);
+					guiArchivePayloadAfterJoin = hostPayloadBytes();
 					secondGuiGroup = freshGroup;
-					continue;
+					break;
 				}
 				firstArchiveWriteTime = fs::last_write_time(*verifiedArchive);
 
@@ -7368,7 +7377,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					syncedMods->archives.at(cachedRootId).sha256));
 				EXPECT_FALSE(fs::exists(freshUserData / "Mods" / cachedRootId));
 			}
-			RecordProperty("guiFirstAndRepeatArchivePayload", "passed");
+			if(!freshDownloadMatch)
+				RecordProperty("guiFirstAndRepeatArchivePayload", "passed");
 		}
 
 
@@ -7967,6 +7977,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							<< "Cached GUI did not restore its personal preset on match completion";
 						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(secondUserData, cachedRootId,
 							cachedOffer->second.sha256));
+						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
+						ASSERT_EQ(hostPayloadBytes(), *guiArchivePayloadAfterJoin)
+							<< "Gameplay or personal reload requested additional host archives";
+						if(freshDownloadMatch)
+							RecordProperty("guiFreshDownloadCompletedMatch", "passed");
+						RecordProperty("guiNoArchivePayloadDuringMatch", "passed");
 						RecordProperty("guiDownloadedGuestCompletedMatch", "passed");
 						RecordProperty("guiBothGuestsReloadedPersonalResourcesAfterMatch", "passed");
 					}

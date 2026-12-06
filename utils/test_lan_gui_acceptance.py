@@ -15,6 +15,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       select_gui_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       missing_gui_match_evidence, REQUIRED_GUI_MATCH_PROPERTIES,
+                                      FRESH_GUI_MATCH_PROPERTIES,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round, begin_desktop_round,
@@ -89,9 +90,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         workspace = self.base / "session"
         config = workspace / "config"
         with patch.dict("os.environ", {"VCMI_LAN_TEST_SERVER_HOST": "192.0.2.2",
-                                       "VCMI_LAN_TEST_SILENT_HOST_PID": "123"}):
+                                       "VCMI_LAN_TEST_SILENT_HOST_PID": "123",
+                                       "VCMI_LAN_TEST_GUI_FRESH_MATCH": "1"}):
             env = acceptance_environment(workspace, config)
         self.assertNotIn("VCMI_LAN_TEST_SILENT_HOST_PID", env)
+        self.assertNotIn("VCMI_LAN_TEST_GUI_FRESH_MATCH", env)
         self.assertEqual(env["VCMI_LAN_TEST_SERVER_HOST"], "127.0.0.1")
         self.assertEqual(env["VCMI_LAN_TEST_GUI_CLIENT"], "1")
         self.assertEqual(env["VCMI_LAN_TEST_HOST_LOG"],
@@ -200,6 +203,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         write_report(required)
         self.assertFalse(missing_gui_match_evidence(report))
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
+                         {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
+                          "guiNoArchivePayloadDuringMatch"})
+        write_report(FRESH_GUI_MATCH_PROPERTIES)
+        self.assertFalse(missing_gui_match_evidence(report, fresh_match=True))
+        self.assertEqual(missing_gui_match_evidence(report),
+                         {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview"})
+        write_report(required)
         for tag in ("skipped", "failure", "error"):
             write_report(required, f"<{tag}/>")
             self.assertEqual(missing_gui_match_evidence(report), required)
