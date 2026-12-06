@@ -1,3 +1,3 @@
 2026-12-06
-Base: 319d8133efe750ae2ad83ce3eab034c43af8a24f
-Compile accumulated GUI match restoration and validate the mandatory generated-match evidence runner.
+Base: 060c25111cc1cab8992d8c9da9f0325783604c78
+Compile fresh-preview recovery after a TCP disconnect before the lobby response; validate the real client fixture.

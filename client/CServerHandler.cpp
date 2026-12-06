@@ -1283,11 +1283,13 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	const bool remoteLanGuest = !isServerLocal() && serverMode == EServerMode::LOCAL
 		&& loadMode == ELoadMode::MULTI && !hotseatMode;
 	const bool pendingRemoteLanJoin = getState() == EClientState::CONNECTING && remoteLanGuest;
-	// Only a negotiated registration can be retried through the fresh LAN preview.
-	// Never retry using a temporary preset whose resources still need a reload.
-	bool mayRefreshRejectedJoin = pendingRemoteLanJoin && !lobbyPreviewMode
-		&& !lanArchiveDownloading && logicConnection
-		&& logicConnection->uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix);
+	// A preview socket can disconnect before any lobby response arrives.
+	// A controlled relaunch must restore personal resources before retrying.
+	const bool disconnectedPreview = pendingRemoteLanJoin && lobbyPreviewMode
+		&& !lobbyPreviewAutoJoinAfterRelaunch;
+	const bool rejectedRegistration = pendingRemoteLanJoin && !lobbyPreviewMode
+		&& logicConnection && logicConnection->uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix);
+	bool mayRefreshJoin = !lanArchiveDownloading && (disconnectedPreview || rejectedRegistration);
 
 	waitForServerShutdown();
 
@@ -1324,26 +1326,29 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 			{
 				if(LIBRARY->modh->restoreLanSession())
 				{
-					mayRefreshRejectedJoin = false;
+					mayRefreshJoin = false;
 					restartAfterRestoringLanMods();
 				}
 			}
 			catch(const std::exception & e)
 			{
-				mayRefreshRejectedJoin = false;
+				mayRefreshJoin = false;
 				logNetwork->error("Unable to restore LAN mod preset after pre-lobby disconnection: %s", e.what());
 			}
 		}
 		else
-			mayRefreshRejectedJoin = false;
+			mayRefreshJoin = false;
 		if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 			ENGINE->windows().popWindows(1);
-		if(mayRefreshRejectedJoin && ENGINE && !settings["session"]["headless"].Bool())
+		if(mayRefreshJoin && ENGINE && !settings["session"]["headless"].Bool())
 		{
 			CInfoWindow::showYesNoDialog(
-				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRegistrationRefreshOffer"), {},
+				LIBRARY->generaltexth->translate(disconnectedPreview
+					? "vcmi.lobby.preview.lanConnectionRefreshOffer"
+					: "vcmi.lobby.preview.lanRegistrationRefreshOffer"), {},
 				[this]() { refreshLanLobbyPreview(false); }, []() {});
-			logNetwork->info("LAN registration preview refresh offered");
+			logNetwork->info(disconnectedPreview ? "LAN preview disconnect refresh offered"
+				: "LAN registration preview refresh offered");
 		}
 		else
 			showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));

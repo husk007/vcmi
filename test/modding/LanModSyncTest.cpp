@@ -6608,9 +6608,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// Reserve a loopback port without listening. The real GUI must offer
 			// an explicit fresh preview on TCP refusal, including a second refusal.
 			// No connection, cache transfer or temporary preset may be created.
-			NetworkContext refusedContext;
 			using Tcp = boost::asio::ip::tcp;
-			Tcp::acceptor refused(refusedContext);
+			Tcp::acceptor refused(network->getContext());
 			refused.open(Tcp::v4());
 			refused.bind(Tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
 			ASSERT_TRUE(launchDirect("127.0.0.1", std::to_string(refused.local_endpoint().port())));
@@ -6618,6 +6617,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto refusedLogSize = readDirectLog().size();
 			ASSERT_TRUE(sendEnter());
 			ASSERT_TRUE(waitForMarker("LAN connection preview refresh offered", refusedLogSize));
+
+			// The same endpoint now accepts TCP but closes before answering the preview.
+			// Verify the real client can retry that failed preview as well.
+			refused.listen();
+			auto previewSocket = std::make_shared<Tcp::socket>(network->getContext());
+			auto queryByte = std::make_shared<std::array<char, 1>>();
+			auto queryReceived = std::make_shared<bool>(false);
+			refused.async_accept(*previewSocket,
+				[previewSocket, queryByte, queryReceived](const boost::system::error_code & error)
+				{
+					if(error)
+						return;
+					previewSocket->async_read_some(boost::asio::buffer(*queryByte),
+						[previewSocket, queryByte, queryReceived](const boost::system::error_code & readError, std::size_t count)
+						{
+							*queryReceived = !readError && count > 0;
+							boost::system::error_code ignored;
+							previewSocket->close(ignored);
+						});
+				});
+			const auto disconnectedLogSize = readDirectLog().size();
+			ASSERT_TRUE(sendEnter());
+			ASSERT_TRUE(waitForMarker("LAN preview disconnect refresh offered", disconnectedLogSize));
+			ASSERT_TRUE(*queryReceived);
+			RecordProperty("guiTcpPreviewDisconnectRefresh", "passed");
 			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 			{
 				std::ifstream input(directSettings, std::ios::binary);
