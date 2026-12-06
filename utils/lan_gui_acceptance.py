@@ -379,10 +379,10 @@ def run(args: argparse.Namespace) -> int:
 
 
 
-def write_guest_fixture(data: Path, settings: Path):
-    # One required root is installed but disabled; the other is genuinely absent.
+def write_guest_fixture(data: Path, settings: Path, *, installed_only=False):
     # Neither the cache nor a controlled relaunch token is pre-populated.
-    shutil.rmtree(data / "Mods" / "lan-ci-extra")
+    if not installed_only:
+        shutil.rmtree(data / "Mods" / "lan-ci-extra")
     private = data / "Mods" / "lan-guest-private"
     private.mkdir()
     (private / "mod.json").write_text(json.dumps({
@@ -406,7 +406,8 @@ def write_guest_fixture(data: Path, settings: Path):
     settings.write_text(json.dumps(original), encoding="utf-8")
 
 
-def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False, fresh_only=False):
+def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False,
+                   fresh_only=False, installed_only=False):
     """Prepare a persistent, isolated profile for a real player on a LAN device."""
     assets = assets.expanduser().resolve(strict=True)
     workspace = workspace.expanduser().resolve()
@@ -415,6 +416,10 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
     marker = workspace / "manual-session.json"
     baseline = workspace / "original-modSettings.json"
     identity = {"role": role, "assets": str(assets)}
+    if installed_only:
+        if role != "guest":
+            raise ValueError("installed-only profile is a guest profile")
+        identity["installed_only"] = True
     data = workspace / "share" / "vcmi"
     config = workspace / "config"
     settings = config / "vcmi" / "modSettings.json"
@@ -430,7 +435,10 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
         raise ValueError("manual profile does not exist")
     data, config = stage_fixture(assets, workspace, copy_game_assets=os.name == "nt")
     if role == "guest":
-        write_guest_fixture(data, settings)
+        write_guest_fixture(data, settings, installed_only=installed_only)
+    if installed_only:
+        (workspace / "original-installed-mods.json").write_text(
+            json.dumps(installed_mod_hashes(data), indent=2), encoding="utf-8")
     baseline.write_bytes(settings.read_bytes())
     marker.write_text(json.dumps(identity), encoding="utf-8")
     return data, config, baseline
@@ -463,17 +471,46 @@ def stage_manual_acceptance_map(data: Path, source: Path) -> Path:
     return destination
 
 
-def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
-    """Check restoration and the actual content-addressed cache after a real match."""
-    expected_digest = expected_digest.lower()
-    if len(expected_digest) != 64 or any(c not in "0123456789abcdef" for c in expected_digest):
-        raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
+def verify_restored_guest_preset(config: Path, baseline: Path):
     original = json.loads(baseline.read_text(encoding="utf-8"))
     actual = json.loads((config / "vcmi" / "modSettings.json").read_text(encoding="utf-8"))
     if (actual.get("lanSession") is not None
             or actual.get("activePreset") != original["activePreset"]
             or actual.get("presets") != original["presets"]):
         raise ValueError("guest personal preset was not fully restored")
+
+
+def installed_mod_hashes(data: Path) -> dict:
+    mods = data / "Mods"
+    return {path.relative_to(mods).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(mods.rglob("*")) if path.is_file()}
+
+
+def verify_installed_only_guest(data: Path, config: Path, baseline: Path,
+                                host_evidence: Path, expected_digest: str) -> dict:
+    """Verify a completed installed-only match without an archive download."""
+    verify_restored_guest_preset(config, baseline)
+    original = json.loads((baseline.parent / "original-installed-mods.json").read_text(encoding="utf-8"))
+    if installed_mod_hashes(data) != original:
+        raise ValueError("guest installed mods differ from their original content")
+    if any((data / "lan-mod-archives").rglob("*.zip")):
+        raise ValueError("installed-only guest unexpectedly has cached archives")
+    host_result = host_evidence / "first" / "result"
+    guest_result = baseline.parent / "desktop-evidence" / "first" / "result"
+    payload = read_host_payload_bytes(host_result / "server.log", expected_digest.lower(), "lan-ci-extra")
+    if payload != 0:
+        raise ValueError(f"installed-only match transferred {payload} archive bytes")
+    return {"preset_restored": True, "installed_mods_unchanged": True, "host_payload_bytes": payload,
+            "client_match_results": verify_client_match_pair(
+                host_result / "client.log", guest_result / "client.log")}
+
+
+def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
+    """Check restoration and the actual content-addressed cache after a real match."""
+    expected_digest = expected_digest.lower()
+    if len(expected_digest) != 64 or any(c not in "0123456789abcdef" for c in expected_digest):
+        raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
+    verify_restored_guest_preset(config, baseline)
     if (data / "Mods" / "lan-ci-extra").exists():
         raise ValueError("host-only mod appeared in the guest's private installed Mods")
     for mod in ("lan-ci-fixture", "lan-guest-private"):
@@ -1110,10 +1147,11 @@ def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, works
 def run_manual(args: argparse.Namespace) -> int:
     capture_round = getattr(args, "capture_desktop_result", None)
     repeat_host = getattr(args, "repeat_join_host", None)
+    installed_only = getattr(args, "installed_only", False)
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role,
         existing_only=args.verify_only or bool(capture_round) or bool(repeat_host),
-        fresh_only=bool(args.first_join_host))
+        fresh_only=bool(args.first_join_host), installed_only=installed_only)
     if repeat_host:
         record = baseline.parent / "first-round-evidence.json"
         if not record.is_file():
@@ -1123,6 +1161,10 @@ def run_manual(args: argparse.Namespace) -> int:
             raise ValueError("first-round guest cache evidence differs before repeat join")
     if capture_round:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
+        return 0
+    if args.verify_only and installed_only:
+        print(json.dumps(verify_installed_only_guest(
+            data, config, baseline, args.desktop_host_evidence, args.expected_sha256), indent=2))
         return 0
     if args.verify_only:
         evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
@@ -1203,8 +1245,12 @@ def run_manual(args: argparse.Namespace) -> int:
     if args.first_join_host:
         command.extend(["--lan-preview-host", args.first_join_host,
                         "--lan-preview-port", str(args.first_join_port)])
-        print("Fresh guest: inspect the real host preview and explicitly approve its mod packages. "
-              "No cache, preset or relaunch token was pre-populated.", flush=True)
+        if installed_only:
+            print("Installed-only guest: use Join to activate the two installed, disabled roots. "
+                  "No cache or relaunch token was pre-populated.", flush=True)
+        else:
+            print("Fresh guest: inspect the real host preview and explicitly approve its mod packages. "
+                  "No cache, preset or relaunch token was pre-populated.", flush=True)
     if repeat_host:
         command.extend(["--lan-preview-host", repeat_host,
                         "--lan-preview-port", str(args.repeat_join_port)])
@@ -1242,6 +1288,8 @@ def main() -> int:
                         help="keep isolated test files and logs even on success")
     parser.add_argument("--manual-role", choices=("host", "guest"),
                         help="launch the normal GUI on a real LAN device with an isolated persistent profile")
+    parser.add_argument("--installed-only", action="store_true",
+                        help="manual guest with both required roots installed but disabled; verify one zero-transfer match")
     parser.add_argument("--workspace", type=Path,
                         help="persistent profile path for manual LAN testing; reuse for the second match")
     parser.add_argument("--first-join-host",
@@ -1294,6 +1342,15 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.installed_only:
+        if (args.manual_role != "guest" or args.manual_round == "repeat"
+                or args.capture_desktop_result == "repeat" or args.repeat_join_host is not None
+                or args.repeat_join_port is not None or args.record_first
+                or args.first_host_log or args.repeat_host_log or args.capture_android
+                or args.android_data or args.prepare_android_fixture):
+            parser.error("--installed-only requires a single manual desktop guest match")
+        if args.verify_only and not args.desktop_host_evidence:
+            parser.error("installed-only verification requires --desktop-host-evidence")
     if args.manual_round or args.capture_desktop_result or args.desktop_host_evidence:
         if (not args.manual_role or not args.workspace or args.capture_android
                 or args.android_data or args.prepare_android_fixture):

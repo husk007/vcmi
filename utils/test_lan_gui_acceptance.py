@@ -25,7 +25,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
                                       interrupt_android_host, ANDROID_ACCEPTANCE_DATA,
-                                      run_manual)
+                                      run_manual, verify_installed_only_guest)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
 
@@ -335,6 +335,55 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256 does not match"):
                 run_manual(args)
             launch.assert_not_called()
+
+    def test_installed_only_manual_match_checks_zero_transfer_and_full_restoration(self):
+        workspace = self.base / "installed"
+        data, config, baseline = manual_session(self.owned, workspace, "guest", installed_only=True)
+        original = json.loads(baseline.read_text())
+        for root in ("lan-ci-fixture", "lan-ci-extra"):
+            self.assertTrue((data / "Mods" / root / "mod.json").is_file())
+            self.assertNotIn(root, original["presets"]["personal"]["mods"])
+        self.assertFalse(original["presets"]["personal"]["settings"]["lan-ci-extra"]["units"])
+        self.assertFalse((data / "lan-mod-archives").exists())
+        with self.assertRaisesRegex(ValueError, "matching manual LAN profile"):
+            manual_session(self.owned, workspace, "guest")
+        host_evidence = self.base / "host-evidence"
+        host_result = host_evidence / "first" / "result"
+        guest_result = workspace / "desktop-evidence" / "first" / "result"
+        host_result.mkdir(parents=True)
+        guest_result.mkdir(parents=True)
+        (host_result / "client.log").write_text(
+            "Player red will be lead by human\nScenario result screen opened: victory\n")
+        (guest_result / "client.log").write_text(
+            "Player blue will be lead by human\nScenario result screen opened: defeat\n")
+        digest = "a" * 64
+        server = host_result / "server.log"
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        server.write_text(offer)
+        evidence = verify_installed_only_guest(data, config, baseline, host_evidence, digest)
+        self.assertEqual(evidence["host_payload_bytes"], 0)
+        self.assertTrue(evidence["preset_restored"])
+        self.assertTrue(evidence["installed_mods_unchanged"])
+        server.write_text(offer + f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=1\n")
+        with self.assertRaisesRegex(ValueError, "transferred 1"):
+            verify_installed_only_guest(data, config, baseline, host_evidence, digest)
+        server.write_text(offer)
+        settings = config / "vcmi" / "modSettings.json"
+        current = json.loads(settings.read_text())
+        current["presets"]["personal"]["settings"]["lan-ci-extra"]["units"] = True
+        settings.write_text(json.dumps(current))
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            verify_installed_only_guest(data, config, baseline, host_evidence, digest)
+        settings.write_bytes(baseline.read_bytes())
+        cache = data / "lan-mod-archives"
+        cache.mkdir()
+        (cache / "unexpected.zip").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "cached archives"):
+            verify_installed_only_guest(data, config, baseline, host_evidence, digest)
+        (cache / "unexpected.zip").unlink()
+        (data / "Mods" / "lan-ci-extra" / "mod.json").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "original content"):
+            verify_installed_only_guest(data, config, baseline, host_evidence, digest)
 
     def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
         host = self.base / "host"
