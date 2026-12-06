@@ -523,21 +523,22 @@ def verify_manual_host_transfers(first_log: Path, repeat_log: Path, expected_dig
     return {"first_host_payload_bytes": first, "repeat_host_payload_bytes": repeat}
 
 
+def read_client_match(content: str, path: Path) -> dict:
+    humans = list(re.finditer(r"Player ([^\r\n]+?) will be lead by human\b", content))
+    results = list(re.finditer(r"Scenario result screen opened: (victory|defeat)\b", content))
+    if (len(humans) != 1 or len(results) != 1
+            or humans[0].end() > results[0].start()):
+        raise ValueError(f"expected one human interface followed by one result screen: {path}")
+    return {"color": humans[0].group(1), "result": results[0].group(1)}
+
+
 def verify_client_match_pair(host_log: Path, guest_log: Path) -> dict:
     """Check that both GUI clients reached complementary results in one match."""
     if host_log.resolve(strict=True).samefile(guest_log.resolve(strict=True)):
         raise ValueError("separate host and guest client logs are required")
 
-    def read_match(path):
-        content = path.read_text(encoding="utf-8", errors="replace")
-        humans = list(re.finditer(r"Player ([^\r\n]+?) will be lead by human\b", content))
-        results = list(re.finditer(r"Scenario result screen opened: (victory|defeat)\b", content))
-        if (len(humans) != 1 or len(results) != 1
-                or humans[0].end() > results[0].start()):
-            raise ValueError(f"expected one human interface followed by one result screen: {path}")
-        return {"color": humans[0].group(1), "result": results[0].group(1)}
-
-    host, guest = read_match(host_log), read_match(guest_log)
+    host, guest = (read_client_match(path.read_text(encoding="utf-8", errors="replace"), path)
+                   for path in (host_log, guest_log))
     if host["color"] == guest["color"] or host["result"] == guest["result"]:
         raise ValueError("match must have distinct human colors and complementary results")
     return {"host": host, "guest": guest}
@@ -557,6 +558,71 @@ def verify_manual_client_matches(first_host: Path, first_guest: Path,
                                       ("repeat", paths[2], paths[3])):
         rounds[name] = verify_client_match_pair(host_log, guest_log)
     return {"client_match_results": rounds}
+
+
+def desktop_round_logs(workspace: Path, role: str) -> dict[str, Path]:
+    log_dir = workspace / "logs" if os.name == "nt" else workspace / "cache" / "vcmi"
+    logs = {"client": log_dir / "VCMI_Client_log.txt"}
+    if role == "host":
+        logs["server"] = log_dir / "VCMI_Server_log.txt"
+    return logs
+
+
+def begin_desktop_round(workspace: Path, role: str, round_name: str):
+    """Record pre-launch log contents so a previous match cannot satisfy capture."""
+    folder = workspace / "desktop-evidence" / round_name
+    if round_name == "repeat" and not (folder.parent / "first" / "result" / "client.log").is_file():
+        raise ValueError("capture the first desktop result before launching the repeat round")
+    if folder.exists():
+        raise ValueError(f"desktop round already started: {folder}; keep its evidence or use a new profile")
+    before = {name: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+              for name, path in desktop_round_logs(workspace, role).items()}
+    folder.mkdir(parents=True)
+    (folder / "started.json").write_text(json.dumps({"role": role, "before": before}),
+                                         encoding="utf-8")
+
+
+def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
+    """Capture live result and host transfer logs before a normal client relaunch."""
+    folder = workspace / "desktop-evidence" / round_name
+    started = json.loads((folder / "started.json").read_text(encoding="utf-8"))
+    logs = desktop_round_logs(workspace, role)
+    if started.get("role") != role or set(started["before"]) != set(logs):
+        raise ValueError("desktop round does not match the launched role")
+    destination = folder / "result"
+    if destination.exists():
+        raise ValueError(f"desktop result already captured: {destination}")
+    snapshots = {}
+    for name, path in logs.items():
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() == started["before"][name]:
+            raise ValueError(f"desktop log is unchanged since round launch: {path}")
+        snapshots[name] = content
+    match = read_client_match(snapshots["client"].decode("utf-8", errors="replace"), logs["client"])
+    if role == "host" and b"LAN archive offer:" not in snapshots["server"]:
+        raise ValueError("host log does not contain a LAN archive offer")
+    # Validate all snapshots before publishing any result files.
+    with tempfile.TemporaryDirectory(prefix=".capture-", dir=folder) as temp:
+        staging = Path(temp) / "result"
+        staging.mkdir()
+        for name, content in snapshots.items():
+            (staging / (name + ".log")).write_bytes(content)
+        staging.rename(destination)
+    return {"round": round_name, "role": role, **match, "evidence": str(destination)}
+
+
+def verify_captured_desktop_rounds(host_evidence: Path, guest_evidence: Path,
+                                   digest: str, archive_bytes: int) -> dict:
+    def captured(root, round_name, name):
+        return root / round_name / "result" / (name + ".log")
+
+    evidence = verify_manual_host_transfers(
+        captured(host_evidence, "first", "server"), captured(host_evidence, "repeat", "server"),
+        digest, archive_bytes)
+    evidence.update(verify_manual_client_matches(
+        captured(host_evidence, "first", "client"), captured(guest_evidence, "first", "client"),
+        captured(host_evidence, "repeat", "client"), captured(guest_evidence, "repeat", "client")))
+    return evidence
 
 
 def prepare_android_fixture(workspace: Path) -> dict:
@@ -1023,9 +1089,13 @@ def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, works
 
 
 def run_manual(args: argparse.Namespace) -> int:
+    capture_round = getattr(args, "capture_desktop_result", None)
     data, config, baseline = manual_session(
-        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only,
+        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only or bool(capture_round),
         fresh_only=bool(args.first_join_host))
+    if capture_round:
+        print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
+        return 0
     if args.verify_only:
         evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
                                               record_first=args.record_first)
@@ -1038,12 +1108,18 @@ def run_manual(args: argparse.Namespace) -> int:
             evidence.update(verify_manual_client_matches(
                 args.first_host_client_log, args.first_guest_client_log,
                 args.repeat_host_client_log, args.repeat_guest_client_log))
+        if getattr(args, "desktop_host_evidence", None):
+            if not evidence["preset_restored_after_both_rounds"]:
+                raise ValueError("record the first guest restoration before verifying both matches")
+            evidence.update(verify_captured_desktop_rounds(
+                args.desktop_host_evidence, baseline.parent / "desktop-evidence",
+                evidence["sha256"], evidence["bytes"]))
         print(json.dumps(evidence, indent=2))
         if args.record_first:
             print("First-round restoration and cache recorded. Reuse this workspace for the repeat match.")
         elif not evidence["preset_restored_after_both_rounds"]:
             print("No first-round guest record; only current restoration was verified.")
-        if args.first_host_client_log:
+        if args.first_host_client_log or getattr(args, "desktop_host_evidence", None):
             print("Both rounds have client gameplay/result, guest restoration and host payload evidence. "
                   "Keep the original logs and independently confirm they belong to the same LAN matches.")
         else:
@@ -1088,6 +1164,12 @@ def run_manual(args: argparse.Namespace) -> int:
     print(f"Client log: {client_log}", flush=True)
     print("For full-match evidence, copy this file while the result screen is open, "
           "before dismissing it or restarting the client. Save each round separately.", flush=True)
+    round_name = getattr(args, "manual_round", None)
+    if round_name:
+        begin_desktop_round(workspace, args.manual_role, round_name)
+        print(f"While the result screen is open, run the same tool in a second terminal "
+              f"with --manual-role {args.manual_role} --workspace and --assets-dir as before, "
+              f"and --capture-desktop-result {round_name} (omit --manual-round).", flush=True)
     # Use the normal desktop UI and its production restart path, not staged tokens.
     command = [str(client), "--nointro"]
     if args.first_join_host:
@@ -1132,6 +1214,12 @@ def main() -> int:
                         help="TCP port for --first-join-host")
     parser.add_argument("--manual-map", type=Path,
                         help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
+    parser.add_argument("--manual-round", choices=("first", "repeat"),
+                        help="mark a fresh desktop launch for result and transfer-log capture")
+    parser.add_argument("--capture-desktop-result", choices=("first", "repeat"),
+                        help="capture live result logs from a marked desktop round before dismissing the screen")
+    parser.add_argument("--desktop-host-evidence", type=Path,
+                        help="copied host desktop-evidence directory for final guest --verify-only")
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
     parser.add_argument("--record-first", action="store_true",
@@ -1166,6 +1254,18 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.manual_round or args.capture_desktop_result or args.desktop_host_evidence:
+        if (not args.manual_role or not args.workspace or args.capture_android
+                or args.android_data or args.prepare_android_fixture):
+            parser.error("desktop round evidence requires a manual desktop profile")
+        if args.manual_round and (args.verify_only or args.capture_desktop_result):
+            parser.error("--manual-round requires a desktop launch")
+        if args.capture_desktop_result and (args.verify_only or args.first_join_host
+                                            or args.manual_map or args.expected_sha256):
+            parser.error("--capture-desktop-result is a separate live result capture")
+        if args.desktop_host_evidence and (args.manual_role != "guest" or not args.verify_only
+                                           or args.record_first or args.first_host_log or args.repeat_host_log):
+            parser.error("--desktop-host-evidence requires final guest --verify-only without explicit host logs")
     if args.first_join_host is not None or args.first_join_port is not None:
         if (not args.first_join_host or any(c.isspace() for c in args.first_join_host)
                 or args.first_join_port is None or not 1 <= args.first_join_port <= 65535
@@ -1187,7 +1287,7 @@ def main() -> int:
         parser.error("--manual-map requires a desktop manual launch")
     client_logs = (args.first_host_client_log, args.first_guest_client_log,
                    args.repeat_host_client_log, args.repeat_guest_client_log)
-    if any(client_logs) and (not all(client_logs) or args.manual_role != "guest"
+    if any(client_logs) and (args.desktop_host_evidence or not all(client_logs) or args.manual_role != "guest"
                              or not args.verify_only or args.record_first
                              or not args.first_host_log or not args.repeat_host_log
                              or args.capture_android or args.android_data

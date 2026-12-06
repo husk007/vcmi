@@ -17,7 +17,9 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       missing_gui_match_evidence, REQUIRED_GUI_MATCH_PROPERTIES,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
-                                      capture_manual_guest_round,
+                                      capture_manual_guest_round, begin_desktop_round,
+                                      capture_desktop_result, desktop_round_logs,
+                                      verify_captured_desktop_rounds,
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
@@ -451,6 +453,53 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             output.write("Scenario result screen opened: defeat\n")
         with self.assertRaisesRegex(ValueError, "followed by one result screen"):
             verify_manual_client_matches(*logs)
+
+    def test_desktop_round_capture_preserves_live_results_across_log_replacement(self):
+        host = self.base / "host"
+        guest = self.base / "guest"
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        payload = f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=7\n"
+        for workspace, role in ((host, "host"), (guest, "guest")):
+            logs = desktop_round_logs(workspace, role)
+            for path in logs.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
+            logs["client"].write_text("Player red will be lead by human\n"
+                                      "Scenario result screen opened: victory\n")
+            if role == "host":
+                logs["server"].write_text(offer)
+            with self.assertRaisesRegex(ValueError, "capture the first"):
+                begin_desktop_round(workspace, role, "repeat")
+            begin_desktop_round(workspace, role, "first")
+            with self.assertRaisesRegex(ValueError, "unchanged since round launch"):
+                capture_desktop_result(workspace, role, "first")
+            self.assertFalse((workspace / "desktop-evidence" / "first" / "result").exists())
+            color = "red" if role == "host" else "blue"
+            result = "victory" if role == "host" else "defeat"
+            logs["client"].write_text(f"First launch\nPlayer {color} will be lead by human\n"
+                                      f"Scenario result screen opened: {result}\n")
+            if role == "host":
+                logs["server"].write_text(offer + payload)
+            capture = capture_desktop_result(workspace, role, "first")
+            self.assertEqual(capture["result"], result)
+            with self.assertRaisesRegex(ValueError, "already captured"):
+                capture_desktop_result(workspace, role, "first")
+            # A normal restore relaunch can overwrite the original client log.
+            logs["client"].write_text("Personal resources reloaded\n")
+            begin_desktop_round(workspace, role, "repeat")
+            with self.assertRaises(ValueError):
+                capture_desktop_result(workspace, role, "repeat")
+            logs["client"].write_text(f"Repeat launch\nPlayer {color} will be lead by human\n"
+                                      f"Scenario result screen opened: {result}\n")
+            if role == "host":
+                logs["server"].write_text(offer)
+            capture_desktop_result(workspace, role, "repeat")
+            logs["client"].write_text("Personal resources reloaded again\n")
+        evidence = verify_captured_desktop_rounds(host / "desktop-evidence",
+                                                 guest / "desktop-evidence", digest, 7)
+        self.assertEqual(evidence["first_host_payload_bytes"], 7)
+        self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
+        self.assertEqual(evidence["client_match_results"]["repeat"]["guest"]["result"], "defeat")
 
     def test_android_fixture_publishes_only_missing_root_and_isolates_profiles(self):
         workspace = self.base / "android-fixture"
