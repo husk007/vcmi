@@ -1109,9 +1109,18 @@ def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, works
 
 def run_manual(args: argparse.Namespace) -> int:
     capture_round = getattr(args, "capture_desktop_result", None)
+    repeat_host = getattr(args, "repeat_join_host", None)
     data, config, baseline = manual_session(
-        args.assets_dir, args.workspace, args.manual_role, existing_only=args.verify_only or bool(capture_round),
+        args.assets_dir, args.workspace, args.manual_role,
+        existing_only=args.verify_only or bool(capture_round) or bool(repeat_host),
         fresh_only=bool(args.first_join_host))
+    if repeat_host:
+        record = baseline.parent / "first-round-evidence.json"
+        if not record.is_file():
+            raise ValueError("record the first guest restoration before a direct repeat join")
+        first = json.loads(record.read_text(encoding="utf-8"))
+        if verify_manual_guest(data, config, baseline, first["sha256"]) != first:
+            raise ValueError("first-round guest cache evidence differs before repeat join")
     if capture_round:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
         return 0
@@ -1196,6 +1205,11 @@ def run_manual(args: argparse.Namespace) -> int:
                         "--lan-preview-port", str(args.first_join_port)])
         print("Fresh guest: inspect the real host preview and explicitly approve its mod packages. "
               "No cache, preset or relaunch token was pre-populated.", flush=True)
+    if repeat_host:
+        command.extend(["--lan-preview-host", repeat_host,
+                        "--lan-preview-port", str(args.repeat_join_port)])
+        print("Repeat guest: opening the live host preview with the recorded personal profile and cache. "
+              "Use Join on the unchanged offer; host logs must confirm zero archive bytes.", flush=True)
     if os.name == "nt":
         print("Wait for the relaunched client to exit before verifying the restored preset.", flush=True)
         return subprocess.run(command, cwd=binaries, env=env).returncode
@@ -1234,6 +1248,10 @@ def main() -> int:
                         help="open a real host preview with a new, empty-cache desktop guest profile")
     parser.add_argument("--first-join-port", type=int,
                         help="TCP port for --first-join-host")
+    parser.add_argument("--repeat-join-host",
+                        help="open a live host preview using a recorded, restored desktop guest profile")
+    parser.add_argument("--repeat-join-port", type=int,
+                        help="TCP port for --repeat-join-host")
     parser.add_argument("--manual-map", type=Path,
                         help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
     parser.add_argument("--manual-round", choices=("first", "repeat"),
@@ -1283,7 +1301,7 @@ def main() -> int:
         if args.manual_round and (args.verify_only or args.capture_desktop_result):
             parser.error("--manual-round requires a desktop launch")
         if args.capture_desktop_result and (args.verify_only or args.first_join_host
-                                            or args.manual_map or args.expected_sha256):
+                                            or args.repeat_join_host or args.manual_map or args.expected_sha256):
             parser.error("--capture-desktop-result is a separate live result capture")
         if args.desktop_host_evidence and (args.manual_role != "guest" or not args.verify_only
                                            or args.record_first or args.first_host_log or args.repeat_host_log):
@@ -1292,8 +1310,16 @@ def main() -> int:
         if (not args.first_join_host or any(c.isspace() for c in args.first_join_host)
                 or args.first_join_port is None or not 1 <= args.first_join_port <= 65535
                 or args.manual_role != "guest" or args.verify_only or args.capture_android
-                or args.android_data or args.prepare_android_fixture):
+                or args.android_data or args.prepare_android_fixture or args.manual_round == "repeat"):
             parser.error("--first-join-host and --first-join-port require a fresh desktop guest launch")
+    if args.repeat_join_host is not None or args.repeat_join_port is not None:
+        if (not args.repeat_join_host or any(c.isspace() for c in args.repeat_join_host)
+                or args.repeat_join_port is None or not 1 <= args.repeat_join_port <= 65535
+                or args.manual_role != "guest" or args.verify_only or args.capture_android
+                or args.android_data or args.prepare_android_fixture or args.capture_desktop_result
+                or args.first_join_host is not None or args.first_join_port is not None
+                or args.manual_round == "first"):
+            parser.error("--repeat-join-host and --repeat-join-port require a restored desktop guest launch")
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"

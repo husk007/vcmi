@@ -293,6 +293,49 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(env["XDG_CACHE_HOME"], str(workspace / "cache"))
         output.assert_any_call(f"Client log: {expected}", flush=True)
 
+    def test_direct_repeat_preview_requires_recorded_restoration_and_unchanged_cache(self):
+        binaries = self.base / "bin"
+        binaries.mkdir()
+        executable = binaries / "vcmiclient"
+        executable.touch()
+        executable.chmod(0o755)
+        workspace = self.base / "guest"
+        args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
+                                  manual_role="guest", verify_only=False,
+                                  first_join_host=None, first_join_port=None,
+                                  repeat_join_host="192.0.2.2", repeat_join_port=3030,
+                                  manual_map=None, bin_dir=binaries)
+        with patch("utils.lan_gui_acceptance.os.execve") as launch:
+            with self.assertRaisesRegex(ValueError, "profile does not exist"):
+                run_manual(args)
+            launch.assert_not_called()
+        data, config, baseline = manual_session(self.owned, workspace, "guest")
+        with self.assertRaisesRegex(ValueError, "record the first guest restoration"):
+            run_manual(args)
+        payload = b"host archive fixture"
+        digest = hashlib.sha256(payload).hexdigest()
+        cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+        cache.mkdir(parents=True)
+        archive = cache / (digest + ".zip")
+        archive.write_bytes(payload)
+        first = capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch:
+            self.assertEqual(run_manual(args), 0)
+        _, command, env = launch.call_args.args
+        self.assertEqual(command[-4:], ["--lan-preview-host", "192.0.2.2",
+                                       "--lan-preview-port", "3030"])
+        self.assertNotIn("--lan-relaunch-token", command)
+        self.assertEqual(env["XDG_DATA_HOME"], str(data.parent))
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(config))
+        self.assertEqual(archive.stat().st_mtime_ns, first["cache_mtime_ns"])
+        self.assertEqual((config / "vcmi" / "modSettings.json").read_bytes(), baseline.read_bytes())
+        archive.write_bytes(b"changed")
+        with patch("utils.lan_gui_acceptance.os.execve") as launch:
+            with self.assertRaisesRegex(ValueError, "SHA-256 does not match"):
+                run_manual(args)
+            launch.assert_not_called()
+
     def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
         host = self.base / "host"
         guest = self.base / "guest"
