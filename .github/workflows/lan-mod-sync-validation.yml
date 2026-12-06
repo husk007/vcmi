@@ -418,7 +418,7 @@ jobs:
               raise SystemExit("Missing live host multi-root interrupted download retry evidence")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("staleLanOfferRegistration", "refreshedLanOfferRejoin"):
+          for name in ("staleLanOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")

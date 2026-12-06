@@ -5519,6 +5519,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		firstPreview.connection->close();
 
 		JoinGuest firstPreparedConnection;
+		firstPreparedConnection.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+			+ firstTarget->approvedHostModsSha256 + ":" + firstPreparedConnection.uuid;
 		network->getContext().restart();
 		network->connectToRemote(firstPreparedConnection, firstTarget->hostname, firstTarget->port);
 		network->getContext().run_for(std::chrono::seconds(4));
@@ -5577,6 +5579,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	}
 
 	JoinGuest resumedConnection;
+	resumedConnection.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+		+ resumedTarget->approvedHostModsSha256 + ":" + resumedConnection.uuid;
 	network->getContext().restart();
 	network->connectToRemote(resumedConnection, resumedTarget->hostname, resumedTarget->port);
 	network->getContext().run_for(std::chrono::seconds(4));
@@ -5585,9 +5589,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_EQ(host.peer->connectionID, originalHostId) << "Guest-rejoin notification changed the host's identity";
 	EXPECT_NE(resumedConnection.assignedClientId, guest.assignedClientId);
 
-	// An additional player registration must coexist with the guest that
-	// relaunched with the host's installed gameplay mods. Archive-only sockets
-	// above do not prove that VCMI admits two actual lobby players.
+	// Keep the concurrent player on the legacy registration path. The prepared
+	// guest uses the negotiated offer fingerprint and both must reach gameplay.
 	JoinGuest concurrentPlayer;
 	JoinGuest rejoinedPlayer;
 	concurrentPlayer.uuid = "00000000-0000-4000-8000-000000000006";
@@ -6107,6 +6110,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_EQ(restoredGuest.exportCurrentPreset().toCompactString(), personalPreset);
 			EXPECT_EQ(restoredGuest.getAllPresets(), personalPresets);
 			EXPECT_EQ(restoredGuest.getActiveMods(), personalMods);
+			if(generatedThreeHumanMap && !HasFailure())
+				RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 			return;
 		}
 	}
@@ -6163,6 +6168,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		repeatedTarget->approvedHostModsSha256);
 
 	JoinGuest repeatedConnection;
+	repeatedConnection.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+		+ repeatedTarget->approvedHostModsSha256 + ":" + repeatedConnection.uuid;
 	network->getContext().restart();
 	network->connectToRemote(repeatedConnection, repeatedTarget->hostname, repeatedTarget->port);
 	network->getContext().run_for(std::chrono::seconds(4));
