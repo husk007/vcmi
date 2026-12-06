@@ -423,7 +423,7 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("staleLanOfferRegistration", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload"):
+          for name in ("staleLanOfferRegistration", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")
