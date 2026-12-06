@@ -6947,6 +6947,63 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint), !firstRound);
 				ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 
+				if(!firstRound)
+				{
+					const auto readRepeatLog = [&]()
+					{
+						std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+						return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+					};
+					const auto waitForRepeatMarker = [&](const std::string & marker, std::size_t offset)
+					{
+						const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+						while(std::chrono::steady_clock::now() < until)
+						{
+							network->getContext().restart();
+							network->getContext().run_for(std::chrono::milliseconds(250));
+							if(readRepeatLog().find(marker, offset) != std::string::npos)
+								return true;
+						}
+						return false;
+					};
+					// Withdraw the offer after the approved-cache preview but before Join.
+					// No restart, registration or download is allowed until a fresh offer is accepted.
+					ASSERT_TRUE(fs::is_regular_file(liveShare));
+					ASSERT_FALSE(fs::exists(withdrawnShare));
+					const auto cachedBefore = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+						syncedMods->archives.at(cachedRootId).sha256);
+					ASSERT_TRUE(cachedBefore);
+					const auto cachedWriteTime = fs::last_write_time(*cachedBefore);
+					fs::rename(liveShare, withdrawnShare);
+					const auto beforeRejectedJoin = readRepeatLog().size();
+					ASSERT_TRUE(sendEnter());
+					ASSERT_TRUE(waitForRepeatMarker("LAN prepared archive auto-join paused by fresh lobby preview", beforeRejectedJoin));
+					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+					{
+						std::ifstream pausedInput(freshSettings, std::ios::binary);
+						const std::string pausedBytes((std::istreambuf_iterator<char>(pausedInput)), std::istreambuf_iterator<char>());
+						ASSERT_FALSE(pausedBytes.empty());
+						const JsonNode pausedState(pausedBytes.data(), pausedBytes.size(), "Paused approved-cache LAN join");
+						ASSERT_TRUE(pausedState["lanSession"].isNull());
+						ASSERT_EQ(pausedState["activePreset"].String(), secondOriginal["activePreset"].String());
+						ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+					}
+					const auto cachedAfter = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+						syncedMods->archives.at(cachedRootId).sha256);
+					ASSERT_TRUE(cachedAfter);
+					ASSERT_EQ(*cachedAfter, *cachedBefore);
+					ASSERT_EQ(fs::last_write_time(*cachedAfter), cachedWriteTime);
+					ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+
+					fs::rename(withdrawnShare, liveShare);
+					const auto beforeRefresh = readRepeatLog().size();
+					ASSERT_TRUE(sendEnter()) << "Refresh the withdrawn cached offer";
+					ASSERT_TRUE(waitForRepeatMarker("LAN mod preview ready with approved cached archives", beforeRefresh));
+					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+				}
+
 				ASSERT_TRUE(sendEnter()) << "Install xdotool for the isolated GUI acceptance test";
 				if(firstRound)
 				{
@@ -7051,7 +7108,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					std::ifstream cachedLog(freshLogs / "VCMI_Client_log.txt");
 					const std::string cachedOutput((std::istreambuf_iterator<char>(cachedLog)), std::istreambuf_iterator<char>());
-					const auto requested = cachedOutput.find("LAN approved cached join requesting fresh lobby preview");
+					const auto requested = cachedOutput.rfind("LAN approved cached join requesting fresh lobby preview");
 					ASSERT_NE(requested, std::string::npos);
 					ASSERT_NE(cachedOutput.find("LAN prepared archives confirmed by fresh lobby preview", requested), std::string::npos)
 						<< "An approved cache hit must confirm the live offer before relaunch";
