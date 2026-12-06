@@ -1934,7 +1934,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				lanArchiveApprovedHostOffer = selectedHost.approvedHostModsSha256;
 		}
 	}
-	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](bool installedOnly)
+	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](bool installedOnly, bool cachedOnly)
 	{
 		if(canPreviewLocalPreparation)
 		{
@@ -1943,6 +1943,12 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			// Installed-only consent cannot authorize an archive-based session.
 			if(installedOnly && (!plan || !plan->requiresChanges()))
 				return;
+			// An archive approval must not turn into a different kind of join.
+			if(cachedOnly && (plan || lanArchiveApprovedHostOffer != selectedHost.approvedHostModsSha256))
+			{
+				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
+				return;
+			}
 			bool relaunchPrepared = false;
 			try
 			{
@@ -1969,7 +1975,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			}
 			if(relaunchPrepared)
 				throw GameShutdownException();
-			if(installedOnly)
+			if(installedOnly || cachedOnly)
 			{
 				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
 				return;
@@ -2002,8 +2008,23 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 						selectedHost.approvedHostModsSha256, false, true);
 					return;
 				}
+				// Reuse the prepared-archive confirmation path for an already
+				// trusted cache hit. Do not mount content from a stale preview.
+				if(!plan && !selectedHost.approvedHostModsSha256.empty()
+					&& lanArchiveApprovedHostOffer == selectedHost.approvedHostModsSha256)
+				{
+					const auto address = serverHostname;
+					const auto port = serverPort;
+					auto join = onLobbyPreviewJoin;
+					ENGINE->windows().popWindows(1);
+					const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
+					logNetwork->info("LAN approved cached join requesting fresh lobby preview");
+					startLobbyPreview(address, port, std::move(join), supportsPreview, false,
+						selectedHost.approvedHostModsSha256, true);
+					return;
+				}
 			}
-			performJoin(false);
+			performJoin(false, false);
 		},
 		[this]()
 		{
@@ -2069,7 +2090,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					&& openRoom->allowsInstalledOnlyLanJoin())
 				{
 					logNetwork->info("LAN installed-only join confirmed by fresh lobby preview");
-					performJoin(true);
+					performJoin(true, false);
 				}
 			});
 		}
@@ -2089,10 +2110,13 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		{
 			logNetwork->info("LAN prepared archives confirmed by fresh lobby preview");
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([weakRoom, approvedHostModsSha256]()
+			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, performJoin]()
 			{
-				if(auto openRoom = weakRoom.lock())
-					openRoom->joinApprovedLanSession(approvedHostModsSha256);
+				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
+					&& ENGINE->windows().isTopWindow(openRoom.get())
+					&& getState() == EClientState::NONE && !networkConnection
+					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256))
+					performJoin(false, true); // Already rechecked: do not re-enter the preview callback.
 			});
 		}
 		else

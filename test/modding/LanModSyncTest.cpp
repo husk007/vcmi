@@ -7047,6 +7047,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						<< "Downloaded archives must be rechecked against the live lobby before relaunch";
 					RecordProperty("guiPreparedArchivesFreshPreview", "passed");
 				}
+				else
+				{
+					std::ifstream cachedLog(freshLogs / "VCMI_Client_log.txt");
+					const std::string cachedOutput((std::istreambuf_iterator<char>(cachedLog)), std::istreambuf_iterator<char>());
+					const auto requested = cachedOutput.find("LAN approved cached join requesting fresh lobby preview");
+					ASSERT_NE(requested, std::string::npos);
+					ASSERT_NE(cachedOutput.find("LAN prepared archives confirmed by fresh lobby preview", requested), std::string::npos)
+						<< "An approved cache hit must confirm the live offer before relaunch";
+					RecordProperty("guiApprovedCachedFreshPreview", "passed");
+				}
 				ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + 1);
 				const auto registeredName = host.observedGuestNames.back();
 				ASSERT_FALSE(registeredName.empty());
