@@ -14,6 +14,7 @@ import zipfile
 from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic_start_map,
                                       select_gui_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
+                                      missing_gui_match_evidence, REQUIRED_GUI_MATCH_PROPERTIES,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round,
@@ -178,6 +179,32 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                                f"[  SKIPPED ] {parsed_mod} (0 ms)\n"
                                                f"[       OK ] {installed} (100 ms)"))
         self.assertFalse(required_gui_tests_passed("[==========] 0 tests ran. (0 ms total)"))
+
+    def test_generated_match_requires_all_properties_on_the_actual_host_test(self):
+        report = self.base / "vcmitest.xml"
+        required = REQUIRED_GUI_MATCH_PROPERTIES
+        self.assertEqual(missing_gui_match_evidence(report), required)
+
+        def write_report(properties, extra="", name="RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"):
+            entries = "".join(f'<property name="{key}" value="passed"/>' for key in properties)
+            report.write_text(
+                '<testsuites><testsuite name="LanModSyncTest">'
+                f'<testcase classname="LanModSyncTest" name="{name}">'
+                f'<properties>{entries}</properties>{extra}</testcase>'
+                '</testsuite></testsuites>', encoding="utf-8")
+
+        write_report(required - {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
+        self.assertEqual(missing_gui_match_evidence(report),
+                         {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
+        write_report(required)
+        self.assertFalse(missing_gui_match_evidence(report))
+        for tag in ("skipped", "failure", "error"):
+            write_report(required, f"<{tag}/>")
+            self.assertEqual(missing_gui_match_evidence(report), required)
+        write_report(required, name="UnrelatedTest")
+        self.assertEqual(missing_gui_match_evidence(report), required)
+        report.write_text("<truncated", encoding="utf-8")
+        self.assertEqual(missing_gui_match_evidence(report), required)
 
     def test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration(self):
         binaries = self.base / "build"

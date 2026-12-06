@@ -1,3 +1,3 @@
 2026-12-06
-Base: bd9ba1e7b3af92adc3175668030bb6b89404942c
-Compile integrated GUI rejection rollback and explicit rejoin using the same restored installed-only guest profile.
+Base: 319d8133efe750ae2ad83ce3eab034c43af8a24f
+Compile accumulated GUI match restoration and validate the mandatory generated-match evidence runner.

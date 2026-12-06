@@ -6186,14 +6186,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		namespace fs = std::filesystem;
 		const auto executable = fs::current_path() / "vcmiclient";
 		ASSERT_TRUE(fs::is_regular_file(executable));
-		const auto sandbox = fs::temp_directory_path() / ("vcmi-lan-gui-" + LanRelaunchToken::generate());
+		// The acceptance runner owns an isolated workspace. Keep this fixture's
+		// evidence there so its --keep and failure diagnostics include client logs.
+		const char * evidenceWorkspace = std::getenv("VCMI_LAN_TEST_GUI_WORKSPACE");
+		const bool preserveEvidence = evidenceWorkspace && *evidenceWorkspace;
+		const auto sandbox = preserveEvidence ? fs::path(evidenceWorkspace)
+			: fs::temp_directory_path() / ("vcmi-lan-gui-" + LanRelaunchToken::generate());
+		ASSERT_FALSE(fs::exists(sandbox));
 		const auto configRoot = sandbox / "config";
 		const auto modSettings = configRoot / "vcmi" / "modSettings.json";
 		ASSERT_TRUE(fs::create_directories(modSettings.parent_path()));
 		const auto removeSandbox = vstd::makeScopeGuard([&]()
 		{
-			std::error_code error;
-			fs::remove_all(sandbox, error);
+			if(!preserveEvidence)
+			{
+				std::error_code error;
+				fs::remove_all(sandbox, error);
+			}
 		});
 
 		JsonNode original;

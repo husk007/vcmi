@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 
 def write_fixture_mods(user_data: Path):
@@ -175,6 +176,36 @@ def required_gui_tests_passed(log: str) -> bool:
     return len(passed) == len(REQUIRED_GUI_TESTS)
 
 
+# An OK line alone does not establish that the generated-map GUI branch ran.
+# These properties are emitted by the real independent-host GoogleTest only
+# after the corresponding gameplay, transfer and rollback assertions.
+REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
+    "guiFirstAndRepeatArchivePayload",
+    "guiInstalledOnlyJoinZeroPayload",
+    "guiRejectedOfferThenExplicitJoin",
+    "guiDownloadedGuestCompletedMatch",
+    "guiBothGuestsReloadedPersonalResourcesAfterMatch",
+})
+
+
+def missing_gui_match_evidence(report: Path) -> set[str]:
+    try:
+        root = ET.parse(report).getroot()
+    except (OSError, ET.ParseError):
+        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+    cases = [case for case in root.iter("testcase")
+             if case.get("classname") == "LanModSyncTest"
+             and case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"]
+    if len(cases) != 1:
+        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+    case = cases[0]
+    if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+        return set(REQUIRED_GUI_MATCH_PROPERTIES)
+    passed = {prop.get("name") for prop in case.findall("./properties/property")
+              if prop.get("value") == "passed"}
+    return REQUIRED_GUI_MATCH_PROPERTIES - passed
+
+
 def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]:
     """Run only against isolated paths, checking actual mod loading with licensed data."""
     env = os.environ.copy()
@@ -189,6 +220,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
         "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
         "VCMI_LAN_TEST_GUI_CLIENT": "1",
+        "VCMI_LAN_TEST_GUI_WORKSPACE": str(workspace / "gui-clients"),
         "VCMI_LAN_TEST_HOST_LOG": str(workspace / "host-cache" / "vcmi" / "VCMI_Server_log.txt"),
         "VCMI_LAN_TEST_COMPLETE_H3_DATA": "1",
         "VCMI_LAN_TEST_SHARE_REFRESH": "1",
@@ -256,6 +288,7 @@ def run(args: argparse.Namespace) -> int:
         env["VCMI_LAN_TEST_SERVER_PORT"] = str(port)
         server_log = workspace / "server.log"
         test_log = workspace / "vcmitest.log"
+        test_xml = workspace / "vcmitest.xml"
         with server_log.open("w", encoding="utf-8") as server_out:
             server = subprocess.Popen(
                 [str(binaries / "vcmiserver"), "--port", str(port)],
@@ -270,13 +303,19 @@ def run(args: argparse.Namespace) -> int:
                     completed = subprocess.run([
                         xvfb, "--auto-servernum", "--server-args=-screen 0 1280x720x24",
                         str(binaries / "vcmitest"), "--gtest_filter=LanModSyncTest.*",
-                        "--gtest_color=no"
+                        "--gtest_color=no", f"--gtest_output=xml:{test_xml}"
                     ], cwd=binaries, env=env, stdout=test_out,
                        stderr=subprocess.STDOUT, timeout=args.timeout)
                 # GoogleTest may exit 0 after skipping required tests. Do not
                 # report two GUI clients or real mod loading without both OK lines.
                 required_pass = required_gui_tests_passed(test_log.read_text(encoding="utf-8", errors="replace"))
-                success = completed.returncode == 0 and required_pass
+                missing = set()
+                if not args.lobby_only and not args.silent_host and not args.start_map:
+                    missing = missing_gui_match_evidence(test_xml)
+                success = completed.returncode == 0 and required_pass and not missing
+                if missing:
+                    print("Missing generated-map GUI match evidence: " + ", ".join(sorted(missing)),
+                          file=sys.stderr)
                 if not success:
                     print(f"LAN acceptance failed (vcmitest exit {completed.returncode}; "
                           f"required GUI tests passed: {required_pass}): {test_log}", file=sys.stderr)
