@@ -205,11 +205,15 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
-                          "guiNoArchivePayloadDuringMatch"})
+                          "guiFreshInstalledOnlyDirectJoin"})
         write_report(FRESH_GUI_MATCH_PROPERTIES)
         self.assertFalse(missing_gui_match_evidence(report, fresh_match=True))
         self.assertEqual(missing_gui_match_evidence(report),
-                         {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview"})
+                         {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
+                          "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin"})
+        write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiNoArchivePayloadDuringMatch"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
+                         {"guiNoArchivePayloadDuringMatch"})
         write_report(required)
         for tag in ("skipped", "failure", "error"):
             write_report(required, f"<{tag}/>")

@@ -6578,7 +6578,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 		for(const bool silentPreview : {false, true})
 		{
-			if(silentPreview && !silentHostForPreview)
+			if(freshDownloadMatch || (silentPreview && !silentHostForPreview))
 				continue;
 			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
 			// In match mode the stale-offer guest must be the same installed-only
@@ -6726,7 +6726,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// A compatible personal preset needs no relaunch. Withdraw a published
 		// archive after this client's preview, so real registration rejects the
 		// old offer. The recovery dialog must re-query instead of auto-registering.
-		if(freshInstalledJoin)
+		if(freshInstalledJoin && !freshDownloadMatch)
 		{
 			const auto directConfig = sandbox / "direct-config";
 			const auto directData = sandbox / "direct-data";
@@ -6938,7 +6938,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 
 		// The default run recovers after a crash and rejoins with the same cache.
-		// Fresh-match mode keeps the initial download guest connected for gameplay.
+		// Fresh-match mode joins directly, without withdrawing the host offer or crashing the guest.
 		{
 			const auto & freshConfig = secondConfigRoot;
 			const auto & freshData = secondDataHome;
@@ -6977,7 +6977,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						EXPECT_FALSE(error);
 					}
 				});
-				if(firstRound)
+				if(firstRound && !freshDownloadMatch)
 				{
 					ASSERT_TRUE(fs::is_regular_file(liveShare));
 					ASSERT_FALSE(fs::exists(withdrawnShare));
@@ -7002,7 +7002,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const auto stopFresh = vstd::makeScopeGuard([&]()
 				{
 					if(secondGuiGroup == freshGroup)
-						return; // The repeat client remains registered for gameplay.
+						return; // The selected client remains registered for gameplay.
 					::kill(-freshGroup, SIGKILL);
 					if(freshPid > 0)
 					{
@@ -7045,7 +7045,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 					std::ifstream log(freshLogs / "VCMI_Client_log.txt");
 					const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-					if(firstRound && !refreshedBlockedPreview
+					if(firstRound && !freshDownloadMatch && !refreshedBlockedPreview
 						&& logText.find("LAN mod preview awaiting refresh") != std::string::npos)
 					{
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
@@ -7063,7 +7063,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 				}
 				ASSERT_TRUE(previewOpened) << "GUI guest did not reach the expected first/repeat preview";
-				if(firstRound)
+				if(firstRound && !freshDownloadMatch)
 				{
 					ASSERT_TRUE(refreshedBlockedPreview);
 					RecordProperty("guiBlockedLobbyRefresh", "passed");
@@ -7176,45 +7176,52 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 
-					// Withdraw the disposable host share between consent and the
-					// first archive request. The real server must deny the stale
-					// request. Restore the share, refresh via the GUI, and require
-					// a new consent before the normal first-download scenario.
-					ASSERT_TRUE(fs::is_regular_file(liveShare));
-					ASSERT_FALSE(fs::exists(withdrawnShare));
-					fs::rename(liveShare, withdrawnShare);
-					const auto waitForLogAfter = [&](const std::string & marker, std::size_t offset)
+					if(freshDownloadMatch)
 					{
-						const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-						while(std::chrono::steady_clock::now() < until)
+						ASSERT_TRUE(sendEnter()) << "Unable to accept the initial host offer";
+					}
+					else
+					{
+						// Withdraw the disposable host share between consent and the
+						// first archive request. The real server must deny the stale
+						// request. Restore the share, refresh via the GUI, and require
+						// a new consent before the normal first-download scenario.
+						ASSERT_TRUE(fs::is_regular_file(liveShare));
+						ASSERT_FALSE(fs::exists(withdrawnShare));
+						fs::rename(liveShare, withdrawnShare);
+						const auto waitForLogAfter = [&](const std::string & marker, std::size_t offset)
 						{
-							network->getContext().restart();
-							network->getContext().run_for(std::chrono::milliseconds(250));
-							std::ifstream log(freshLogs / "VCMI_Client_log.txt");
-							const std::string contents((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-							if(contents.find(marker, offset) != std::string::npos)
-								return contents.size();
-						}
-						return std::string::npos;
-					};
-					ASSERT_TRUE(sendEnter()) << "Unable to accept the first trust dialog";
-					const auto failedAt = waitForLogAfter("LAN archive preview refresh offered", 0);
-					ASSERT_NE(failedAt, std::string::npos);
-					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
-					ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
-					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
-					fs::rename(withdrawnShare, liveShare);
+							const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+							while(std::chrono::steady_clock::now() < until)
+							{
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(250));
+								std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+								const std::string contents((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+								if(contents.find(marker, offset) != std::string::npos)
+									return contents.size();
+							}
+							return std::string::npos;
+						};
+						ASSERT_TRUE(sendEnter()) << "Unable to accept the first trust dialog";
+						const auto failedAt = waitForLogAfter("LAN archive preview refresh offered", 0);
+						ASSERT_NE(failedAt, std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						fs::rename(withdrawnShare, liveShare);
 
-					ASSERT_TRUE(sendEnter()) << "Unable to refresh the stale host preview";
-					const auto refreshedAt = waitForLogAfter("LAN mod preview awaiting explicit archive consent", failedAt);
-					ASSERT_NE(refreshedAt, std::string::npos);
-					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
-					ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
-					ASSERT_TRUE(sendEnter()) << "Unable to reopen the refreshed trust dialog";
-					ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened", refreshedAt), std::string::npos);
-					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
-					ASSERT_TRUE(sendEnter()) << "Unable to accept the refreshed trust dialog";
-					RecordProperty("guiArchiveOfferRefresh", "passed");
+						ASSERT_TRUE(sendEnter()) << "Unable to refresh the stale host preview";
+						const auto refreshedAt = waitForLogAfter("LAN mod preview awaiting explicit archive consent", failedAt);
+						ASSERT_NE(refreshedAt, std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_TRUE(sendEnter()) << "Unable to reopen the refreshed trust dialog";
+						ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened", refreshedAt), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_TRUE(sendEnter()) << "Unable to accept the refreshed trust dialog";
+						RecordProperty("guiArchiveOfferRefresh", "passed");
+					}
 				}
 				bool freshJoined = false;
 				bool originalProcessExited = false;
@@ -7474,75 +7481,78 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				std::ifstream log(sandbox / "VCMI_Client_log.txt");
 				return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
 			};
-			const auto waitForPausedJoin = [&](std::size_t offset)
+			if(!freshDownloadMatch)
 			{
-				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
-				while(std::chrono::steady_clock::now() < deadline)
+				const auto waitForPausedJoin = [&](std::size_t offset)
 				{
-					network->getContext().restart();
-					network->getContext().run_for(std::chrono::milliseconds(250));
-					int status = 0;
-					if(::waitpid(guiPid, &status, WNOHANG) == guiPid)
+					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+					while(std::chrono::steady_clock::now() < deadline)
 					{
-						guiPid = -1;
-						return false;
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(250));
+						int status = 0;
+						if(::waitpid(guiPid, &status, WNOHANG) == guiPid)
+						{
+							guiPid = -1;
+							return false;
+						}
+						const auto log = readInstalledLog();
+						if(log.find("LAN installed-only join confirmed by fresh lobby preview", offset) != std::string::npos)
+							return false;
+						if(log.find("LAN installed-only auto-join paused by fresh lobby preview", offset) != std::string::npos)
+							return true;
 					}
-					const auto log = readInstalledLog();
-					if(log.find("LAN installed-only join confirmed by fresh lobby preview", offset) != std::string::npos)
-						return false;
-					if(log.find("LAN installed-only auto-join paused by fresh lobby preview", offset) != std::string::npos)
-						return true;
-				}
-				return false;
-			};
-			const auto verifyUnchangedInstalledProfile = [&]()
-			{
-				std::ifstream current(modSettings, std::ios::binary);
-				const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
-				ASSERT_FALSE(currentBytes.empty());
-				const JsonNode state(currentBytes.data(), currentBytes.size(), "Paused installed-only GUI join settings");
-				EXPECT_TRUE(state["lanSession"].isNull());
-				EXPECT_EQ(state["activePreset"].String(), original["activePreset"].String());
-				EXPECT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
-				EXPECT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
-				EXPECT_EQ(hostPayloadBytes(), installedPayloadBefore);
-				EXPECT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
-			};
-
-			// Change the live host offer between the first preview and Join.
-			// Even when all required mods are installed, this must not change
-			// the personal preset or register the guest on a stale approval.
-			const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
-			ASSERT_NE(shareDirectory, nullptr);
-			const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
-			const fs::path withdrawn = liveShare.string() + ".installed-withdrawn";
-			ASSERT_TRUE(fs::is_regular_file(liveShare));
-			ASSERT_FALSE(fs::exists(withdrawn));
-			const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
-			{
-				if(fs::exists(withdrawn))
+					return false;
+				};
+				const auto verifyUnchangedInstalledProfile = [&]()
 				{
-					std::error_code error;
-					fs::rename(withdrawn, liveShare, error);
-					EXPECT_FALSE(error);
-				}
-			});
-			auto offset = readInstalledLog().size();
-			fs::rename(liveShare, withdrawn);
-			ASSERT_TRUE(sendInstalledJoin());
-			ASSERT_TRUE(waitForPausedJoin(offset)) << "Changed offer must pause installed-only Join before relaunch";
-			ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
+					std::ifstream current(modSettings, std::ios::binary);
+					const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
+					ASSERT_FALSE(currentBytes.empty());
+					const JsonNode state(currentBytes.data(), currentBytes.size(), "Paused installed-only GUI join settings");
+					EXPECT_TRUE(state["lanSession"].isNull());
+					EXPECT_EQ(state["activePreset"].String(), original["activePreset"].String());
+					EXPECT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
+					EXPECT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+					EXPECT_EQ(hostPayloadBytes(), installedPayloadBefore);
+					EXPECT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
+				};
 
-			// Restore the host archive. The currently displayed withdrawn offer
-			// is now stale too; one more explicit Join must show the live offer
-			// without applying it. Only a new Join on that offer may relaunch.
-			offset = readInstalledLog().size();
-			fs::rename(withdrawn, liveShare);
-			ASSERT_TRUE(sendInstalledJoin());
-			ASSERT_TRUE(waitForPausedJoin(offset)) << "Restored offer must require fresh installed-only approval";
-			ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
-			RecordProperty("guiInstalledOnlyChangedOfferPreservedProfile", "passed");
+				// Change the live host offer between the first preview and Join.
+				// Even when all required mods are installed, this must not change
+				// the personal preset or register the guest on a stale approval.
+				const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+				ASSERT_NE(shareDirectory, nullptr);
+				const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+				const fs::path withdrawn = liveShare.string() + ".installed-withdrawn";
+				ASSERT_TRUE(fs::is_regular_file(liveShare));
+				ASSERT_FALSE(fs::exists(withdrawn));
+				const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
+				{
+					if(fs::exists(withdrawn))
+					{
+						std::error_code error;
+						fs::rename(withdrawn, liveShare, error);
+						EXPECT_FALSE(error);
+					}
+				});
+				auto offset = readInstalledLog().size();
+				fs::rename(liveShare, withdrawn);
+				ASSERT_TRUE(sendInstalledJoin());
+				ASSERT_TRUE(waitForPausedJoin(offset)) << "Changed offer must pause installed-only Join before relaunch";
+				ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
 
+				// Restore the host archive. The currently displayed withdrawn offer
+				// is now stale too; one more explicit Join must show the live offer
+				// without applying it. Only a new Join on that offer may relaunch.
+				offset = readInstalledLog().size();
+				fs::rename(withdrawn, liveShare);
+				ASSERT_TRUE(sendInstalledJoin());
+				ASSERT_TRUE(waitForPausedJoin(offset)) << "Restored offer must require fresh installed-only approval";
+				ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
+				RecordProperty("guiInstalledOnlyChangedOfferPreservedProfile", "passed");
+
+			}
 			const auto finalJoinOffset = readInstalledLog().size();
 			ASSERT_TRUE(sendInstalledJoin());
 			bool initialExited = false;
@@ -7575,9 +7585,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			ASSERT_EQ(::kill(-guiGroup, 0), 0);
 			RecordProperty("guiInstalledOnlyJoinZeroPayload", "passed");
-			// This is the exact profile restored after the rejected automatic
-			// join above, not a second clean profile that bypasses recovery.
-			RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
+			if(freshDownloadMatch)
+				RecordProperty("guiFreshInstalledOnlyDirectJoin", "passed");
+			else
+				RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
 		}
 		bool guiJoined = false;
 		bool secondGuiJoined = false;

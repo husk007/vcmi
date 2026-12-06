@@ -188,13 +188,16 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiRejectedOfferThenExplicitJoin",
     "guiDownloadedGuestCompletedMatch",
     "guiBothGuestsReloadedPersonalResourcesAfterMatch",
+    "guiPreparedArchivesFreshPreview",
+    "guiNoArchivePayloadDuringMatch",
 })
 
 
 FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
-                              - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview"}
+                              - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
+                                 "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
-                                 "guiNoArchivePayloadDuringMatch"})
+                                 "guiFreshInstalledOnlyDirectJoin"})
 
 
 def missing_gui_match_evidence(report: Path, *, fresh_match=False) -> set[str]:
@@ -1214,8 +1217,8 @@ def main() -> int:
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
     gui_mode.add_argument("--fresh-match", action="store_true",
-                          help="keep the first-download GUI guest connected for the entire generated match "
-                               "instead of crashing and rejoining from cache")
+                          help="play the generated match with direct installed-only and first-download joins, "
+                               "without injected offer changes or a guest crash")
     parser.add_argument("--silent-host", action="store_true",
                         help="pause the isolated Linux host after day one, or in the registered lobby "
                              "with --lobby-only, and require TCP timeout recovery")
