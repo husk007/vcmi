@@ -7486,40 +7486,73 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						std::map<PlayerColor, bool> expectedOutcomes;
 						for(const auto color : host.completedGameplayTurns)
 							expectedOutcomes.emplace(color, color == winner);
+						// The replacement client truncates the default log on startup.
+						// Keep the live Linux log descriptors writing to separate files.
+						const auto firstMatchLog = firstLogs / "LAN_match_log.txt";
+						const auto secondMatchLog = secondLogs / "LAN_match_log.txt";
+						const auto firstPersonalLog = firstLogs / "VCMI_Client_log.txt";
+						const auto secondPersonalLog = secondLogs / "VCMI_Client_log.txt";
+						ASSERT_FALSE(fs::exists(firstMatchLog));
+						ASSERT_FALSE(fs::exists(secondMatchLog));
+						ASSERT_NO_THROW(fs::rename(firstPersonalLog, firstMatchLog));
+						ASSERT_NO_THROW(fs::rename(secondPersonalLog, secondMatchLog));
 						host.peer->sendPack(collect);
 
-						// Do not disconnect the host to make restoration pass: both
-						// desktop clients must process their own defeat and restore.
-						const auto resultOpened = [](const fs::path & logDir)
+						const auto readLog = [](const fs::path & path)
 						{
-							std::ifstream input(logDir / "VCMI_Client_log.txt");
-							const std::string output((std::istreambuf_iterator<char>(input)),
+							std::ifstream input(path);
+							return std::string((std::istreambuf_iterator<char>(input)),
 								std::istreambuf_iterator<char>());
-							return output.find("Scenario result screen opened: defeat") != std::string::npos;
 						};
-						bool firstResult = false;
-						bool secondResult = false;
+						const auto resultAndRestart = [](const std::string & output)
+						{
+							return output.find("Scenario result screen opened: defeat") != std::string::npos
+								&& output.find("Restarted client with personal mods, process ID:") != std::string::npos;
+						};
+						const auto personalStarted = [](const std::string & output)
+						{
+							return output.find("Initialization of VCMI (together):") != std::string::npos;
+						};
+						std::string firstMatchOutput, secondMatchOutput;
+						std::string firstPersonalOutput, secondPersonalOutput;
+						// The production defeat-screen callback must initiate both
+						// reloads; no manual process termination or restart.
 						network->getContext().restart();
-						const auto resultDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+						const auto resultDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 						while(std::chrono::steady_clock::now() < resultDeadline)
 						{
 							network->getContext().run_for(std::chrono::milliseconds(50));
-							firstResult = firstResult || resultOpened(firstLogs);
-							secondResult = secondResult || resultOpened(secondLogs);
-							if(host.gameplayOutcomes == expectedOutcomes && firstResult && secondResult
+							firstMatchOutput = readLog(firstMatchLog);
+							secondMatchOutput = readLog(secondMatchLog);
+							firstPersonalOutput = readLog(firstPersonalLog);
+							secondPersonalOutput = readLog(secondPersonalLog);
+							if(host.gameplayOutcomes == expectedOutcomes
+								&& resultAndRestart(firstMatchOutput) && resultAndRestart(secondMatchOutput)
+								&& personalStarted(firstPersonalOutput) && personalStarted(secondPersonalOutput)
 								&& restored(modSettings, original) && restored(secondModSettings, secondOriginal))
 								break;
+							std::this_thread::sleep_for(std::chrono::milliseconds(100));
 						}
-						EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes);
-						EXPECT_TRUE(firstResult) << "First GUI did not open its defeat result screen";
-						EXPECT_TRUE(secondResult) << "Second GUI did not open its defeat result screen";
-						EXPECT_TRUE(restored(modSettings, original))
+						ASSERT_EQ(host.gameplayOutcomes, expectedOutcomes);
+						ASSERT_TRUE(resultAndRestart(firstMatchOutput)) << "Installed GUI did not show defeat and initiate personal reload";
+						ASSERT_TRUE(resultAndRestart(secondMatchOutput)) << "Cached GUI did not show defeat and initiate personal reload";
+						ASSERT_TRUE(personalStarted(firstPersonalOutput)) << "Installed GUI did not initialize personal resources after the match";
+						ASSERT_TRUE(personalStarted(secondPersonalOutput)) << "Cached GUI did not initialize personal resources after the match";
+						for(const auto * output : {&firstPersonalOutput, &secondPersonalOutput})
+						{
+							EXPECT_EQ(output->find("Loading mod: OK (" + std::string(requiredMod) + ")"), std::string::npos);
+							EXPECT_EQ(output->find("Loading mod: OK (" + cachedRootId + ")"), std::string::npos);
+							EXPECT_EQ(output->find("Loading mod: OK (" + cachedSubmodId + ")"), std::string::npos);
+							EXPECT_EQ(output->find("Rejoining selected LAN host after mod preset relaunch"), std::string::npos);
+						}
+						ASSERT_TRUE(restored(modSettings, original))
 							<< "First GUI did not restore its personal preset on match completion";
-						EXPECT_TRUE(restored(secondModSettings, secondOriginal))
+						ASSERT_TRUE(restored(secondModSettings, secondOriginal))
 							<< "Cached GUI did not restore its personal preset on match completion";
-						EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(secondUserData, cachedRootId,
+						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(secondUserData, cachedRootId,
 							cachedOffer->second.sha256));
 						RecordProperty("guiDownloadedGuestCompletedMatch", "passed");
+						RecordProperty("guiBothGuestsReloadedPersonalResourcesAfterMatch", "passed");
 					}
 				}
 				else
