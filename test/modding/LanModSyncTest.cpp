@@ -3417,7 +3417,8 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 #if !defined(VCMI_MOBILE) && !defined(_WIN32)
 static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {},
-	const std::function<void()> & beforeRepeat = {}, const ModArchiveHashes & additionalRoots = {})
+	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {}, const ModArchiveHashes & additionalRoots = {},
+	const LanRejoinTarget & selectedHost = {"127.0.0.1", 3030, true, {"Guest"}, false, {}})
 {
 	// The public fixture verifies the real mount before gameplay loading.
 	// Full game data also permits checking mod parsing.
@@ -3522,14 +3523,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	original["presets"]["alternate"]["settings"][privateRoot]["units"].Bool() = false;
 	if(rootId != "lan-ci-fixture")
 		original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
-	const int sessions = beforeRepeat ? 2 : 1;
+	const int sessions = verifyStagedJoin ? 2 : 1;
 	for(int round = 0; round < sessions; ++round)
 	{
 		SCOPED_TRACE(round);
 		std::string originalBytes = original.toCompactString();
 		if(round != 0)
 		{
-			ASSERT_NO_FATAL_FAILURE(beforeRepeat());
 			ASSERT_TRUE(fs::is_regular_file(modSettings));
 			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
 			std::ifstream input(modSettings, std::ios::binary);
@@ -3558,7 +3558,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		if(downloadedUserData.empty())
 			plan.activate.insert(rootId + ".wanted");
 		LanModSessionState::applyStagedPlan(session, plan, staged);
-		LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
+		LanModSessionState::setRejoinTarget(session, selectedHost);
 		const std::string token = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(session, token);
 		if(round == 0)
@@ -3658,6 +3658,21 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
 		if(downloadedUserData.empty())
 			EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + rootId + ".unwanted)"));
+
+		// Use the endpoint and approved offer persisted by the controlled client
+		// startup while its temporary preset is still selected, before recovery.
+		const auto stagedSettings = settingsState();
+		ASSERT_TRUE(stagedSettings.has_value());
+		const auto persistedTarget = LanModSessionState::getRejoinTarget(*stagedSettings);
+		ASSERT_TRUE(persistedTarget.has_value());
+		EXPECT_EQ(persistedTarget->hostname, selectedHost.hostname);
+		EXPECT_EQ(persistedTarget->port, selectedHost.port);
+		EXPECT_EQ(persistedTarget->previewCapability, selectedHost.previewCapability);
+		EXPECT_EQ(persistedTarget->playerNames, selectedHost.playerNames);
+		EXPECT_EQ(persistedTarget->loadGame, selectedHost.loadGame);
+		EXPECT_EQ(persistedTarget->approvedHostModsSha256, selectedHost.approvedHostModsSha256);
+		if(verifyStagedJoin)
+			ASSERT_NO_FATAL_FAILURE(verifyStagedJoin(*persistedTarget));
 
 		// A crashed client must recover exactly the previous preset on the next
 		// ordinary startup. The ZIP stays cached, but must no longer be mounted.
@@ -5459,12 +5474,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				cachedJoinPayload = hostPayloadBytes();
 				ASSERT_GT(*cachedJoinPayload, 0U);
 			}
-			unsigned int recoveredJoins = 0;
-			const auto verifyRepeatPreview = [&]()
+			unsigned int stagedJoins = 0;
+			const LanRejoinTarget cacheTarget{hostAddress, static_cast<std::uint16_t>(port), true,
+				{"LAN recovered cache guest"}, false, approvedJoinFingerprint};
+			const auto verifyStagedJoin = [&](const LanRejoinTarget & target)
 			{
-				PreviewGuest repeatPreview(true);
+				ASSERT_TRUE(target.previewCapability);
+				ASSERT_EQ(target.playerNames.size(), 1U);
+				PreviewGuest repeatPreview(target.previewCapability);
 				network->getContext().restart();
-				network->connectToRemote(repeatPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->connectToRemote(repeatPreview, target.hostname, target.port);
 				network->getContext().run_for(std::chrono::seconds(4));
 				ASSERT_TRUE(repeatPreview.error.empty()) << repeatPreview.error;
 				const auto * repeatLobby = dynamic_cast<LobbyModSyncPreview *>(repeatPreview.response.get());
@@ -5487,21 +5506,22 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->getContext().run_for(std::chrono::milliseconds(250));
 				ASSERT_TRUE(repeatPreview.disconnected);
 
-				// Exercise real gameplay registration with the recovered cache's
-				// approved live offer, not just a local zero-byte plan.
+				// Register using the selected endpoint, identity and offer read
+				// from the actual controlled client startup's temporary settings.
 				const auto fingerprint = ModVerificationInfo::fingerprintLanHostOffer(repeatLobby->mods, repeatLobby->archives);
-				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(retryGuestData, fingerprint));
+				ASSERT_EQ(fingerprint, target.approvedHostModsSha256);
+				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(retryGuestData, target.approvedHostModsSha256));
 				JoinGuest cachedGuest;
-				cachedGuest.playerName = "LAN recovered cache guest";
+				cachedGuest.playerName = target.playerNames.front();
 				cachedGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
-					+ fingerprint + ":00000000-0000-4000-8000-000000000023";
+					+ target.approvedHostModsSha256 + ":00000000-0000-4000-8000-000000000023";
 				network->getContext().restart();
-				network->connectToRemote(cachedGuest, hostAddress, static_cast<std::uint16_t>(port));
+				network->connectToRemote(cachedGuest, target.hostname, target.port);
 				network->getContext().run_for(std::chrono::seconds(4));
 				ASSERT_TRUE(cachedGuest.joined) << cachedGuest.error;
 				ASSERT_EQ(cachedGuest.assignedHostId, originalHostId);
 				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), cachedGuest.playerName),
-					++recoveredJoins);
+					++stagedJoins);
 				cachedGuest.connection->close();
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::seconds(2));
@@ -5510,11 +5530,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload) << "Recovered cache join transmitted archive bytes";
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
-				requiredMod, retryGuestData, archive.sha256, verifyRepeatPreview, {{secondMod, secondArchive.sha256}}));
-			// The helper calls the first rejoin between two real client recovery
-			// rounds. Repeat it after the second recovery using the same profile.
-			ASSERT_NO_FATAL_FAILURE(verifyRepeatPreview());
-			ASSERT_EQ(recoveredJoins, 2U);
+				requiredMod, retryGuestData, archive.sha256, verifyStagedJoin, {{secondMod, secondArchive.sha256}}, cacheTarget));
+			// Both registrations used the persisted target before restoring the
+			// guest profile, including the second round after crash recovery.
+			ASSERT_EQ(stagedJoins, 2U);
 			if(cachedJoinPayload && !HasFailure())
 				RecordProperty("linuxRecoveredCacheJoinZeroPayload", "passed");
 			RecordProperty("linuxRepeatCacheMountRecovery", "passed");
