@@ -388,6 +388,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		logGlobal->info("LAN mod preview ready with approved cached archives");
 	else if(buttonRefresh)
 		logGlobal->info("LAN mod preview awaiting refresh");
+	else if(lanPreview && directJoinAllowed)
+		logGlobal->info("LAN mod preview ready for direct join");
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID)

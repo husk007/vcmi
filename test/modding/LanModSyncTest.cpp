@@ -6448,6 +6448,159 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		};
 
 
+		// A compatible personal preset needs no relaunch. Withdraw a published
+		// archive after this client's preview, so real registration rejects the
+		// old offer. The recovery dialog must re-query instead of auto-registering.
+		if(freshInstalledJoin)
+		{
+			const auto directConfig = sandbox / "direct-config";
+			const auto directData = sandbox / "direct-data";
+			const auto directCache = sandbox / "direct-cache";
+			const auto directLogs = directCache / "vcmi";
+			const auto directSettings = directConfig / "vcmi" / "modSettings.json";
+			ASSERT_TRUE(fs::create_directories(directSettings.parent_path()));
+			ASSERT_NO_THROW(stageIsolatedGuestData(directData, true));
+			JsonNode directOriginal = original;
+			directOriginal["presets"]["personal"] = staged["presets"][staged["activePreset"].String()];
+			ASSERT_TRUE(directOriginal["lanSession"].isNull());
+			ASSERT_TRUE(AtomicModSettings::replace(directSettings, directOriginal.toCompactString()));
+			const std::string directName = "LAN GUI refresh registration guest";
+			JsonNode directPlayer;
+			directPlayer["general"]["playerName"].String() = directName;
+			ASSERT_TRUE(AtomicModSettings::replace(directSettings.parent_path() / "settings.json", directPlayer.toCompactString()));
+			const auto payloadBefore = hostPayloadBytes();
+			const auto portText = std::to_string(port);
+			const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+			ASSERT_NE(shareDirectory, nullptr);
+			ASSERT_TRUE(cachedRootId == "lan-ci-fixture" || cachedRootId == "lan-ci-extra");
+			const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+			const fs::path withdrawn = liveShare.string() + ".registration-withdrawn";
+			ASSERT_TRUE(fs::is_regular_file(liveShare));
+			ASSERT_FALSE(fs::exists(withdrawn));
+			const auto restoreShare = vstd::makeScopeGuard([&]()
+			{
+				if(fs::exists(withdrawn))
+				{
+					std::error_code error;
+					fs::rename(withdrawn, liveShare, error);
+					EXPECT_FALSE(error);
+				}
+			});
+			pid_t directPid = ::fork();
+			if(directPid == 0)
+			{
+				::setenv("XDG_CONFIG_HOME", directConfig.c_str(), 1);
+				::setenv("XDG_DATA_HOME", directData.c_str(), 1);
+				::setenv("XDG_CACHE_HOME", directCache.c_str(), 1);
+				::setenv("SDL_AUDIODRIVER", "dummy", 1);
+				::execl(executable.c_str(), executable.c_str(), "--nointro",
+					"--lan-preview-host", hostAddress.c_str(), "--lan-preview-port", portText.c_str(),
+					static_cast<char *>(nullptr));
+				::_exit(127);
+			}
+			ASSERT_GT(directPid, 0);
+			const auto stopDirect = vstd::makeScopeGuard([&]()
+			{
+				if(directPid > 0)
+				{
+					::kill(directPid, SIGKILL);
+					int status = 0;
+					while(::waitpid(directPid, &status, 0) == -1 && errno == EINTR) {}
+				}
+			});
+			const auto readDirectLog = [&]()
+			{
+				std::ifstream input(directLogs / "VCMI_Client_log.txt");
+				return std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			};
+			const auto waitForMarker = [&](const std::string & marker, std::size_t offset)
+			{
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+				while(std::chrono::steady_clock::now() < deadline)
+				{
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::milliseconds(250));
+					int status = 0;
+					if(::waitpid(directPid, &status, WNOHANG) == directPid)
+					{
+						directPid = -1;
+						return false;
+					}
+					if(readDirectLog().find(marker, offset) != std::string::npos)
+						return true;
+				}
+				return false;
+			};
+			const auto sendEnter = [&]()
+			{
+				const auto pidText = std::to_string(directPid);
+				const pid_t inputPid = ::fork();
+				if(inputPid == 0)
+				{
+					::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+						"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+						"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+					::_exit(127);
+				}
+				if(inputPid < 0)
+					return false;
+				int status = 0;
+				pid_t waited;
+				do { waited = ::waitpid(inputPid, &status, 0); } while(waited == -1 && errno == EINTR);
+				return waited == inputPid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+			};
+			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", 0));
+			fs::rename(liveShare, withdrawn);
+			ASSERT_TRUE(sendEnter());
+			ASSERT_TRUE(waitForMarker("LAN registration preview refresh offered", 0));
+			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+			fs::rename(withdrawn, liveShare);
+			const auto oldLogSize = readDirectLog().size();
+			ASSERT_TRUE(sendEnter());
+			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", oldLogSize));
+			// Refresh must display the new offer, not silently register.
+			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+			ASSERT_TRUE(sendEnter());
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName) == 0
+				&& std::chrono::steady_clock::now() < deadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+			}
+			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 1);
+			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+			std::ifstream input(directSettings, std::ios::binary);
+			const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+			ASSERT_FALSE(bytes.empty());
+			const JsonNode state(bytes.data(), bytes.size(), "Direct GUI registration retry settings");
+			ASSERT_TRUE(state["lanSession"].isNull());
+			ASSERT_EQ(state["activePreset"].String(), directOriginal["activePreset"].String());
+			ASSERT_EQ(state["presets"].toCompactString(), directOriginal["presets"].toCompactString());
+			ASSERT_EQ(::kill(directPid, SIGKILL), 0);
+			int childStatus = 0;
+			while(::waitpid(directPid, &childStatus, 0) == -1 && errno == EINTR) {}
+			directPid = -1;
+			bool seatReleased = false;
+			const auto seatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while(!seatReleased && std::chrono::steady_clock::now() < seatDeadline)
+			{
+				PreviewGuest afterCrash(true);
+				network->getContext().restart();
+				network->connectToRemote(afterCrash, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(2));
+				ASSERT_TRUE(afterCrash.error.empty()) << afterCrash.error;
+				const auto * liveRoom = dynamic_cast<LobbyModSyncPreview *>(afterCrash.response.get());
+				ASSERT_NE(liveRoom, nullptr);
+				seatReleased = liveRoom->participantNames.size() == 1
+					&& liveRoom->participantNames.front() == "LAN integration host";
+				afterCrash.connection->close();
+			}
+			ASSERT_TRUE(seatReleased);
+			RecordProperty("guiRegistrationRefreshRejoin", "passed");
+		}
+
 		// The second gameplay client must obtain its own archive via the production
 		// consent UI, recover after a crash, and rejoin without test-side staging.
 		{

@@ -1,3 +1,3 @@
 2026-12-06
-Base: 44c249681c3bb7e0c9f22c3886421643e33d1225
-Validate archive failure recovery and refreshing a blocked LAN lobby via the normal preview and fresh consent flow.
+Base: f5e53c46e179431bc0dc51c7503f4d78fdcdb41b
+Validate negotiated direct-join rejection recovery through a fresh explicit preview and GUI regression.

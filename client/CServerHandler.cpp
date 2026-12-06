@@ -1264,6 +1264,11 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	const bool remoteLanGuest = !isServerLocal() && serverMode == EServerMode::LOCAL
 		&& loadMode == ELoadMode::MULTI && !hotseatMode;
 	const bool pendingRemoteLanJoin = getState() == EClientState::CONNECTING && remoteLanGuest;
+	// Only a negotiated registration can be retried through the fresh LAN preview.
+	// Never retry using a temporary preset whose resources still need a reload.
+	bool mayRefreshRejectedJoin = pendingRemoteLanJoin && !lobbyPreviewMode
+		&& !lanArchiveDownloading && logicConnection
+		&& logicConnection->uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix);
 
 	waitForServerShutdown();
 
@@ -1299,16 +1304,30 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 			try
 			{
 				if(LIBRARY->modh->restoreLanSession())
+				{
+					mayRefreshRejectedJoin = false;
 					restartAfterRestoringLanMods();
+				}
 			}
 			catch(const std::exception & e)
 			{
+				mayRefreshRejectedJoin = false;
 				logNetwork->error("Unable to restore LAN mod preset after pre-lobby disconnection: %s", e.what());
 			}
 		}
+		else
+			mayRefreshRejectedJoin = false;
 		if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 			ENGINE->windows().popWindows(1);
-		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
+		if(mayRefreshRejectedJoin && ENGINE && !settings["session"]["headless"].Bool())
+		{
+			CInfoWindow::showYesNoDialog(
+				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRegistrationRefreshOffer"), {},
+				[this]() { refreshLanLobbyPreview(false); }, []() {});
+			logNetwork->info("LAN registration preview refresh offered");
+		}
+		else
+			showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
 		return;
 	}
 
@@ -1782,15 +1801,16 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	}
 }
 
-void CServerHandler::refreshLanLobbyPreview()
+void CServerHandler::refreshLanLobbyPreview(bool fromRoomPreview)
 {
 	if(!ENGINE || getState() != EClientState::NONE || networkConnection
-		|| !ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
+		|| (fromRoomPreview && !ENGINE->windows().topWindow<GlobalLobbyRoomWindow>()))
 		return;
 	const auto address = serverHostname;
 	const auto port = serverPort;
 	const auto names = localPlayerNames;
-	ENGINE->windows().popWindows(1);
+	if(fromRoomPreview)
+		ENGINE->windows().popWindows(1);
 	if(ENGINE->windows().topWindow<CSimpleJoinScreen>())
 		ENGINE->windows().popWindows(1);
 	logNetwork->info("Refreshing LAN lobby preview");

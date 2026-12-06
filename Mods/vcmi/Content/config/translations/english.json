@@ -932,6 +932,7 @@
 	"vcmi.lobby.preview.lanArchiveDownloadFailed": "Host mod download failed or was cancelled. Your personal mod installations and settings were not changed.",
 	"vcmi.lobby.preview.lanArchiveRefreshOffer": "Host mod download failed. Verified packages are kept and your personal mods are unchanged. Refresh the host's mod list?",
 	"vcmi.lobby.preview.lanRefreshButton": "Refresh lobby",
+	"vcmi.lobby.preview.lanRegistrationRefreshOffer": "The host disconnected before accepting your join. The room or its mod offer may have changed. Refresh the lobby and review the current offer?",
 	"vcmi.lobby.preview.lanArchiveCached": "cached",
 	"vcmi.lobby.preview.lanArchiveOffered": "on host",
 	"vcmi.lobby.preview.lanActionDisable": "disable for LAN",
