@@ -457,7 +457,9 @@ void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netCon
 	logicConnection = std::make_shared<GameConnection>(netConnection);
 	// Reuse the legacy registration packet, but explicitly mark a temporary
 	// archive-only socket. Older servers can still treat this as an opaque UUID.
-	logicConnection->uuid = lanArchiveDownloading ? "vcmi-lan-archive:" + uuid : uuid;
+	logicConnection->uuid = lanArchiveDownloading
+		? std::string(LobbyClientConnected::lanArchiveOfferUuidPrefix) + lanArchiveRequestedHostOffer + ":" + uuid
+		: uuid;
 	if(!lanArchiveDownloading && !pendingLanJoinFingerprint.empty())
 		logicConnection->uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix) + pendingLanJoinFingerprint + ":" + uuid;
 	pendingLanJoinFingerprint.clear();

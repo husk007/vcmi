@@ -5238,6 +5238,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(staleGuest.joined);
 				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), staleGuest.playerName), 0);
 				RecordProperty("staleLanOfferRegistration", "passed");
+
+				// Consent for the old complete offer cannot authorize even an unchanged root.
+				JoinGuest staleArchive;
+				staleArchive.archiveOnly = true;
+				staleArchive.uuid = "offer:" + approvedJoinFingerprint + ":00000000-0000-4000-8000-000000000021";
+				network->getContext().restart();
+				network->connectToRemote(staleArchive, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(staleArchive.disconnected);
+				ASSERT_FALSE(staleArchive.joined);
+				ASSERT_EQ(staleArchive.archiveChunk, nullptr);
+
+				JoinGuest refreshedArchive;
+				refreshedArchive.archiveOnly = true;
+				refreshedArchive.uuid = "offer:" + ModVerificationInfo::fingerprintLanHostOffer(updatedLobby->mods, updatedLobby->archives)
+					+ ":00000000-0000-4000-8000-000000000022";
+				network->getContext().restart();
+				network->connectToRemote(refreshedArchive, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(refreshedArchive.joined) << refreshedArchive.error;
+				EXPECT_EQ(refreshedArchive.assignedHostId, originalHostId);
 				const auto changedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
 					bothMissing, updatedLobby->archives, guestDataPaths.front());
 				ASSERT_EQ(changedAvailability.at(requiredMod), LanArchivePreviewState::OFFERED_BY_HOST);
@@ -5263,11 +5284,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					request.rootId = requiredMod;
 					request.sha256 = changed.sha256;
 					request.offset = static_cast<std::int64_t>(changedReceived);
-					firstTransfer.peer->sendPack(request);
+					refreshedArchive.peer->sendPack(request);
 					network->getContext().restart();
 					network->getContext().run_for(std::chrono::seconds(2));
-					ASSERT_NE(firstTransfer.archiveChunk, nullptr);
-					const auto & chunk = *firstTransfer.archiveChunk;
+					ASSERT_NE(refreshedArchive.archiveChunk, nullptr);
+					const auto & chunk = *refreshedArchive.archiveChunk;
 					ASSERT_TRUE(chunk.granted);
 					ASSERT_EQ(chunk.sha256, changed.sha256);
 					ASSERT_EQ(chunk.rootId, requiredMod);
@@ -5278,10 +5299,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					changedOutput.write(chunk.data.data(), static_cast<std::streamsize>(chunk.data.size()));
 					ASSERT_TRUE(changedOutput.good());
 					changedReceived += chunk.data.size();
-					firstTransfer.archiveChunk.reset();
+					refreshedArchive.archiveChunk.reset();
 				}
 				changedOutput.close();
 				ASSERT_EQ(changedReceived, changed.bytes);
+				refreshedArchive.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+				RecordProperty("negotiatedArchiveOfferRegistration", "passed");
 				ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
 					guestDataPaths.front(), requiredMod, changed.sha256, changedPath));
 				const auto cachedAgain = ModVerificationInfo::buildSyncPlanFromPersistentCache(

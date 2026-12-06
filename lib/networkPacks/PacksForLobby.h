@@ -37,6 +37,7 @@ struct DLL_LINKAGE LobbyClientConnected : public CLobbyPackToPropagate
 {
 	// Opt-in LAN registrations bind the last preview without changing the legacy packet layout.
 	static constexpr char lanJoinUuidPrefix[] = "vcmi-lan-join:";
+	static constexpr char lanArchiveOfferUuidPrefix[] = "vcmi-lan-archive:offer:";
 
 	// Set by client before sending pack to server
 	std::string uuid;

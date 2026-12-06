@@ -166,15 +166,18 @@ void ApplyOnServerNetPackVisitor::visitLobbyClientConnected(LobbyClientConnected
 		return;
 	}
 
-	// The opt-in guest's last preview must still describe the live host offer.
+	// Both gameplay and archive-only registrations bind the live offer.
 	// Legacy UUIDs keep their existing registration path.
-	if(pack.uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix))
+	const bool archiveOffer = pack.uuid.starts_with(LobbyClientConnected::lanArchiveOfferUuidPrefix);
+	if(archiveOffer || pack.uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix))
 	{
-		constexpr auto prefixLength = sizeof(LobbyClientConnected::lanJoinUuidPrefix) - 1;
+		const auto prefixLength = archiveOffer ? sizeof(LobbyClientConnected::lanArchiveOfferUuidPrefix) - 1
+			: sizeof(LobbyClientConnected::lanJoinUuidPrefix) - 1;
 		const auto separator = pack.uuid.find(':', prefixLength);
 		bool matchesOffer = false;
 		if(separator == prefixLength + 64 && separator + 1 < pack.uuid.size()
-			&& srv.hostClientId != GameConnectionID::INVALID && !pack.names.empty())
+			&& srv.hostClientId != GameConnectionID::INVALID
+			&& (archiveOffer ? pack.names.empty() : !pack.names.empty()))
 		{
 			ModCompatibilityInfo activeMods;
 			for(const auto & modId : LIBRARY->modh->getActiveMods())
@@ -186,7 +189,8 @@ void ApplyOnServerNetPackVisitor::visitLobbyClientConnected(LobbyClientConnected
 		}
 		if(!matchesOffer)
 		{
-			logNetwork->warn("Rejecting negotiated LAN join: host offer no longer matches the preview");
+			logNetwork->warn(archiveOffer ? "Rejecting negotiated LAN archive transfer: host offer no longer matches the preview"
+				: "Rejecting negotiated LAN join: host offer no longer matches the preview");
 			connection->getConnection()->close();
 			result = false;
 			return;
