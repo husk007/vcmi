@@ -4846,6 +4846,29 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_EQ(guest.assignedHostId, originalHostId);
 	EXPECT_EQ(host.peer->connectionID, originalHostId) << "Guest-join notification changed the host's identity";
 
+	// Read production host telemetry across cached and installed-only rejoins.
+	// Other environments may omit the log; Linux CI makes this evidence mandatory.
+	const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
+	const auto hostPayloadBytes = [&]()
+	{
+		std::ifstream log(hostLog);
+		if(!log)
+			throw std::runtime_error("Unable to read real LAN server payload log");
+		std::uint64_t total = 0;
+		std::string line;
+		while(std::getline(log, line))
+		{
+			const auto marker = line.find("LAN archive payload:");
+			if(marker == std::string::npos)
+				continue;
+			const auto size = line.find(" bytes=", marker);
+			if(size == std::string::npos)
+				throw std::runtime_error("Invalid LAN archive payload log");
+			total += std::stoull(line.substr(size + 7));
+		}
+		return total;
+	};
+
 	// Ask the independently running production server for its shared ZIP.
 	// This crosses the real host lobby permission gate and packet handler,
 	// unlike the loopback transfer fixture above.
@@ -5427,9 +5450,19 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{secondMod, ModVerificationStatus::NOT_INSTALLED}
 			};
 			const auto & retryGuestData = guestDataPaths[1];
-			PreviewGuest repeatPreview(true);
+			// The driver consented to this exact offer before downloading both roots.
+			ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(retryGuestData, approvedJoinFingerprint));
+			std::optional<std::uint64_t> cachedJoinPayload;
+			if(hostLog)
+			{
+				ASSERT_TRUE(fs::is_regular_file(hostLog));
+				cachedJoinPayload = hostPayloadBytes();
+				ASSERT_GT(*cachedJoinPayload, 0U);
+			}
+			unsigned int recoveredJoins = 0;
 			const auto verifyRepeatPreview = [&]()
 			{
+				PreviewGuest repeatPreview(true);
 				network->getContext().restart();
 				network->connectToRemote(repeatPreview, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(4));
@@ -5453,9 +5486,37 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(250));
 				ASSERT_TRUE(repeatPreview.disconnected);
+
+				// Exercise real gameplay registration with the recovered cache's
+				// approved live offer, not just a local zero-byte plan.
+				const auto fingerprint = ModVerificationInfo::fingerprintLanHostOffer(repeatLobby->mods, repeatLobby->archives);
+				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(retryGuestData, fingerprint));
+				JoinGuest cachedGuest;
+				cachedGuest.playerName = "LAN recovered cache guest";
+				cachedGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ fingerprint + ":00000000-0000-4000-8000-000000000023";
+				network->getContext().restart();
+				network->connectToRemote(cachedGuest, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(cachedGuest.joined) << cachedGuest.error;
+				ASSERT_EQ(cachedGuest.assignedHostId, originalHostId);
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), cachedGuest.playerName),
+					++recoveredJoins);
+				cachedGuest.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+				ASSERT_TRUE(cachedGuest.disconnected);
+				if(cachedJoinPayload)
+					ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload) << "Recovered cache join transmitted archive bytes";
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
 				requiredMod, retryGuestData, archive.sha256, verifyRepeatPreview, {{secondMod, secondArchive.sha256}}));
+			// The helper calls the first rejoin between two real client recovery
+			// rounds. Repeat it after the second recovery using the same profile.
+			ASSERT_NO_FATAL_FAILURE(verifyRepeatPreview());
+			ASSERT_EQ(recoveredJoins, 2U);
+			if(cachedJoinPayload && !HasFailure())
+				RecordProperty("linuxRecoveredCacheJoinZeroPayload", "passed");
 			RecordProperty("linuxRepeatCacheMountRecovery", "passed");
 			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 				bothMissing, bothExpected, retryGuestData);
@@ -5555,28 +5616,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};
-	// Read production host telemetry across the installed-only rejoin and match.
-	// Other environments may omit the log; Linux CI makes this evidence mandatory.
-	const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
-	const auto hostPayloadBytes = [&]()
-	{
-		std::ifstream log(hostLog);
-		if(!log)
-			throw std::runtime_error("Unable to read real LAN server payload log");
-		std::uint64_t total = 0;
-		std::string line;
-		while(std::getline(log, line))
-		{
-			const auto marker = line.find("LAN archive payload:");
-			if(marker == std::string::npos)
-				continue;
-			const auto size = line.find(" bytes=", marker);
-			if(size == std::string::npos)
-				throw std::runtime_error("Invalid LAN archive payload log");
-			total += std::stoull(line.substr(size + 7));
-		}
-		return total;
-	};
 	std::optional<std::uint64_t> installedJoinPayload;
 	if(hostLog)
 	{
