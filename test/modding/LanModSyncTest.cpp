@@ -4884,6 +4884,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		return total;
 	};
 
+	// Keep the downloaded profile alive until the optional cache-backed match ends.
+	const bool cacheMatchRequested = std::getenv("VCMI_LAN_TEST_CACHE_MATCH") != nullptr;
+	std::optional<LanRejoinTarget> recoveredCacheMatchTarget;
+	std::filesystem::path recoveredCacheMatchData;
+	std::filesystem::path isolated;
+	const auto cleanup = vstd::makeScopeGuard([&]()
+	{
+		if(!isolated.empty())
+		{
+			std::error_code error;
+			std::filesystem::remove_all(isolated, error);
+		}
+	});
+
 	// Ask the independently running production server for its shared ZIP.
 	// This crosses the real host lobby permission gate and packet handler,
 	// unlike the loopback transfer fixture above.
@@ -4894,13 +4908,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_NE(offered, syncedMods->archives.end()) << "Host did not advertise its explicitly shared ZIP";
 		const auto & archive = offered->second;
 		ASSERT_GT(archive.bytes, 64U * 1024U);
-		const fs::path isolated = fs::temp_directory_path() / ("vcmi-real-host-zip-" + LanRelaunchToken::generate());
+		isolated = fs::temp_directory_path() / ("vcmi-real-host-zip-" + LanRelaunchToken::generate());
 		ASSERT_TRUE(fs::create_directories(isolated));
-		const auto cleanup = vstd::makeScopeGuard([&]()
-		{
-			std::error_code error;
-			fs::remove_all(isolated, error);
-		});
 		// Two independently registered guests fetch the same host ZIP in interleaved
 		// chunks: one binds consent to the complete host offer, the other uses
 		// the legacy archive UUID. Both use the production per-connection map,
@@ -5476,7 +5485,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			unsigned int stagedJoins = 0;
 			const LanRejoinTarget cacheTarget{hostAddress, static_cast<std::uint16_t>(port), true,
-				{"LAN recovered cache guest"}, false, approvedJoinFingerprint};
+				{cacheMatchRequested ? "LAN concurrent guest" : "LAN recovered cache guest"}, false, approvedJoinFingerprint};
 			const auto verifyStagedJoin = [&](const LanRejoinTarget & target)
 			{
 				ASSERT_TRUE(target.previewCapability);
@@ -5528,12 +5537,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(cachedGuest.disconnected);
 				if(cachedJoinPayload)
 					ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload) << "Recovered cache join transmitted archive bytes";
+				if(cacheMatchRequested)
+					recoveredCacheMatchTarget = target;
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
 				requiredMod, retryGuestData, archive.sha256, verifyStagedJoin, {{secondMod, secondArchive.sha256}}, cacheTarget));
 			// Both registrations used the persisted target before restoring the
 			// guest profile, including the second round after crash recovery.
 			ASSERT_EQ(stagedJoins, 2U);
+			if(cacheMatchRequested)
+				recoveredCacheMatchData = retryGuestData;
 			if(cachedJoinPayload && !HasFailure())
 				RecordProperty("linuxRecoveredCacheJoinZeroPayload", "passed");
 			RecordProperty("linuxRepeatCacheMountRecovery", "passed");
@@ -5548,6 +5561,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			network->getContext().run_for(std::chrono::milliseconds(250));
 		}
 #endif
+	}
+
+	if(cacheMatchRequested)
+	{
+		ASSERT_TRUE(recoveredCacheMatchTarget.has_value()) << "Cache match requires the Linux downloaded multi-root fixture";
+		ASSERT_FALSE(recoveredCacheMatchData.empty());
+		ASSERT_NE(hostLog, nullptr) << "Cache match requires production archive telemetry";
 	}
 
 	PreviewGuest afterJoin(true);
@@ -5797,6 +5817,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_NO_THROW(chosenMap->mapInit(mapResource));
 			ASSERT_GE(chosenMap->amountOfHumanControllablePlayers, 3)
 				<< "Select a map with three human-controllable player slots";
+			if(cacheMatchRequested)
+			{
+				ASSERT_EQ(chosenMap->amountOfHumanControllablePlayers, 3U);
+				ASSERT_TRUE(recoveredCacheMatchTarget.has_value());
+			}
 			LobbySetMap selectMap;
 			selectMap.mapInfo = chosenMap;
 			host.peer->sendPack(selectMap);
@@ -5941,8 +5966,26 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 				rejoinedPlayer.uuid = concurrentPlayer.uuid;
 				rejoinedPlayer.playerName = concurrentPlayer.playerName;
+				auto matchTarget = *resumedTarget;
+				if(cacheMatchRequested)
+				{
+					// Use the endpoint and approved offer read from the recovered desktop profile.
+					matchTarget = *recoveredCacheMatchTarget;
+					ASSERT_EQ(matchTarget.playerNames, std::vector<std::string>{concurrentPlayer.playerName});
+					ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives),
+						matchTarget.approvedHostModsSha256);
+					ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(recoveredCacheMatchData, matchTarget.approvedHostModsSha256));
+					for(const auto & root : {std::string(requiredMod), std::string(secondMod)})
+					{
+						ASSERT_TRUE(reopened->archives.contains(root));
+						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, reopened->archives.at(root).sha256));
+						ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+					}
+					rejoinedPlayer.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+						+ matchTarget.approvedHostModsSha256 + ":" + concurrentPlayer.uuid;
+				}
 				network->getContext().restart();
-				network->connectToRemote(rejoinedPlayer, resumedTarget->hostname, resumedTarget->port);
+				network->connectToRemote(rejoinedPlayer, matchTarget.hostname, matchTarget.port);
 				network->getContext().run_for(std::chrono::seconds(4));
 				ASSERT_TRUE(rejoinedPlayer.joined) << "Guest could not reclaim the released LAN seat: " << rejoinedPlayer.error;
 				EXPECT_NE(rejoinedPlayer.assignedClientId, previousClientId);
@@ -6277,9 +6320,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(installedJoinPayload)
 				EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload + intentionalArchivePayload)
 					<< "Installed-only guest retransmitted archive bytes during the completed match";
+			if(cacheMatchRequested)
+			{
+				ASSERT_TRUE(generatedThreeHumanMap);
+				ASSERT_EQ(playingGuest, &rejoinedPlayer);
+				ASSERT_TRUE(installedJoinPayload.has_value());
+				ASSERT_EQ(hostPayloadBytes(), *installedJoinPayload + intentionalArchivePayload);
+				for(const auto & root : {std::string(requiredMod), std::string(secondMod)})
+				{
+					ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, syncedMods->archives.at(root).sha256));
+					ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+				}
+				if(!HasFailure())
+					RecordProperty("linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
+			}
 			if(generatedThreeHumanMap && !HasFailure())
 			{
-				RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
+				if(!cacheMatchRequested)
+					RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 				if(installedJoinPayload)
 					RecordProperty("installedOnlyMatchZeroPayload", "passed");
 			}
