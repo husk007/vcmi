@@ -1,3 +1,3 @@
 2026-12-06
-Base: f5e53c46e179431bc0dc51c7503f4d78fdcdb41b
-Validate negotiated direct-join rejection recovery through a fresh explicit preview and GUI regression.
+Base: d3a7b2bdfd356f5a7031af2864a9b7418c75eb99
+Validate fresh LAN preview after TCP connection refusal, without replaying approval or keeping a temporary preset.

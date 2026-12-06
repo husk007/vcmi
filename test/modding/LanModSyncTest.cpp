@@ -6486,19 +6486,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_FALSE(error);
 				}
 			});
-			pid_t directPid = ::fork();
-			if(directPid == 0)
+			pid_t directPid = -1;
+			const auto launchDirect = [&](const std::string & address, const std::string & targetPort)
 			{
-				::setenv("XDG_CONFIG_HOME", directConfig.c_str(), 1);
-				::setenv("XDG_DATA_HOME", directData.c_str(), 1);
-				::setenv("XDG_CACHE_HOME", directCache.c_str(), 1);
-				::setenv("SDL_AUDIODRIVER", "dummy", 1);
-				::execl(executable.c_str(), executable.c_str(), "--nointro",
-					"--lan-preview-host", hostAddress.c_str(), "--lan-preview-port", portText.c_str(),
-					static_cast<char *>(nullptr));
-				::_exit(127);
-			}
-			ASSERT_GT(directPid, 0);
+				directPid = ::fork();
+				if(directPid == 0)
+				{
+					::setenv("XDG_CONFIG_HOME", directConfig.c_str(), 1);
+					::setenv("XDG_DATA_HOME", directData.c_str(), 1);
+					::setenv("XDG_CACHE_HOME", directCache.c_str(), 1);
+					::setenv("SDL_AUDIODRIVER", "dummy", 1);
+					::execl(executable.c_str(), executable.c_str(), "--nointro",
+						"--lan-preview-host", address.c_str(), "--lan-preview-port", targetPort.c_str(),
+						static_cast<char *>(nullptr));
+					::_exit(127);
+				}
+				return directPid > 0;
+			};
 			const auto stopDirect = vstd::makeScopeGuard([&]()
 			{
 				if(directPid > 0)
@@ -6549,6 +6553,39 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				do { waited = ::waitpid(inputPid, &status, 0); } while(waited == -1 && errno == EINTR);
 				return waited == inputPid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 			};
+			// Reserve a loopback port without listening. The real GUI must offer
+			// an explicit fresh preview on TCP refusal, including a second refusal.
+			// No connection, cache transfer or temporary preset may be created.
+			NetworkContext refusedContext;
+			using Tcp = boost::asio::ip::tcp;
+			Tcp::acceptor refused(refusedContext);
+			refused.open(Tcp::v4());
+			refused.bind(Tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+			ASSERT_TRUE(launchDirect("127.0.0.1", std::to_string(refused.local_endpoint().port())));
+			ASSERT_TRUE(waitForMarker("LAN connection preview refresh offered", 0));
+			const auto refusedLogSize = readDirectLog().size();
+			ASSERT_TRUE(sendEnter());
+			ASSERT_TRUE(waitForMarker("LAN connection preview refresh offered", refusedLogSize));
+			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+			{
+				std::ifstream input(directSettings, std::ios::binary);
+				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+				ASSERT_FALSE(bytes.empty());
+				const JsonNode state(bytes.data(), bytes.size(), "Refused GUI LAN preview settings");
+				ASSERT_TRUE(state["lanSession"].isNull());
+				ASSERT_EQ(state["activePreset"].String(), directOriginal["activePreset"].String());
+				ASSERT_EQ(state["presets"].toCompactString(), directOriginal["presets"].toCompactString());
+			}
+			ASSERT_EQ(::kill(directPid, SIGKILL), 0);
+			int refusedStatus = 0;
+			while(::waitpid(directPid, &refusedStatus, 0) == -1 && errno == EINTR) {}
+			directPid = -1;
+			refused.close();
+			fs::remove(directLogs / "VCMI_Client_log.txt");
+			RecordProperty("guiTcpRefusalRefresh", "passed");
+
+			// The same unchanged personal profile then joins the real host.
+			ASSERT_TRUE(launchDirect(hostAddress, portText));
 			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", 0));
 			fs::rename(liveShare, withdrawn);
 			ASSERT_TRUE(sendEnter());

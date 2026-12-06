@@ -311,6 +311,11 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
+	// A TCP refusal can happen before the negotiated registration packet is sent.
+	// Retrying must open a new preview, not replay the previous mod approval.
+	bool mayRefreshFailedJoin = !isServerLocal() && serverMode == EServerMode::LOCAL
+		&& loadMode == ELoadMode::MULTI && !hotseatMode && !lobbyPreviewAutoJoinAfterRelaunch
+		&& (lobbyPreviewMode || !pendingLanJoinFingerprint.empty());
 	pendingLanJoinFingerprint.clear();
 	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && serverMode == EServerMode::LOCAL)
 	{
@@ -350,14 +355,28 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			try
 			{
 				if(LIBRARY->modh->restoreLanSession())
+				{
+					mayRefreshFailedJoin = false;
 					restartAfterRestoringLanMods();
+				}
 			}
 			catch(const std::exception & e)
 			{
+				mayRefreshFailedJoin = false;
 				logNetwork->error("Unable to restore LAN mod preset after failed server connection: %s", e.what());
 			}
 		}
-		CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnectionFailed"), {});
+		else
+			mayRefreshFailedJoin = false;
+		if(mayRefreshFailedJoin && ENGINE && !settings["session"]["headless"].Bool())
+		{
+			CInfoWindow::showYesNoDialog(
+				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanConnectionRefreshOffer"), {},
+				[this]() { refreshLanLobbyPreview(false); }, []() {});
+			logNetwork->info("LAN connection preview refresh offered");
+		}
+		else
+			CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnectionFailed"), {});
 	}
 }
 
