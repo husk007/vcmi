@@ -417,6 +417,10 @@ jobs:
           retry = case.find("./properties/property[@name='interruptedMultiRootRetry']")
           if retry is None or retry.get("value") != "passed":
               raise SystemExit("Missing live host multi-root interrupted download retry evidence")
+          multi_root = case.find("./properties/property[@name='linuxInterruptedMultiRootMountRecovery']")
+          if multi_root is None or multi_root.get("value") != "passed":
+              raise SystemExit("Missing real Linux interrupted multi-root mount/recovery evidence")
+          print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
           for name in ("staleLanOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload"):

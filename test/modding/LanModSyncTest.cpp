@@ -3417,7 +3417,7 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 #if !defined(VCMI_MOBILE) && !defined(_WIN32)
 static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {},
-	const std::function<void()> & beforeRepeat = {})
+	const std::function<void()> & beforeRepeat = {}, const ModArchiveHashes & additionalRoots = {})
 {
 	// The public fixture verifies the real mount before gameplay loading.
 	// Full game data also permits checking mod parsing.
@@ -3470,10 +3470,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	ASSERT_TRUE(fs::create_directories(userData / "Mods"));
 	for(const auto & entry : fs::directory_iterator(installedData / "Mods"))
 	{
-		if(entry.is_directory() && entry.path().filename() != rootId)
+		if(entry.is_directory() && entry.path().filename() != rootId
+			&& !additionalRoots.contains(entry.path().filename().string()))
 			fs::create_directory_symlink(fs::absolute(entry.path()), userData / "Mods" / entry.path().filename());
 	}
-	const std::string privateRoot = "lan-ci-extra";
+	const std::string privateRoot = additionalRoots.empty() ? "lan-ci-extra" : "lan-ci-private";
+	if(!additionalRoots.empty())
+		fs::copy(installedData / "Mods" / "lan-ci-extra", userData / "Mods" / privateRoot, fs::copy_options::recursive);
 	const std::string privateSubmod = privateRoot + ".units";
 	ASSERT_FALSE(fs::exists(userData / "Mods" / rootId));
 	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "mod.json"));
@@ -3500,7 +3503,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	}
 	else
 		digest = expectedDigest;
-	ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, rootId, *digest));
+	ModArchiveHashes staged = additionalRoots;
+	staged.emplace(rootId, *digest);
+	for(const auto & [id, sha] : staged)
+	{
+		ASSERT_FALSE(fs::exists(userData / "Mods" / id));
+		ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, id, sha));
+	}
 
 	JsonNode original;
 	original["activePreset"].String() = "personal";
@@ -3531,18 +3540,24 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			ASSERT_EQ(restored["activePreset"].String(), "personal");
 			ASSERT_EQ(restored["presets"].toCompactString(), original["presets"].toCompactString());
 			original = restored;
-			ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
-			ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, rootId, *digest));
+			for(const auto & [id, sha] : staged)
+			{
+				ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, id, sha));
+				ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, id, sha));
+			}
 		}
 		JsonNode session = original;
 		LanModSessionState::begin(session);
 		ModSyncPlan plan;
-		plan.activate.insert(rootId);
+		for(const auto & [id, sha] : staged)
+			plan.activate.insert(id);
+		if(additionalRoots.contains("lan-ci-extra"))
+			plan.activate.insert("lan-ci-extra.units");
 		plan.deactivate.insert(privateRoot);
 		plan.deactivate.insert(privateSubmod);
 		if(downloadedUserData.empty())
 			plan.activate.insert(rootId + ".wanted");
-		LanModSessionState::applyStagedPlan(session, plan, {{rootId, *digest}});
+		LanModSessionState::applyStagedPlan(session, plan, staged);
 		LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false, {}});
 		const std::string token = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(session, token);
@@ -3624,8 +3639,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 				&& (*state)["activePreset"].String() == LanModSessionState::temporaryPresetName()
 				&& (*state)["lanSession"]["relaunchToken"].isNull()
 				&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
-				&& logContains(resumedLog, "Mounted verified LAN host mod: " + rootId)
-				&& (!fullGameData || (logContains(resumedLog, "Loading mod: OK (" + rootId + ")")
+				&& std::all_of(staged.begin(), staged.end(), [&](const auto & entry)
+				{
+					return logContains(resumedLog, "Mounted verified LAN host mod: " + entry.first)
+						&& (!fullGameData || logContains(resumedLog, "Loading mod: OK (" + entry.first + ")"));
+				})
+				&& (!fullGameData || ((!additionalRoots.contains("lan-ci-extra")
+					|| logContains(resumedLog, "Loading mod: OK (lan-ci-extra.units)"))
 					&& (!downloadedUserData.empty() || logContains(resumedLog, "Loading mod: OK (" + rootId + ".wanted)"))));
 		});
 		stop(first);
@@ -3654,12 +3674,15 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		});
 		stop(second);
 		ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
-		EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + rootId))
-			<< "Staged LAN mount leaked into the recovered personal process";
-		EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + rootId + ")"))
-			<< "Staged LAN mod leaked into the recovered personal process";
-		EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, *digest));
-		EXPECT_FALSE(fs::exists(userData / "Mods" / rootId));
+		for(const auto & [id, sha] : staged)
+		{
+			EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + id));
+			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + id + ")"));
+			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, id, sha));
+			EXPECT_FALSE(fs::exists(userData / "Mods" / id));
+		}
+		if(additionalRoots.contains("lan-ci-extra"))
+			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (lan-ci-extra.units)"));
 	}
 
 }
@@ -5369,6 +5392,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// Start the linked desktop client using the very cache populated by
 			// the first live TCP downloader, with no installed copy of this root.
 			// Keep the listener alive through both client startups and queued TCP callbacks.
+			const auto & secondArchive = syncedMods->archives.at(secondMod);
+			const ModArchiveHashes bothExpected = {{requiredMod, archive.sha256}, {secondMod, secondArchive.sha256}};
+			const ModListVerificationStatus bothMissing = {
+				{requiredMod, ModVerificationStatus::NOT_INSTALLED},
+				{secondMod, ModVerificationStatus::NOT_INSTALLED}
+			};
+			const auto & retryGuestData = guestDataPaths[1];
 			PreviewGuest repeatPreview(true);
 			const auto verifyRepeatPreview = [&]()
 			{
@@ -5382,25 +5412,30 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(repeatLobby->mods, repeatLobby->archives),
 					ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
 				const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(
-					missing, repeatLobby->archives, guestDataPaths.front());
+					bothMissing, repeatLobby->archives, retryGuestData);
 				ASSERT_EQ(availability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				ASSERT_EQ(availability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
 				ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, repeatLobby->archives), 0U);
 				const auto repeatedPlan = ModVerificationInfo::buildSyncPlanFromPersistentCache(
-					missing, {{requiredMod, repeatLobby->archives.at(requiredMod).sha256}}, guestDataPaths.front());
+					bothMissing, bothExpected, retryGuestData);
 				ASSERT_TRUE(repeatedPlan.downloadOrUpdate.empty());
 				ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
+				ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(secondMod));
 				repeatPreview.connection->close();
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(250));
 				ASSERT_TRUE(repeatPreview.disconnected);
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
-				requiredMod, guestDataPaths.front(), archive.sha256, verifyRepeatPreview));
+				requiredMod, retryGuestData, archive.sha256, verifyRepeatPreview, {{secondMod, secondArchive.sha256}}));
 			RecordProperty("linuxRepeatCacheMountRecovery", "passed");
 			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
-				missing, expected, guestDataPaths.front());
+				bothMissing, bothExpected, retryGuestData);
 			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());
 			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(requiredMod));
+			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(secondMod));
+			if(!HasFailure())
+				RecordProperty("linuxInterruptedMultiRootMountRecovery", "passed");
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
 		}
