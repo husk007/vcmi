@@ -381,6 +381,7 @@ jobs:
             exit 1
           fi
           export VCMI_LAN_TEST_SERVER_PORT="$port"
+          export VCMI_LAN_TEST_HOST_LOG="$RUNNER_TEMP/lan-host-cache/vcmi/VCMI_Server_log.txt"
           export VCMI_LAN_TEST_REQUIRED_MOD="lan-ci-fixture"
           export VCMI_LAN_TEST_SECOND_MOD="lan-ci-extra"
           export VCMI_LAN_TEST_SECOND_SUBMOD="lan-ci-extra.units"
@@ -418,7 +419,7 @@ jobs:
               raise SystemExit("Missing live host multi-root interrupted download retry evidence")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("staleLanOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch"):
+          for name in ("staleLanOfferRegistration", "refreshedLanOfferRejoin", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")

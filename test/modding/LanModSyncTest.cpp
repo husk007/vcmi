@@ -5492,6 +5492,36 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};
+	// Read production host telemetry across the installed-only rejoin and match.
+	// Other environments may omit the log; Linux CI makes this evidence mandatory.
+	const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
+	const auto hostPayloadBytes = [&]()
+	{
+		std::ifstream log(hostLog);
+		if(!log)
+			throw std::runtime_error("Unable to read real LAN server payload log");
+		std::uint64_t total = 0;
+		std::string line;
+		while(std::getline(log, line))
+		{
+			const auto marker = line.find("LAN archive payload:");
+			if(marker == std::string::npos)
+				continue;
+			const auto size = line.find(" bytes=", marker);
+			if(size == std::string::npos)
+				throw std::runtime_error("Invalid LAN archive payload log");
+			total += std::stoull(line.substr(size + 7));
+		}
+		return total;
+	};
+	std::optional<std::uint64_t> installedJoinPayload;
+	if(hostLog)
+	{
+		ASSERT_TRUE(std::filesystem::is_regular_file(hostLog));
+		installedJoinPayload = hostPayloadBytes();
+		if(requiredMod)
+			ASSERT_GT(*installedJoinPayload, 0U) << "Host telemetry must include the earlier live archive transfer";
+	}
 	// The map-enabled CI path returns after gameplay, so exercise a complete
 	// installed-only join and rollback before the second join starts the match.
 	{
@@ -5536,6 +5566,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		EXPECT_EQ(firstRestored.exportCurrentPreset().toCompactString(), personalPreset);
 		EXPECT_EQ(firstRestored.getAllPresets(), personalPresets);
 		EXPECT_EQ(firstRestored.getActiveMods(), personalMods);
+		if(installedJoinPayload)
+			EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload)
+				<< "First installed-only negotiated join transmitted an archive";
 	}
 
 	beforeRelaunch.prepareInstalledOnlyLanSession(localOnly, savedHost);
@@ -5588,6 +5621,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_EQ(resumedConnection.assignedHostId, originalHostId);
 	EXPECT_EQ(host.peer->connectionID, originalHostId) << "Guest-rejoin notification changed the host's identity";
 	EXPECT_NE(resumedConnection.assignedClientId, guest.assignedClientId);
+	if(installedJoinPayload)
+		EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload)
+			<< "Repeated installed-only negotiated join transmitted an archive";
 
 	// Keep the concurrent player on the legacy registration path. The prepared
 	// guest uses the negotiated offer fingerprint and both must reach gameplay.
@@ -5645,6 +5681,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			host.peer->sendPack(selectMap);
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(500));
+			// Account separately for the intentional archive-only request below.
+			std::uint64_t intentionalArchivePayload = 0;
 			// A populated three-human map is full with the host and two guests.
 			// Opt-in preview must reject a fourth player; legacy wire replies stay intact.
 			PreviewGuest legacyAtCapacity(false);
@@ -5722,6 +5760,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_EQ(fullLobbyTransfer.archiveChunk->sha256, offer->second.sha256);
 					EXPECT_EQ(fullLobbyTransfer.archiveChunk->offset, 0);
 					EXPECT_FALSE(fullLobbyTransfer.archiveChunk->data.empty());
+					intentionalArchivePayload = fullLobbyTransfer.archiveChunk->data.size();
 
 					PreviewGuest duringFullTransfer(true);
 					network->getContext().restart();
@@ -5803,6 +5842,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				playingGuest = &rejoinedPlayer;
 			}
 			auto & playingConcurrentPlayer = *playingGuest;
+
+			if(installedJoinPayload)
+				ASSERT_EQ(hostPayloadBytes(), *installedJoinPayload + intentionalArchivePayload)
+					<< "Unexpected archive bytes before gameplay (excluding the explicit archive-only request)";
 
 			// A guest may still be previewing or preparing mods while the host starts.
 			PreviewGuest pendingPreview(true);
@@ -6110,8 +6153,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_EQ(restoredGuest.exportCurrentPreset().toCompactString(), personalPreset);
 			EXPECT_EQ(restoredGuest.getAllPresets(), personalPresets);
 			EXPECT_EQ(restoredGuest.getActiveMods(), personalMods);
+			if(installedJoinPayload)
+				EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload + intentionalArchivePayload)
+					<< "Installed-only guest retransmitted archive bytes during the completed match";
 			if(generatedThreeHumanMap && !HasFailure())
+			{
 				RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
+				if(installedJoinPayload)
+					RecordProperty("installedOnlyMatchZeroPayload", "passed");
+			}
 			return;
 		}
 	}
@@ -6182,6 +6232,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_EQ(restoredAgain.exportCurrentPreset().toCompactString(), personalPreset);
 	EXPECT_EQ(restoredAgain.getAllPresets(), personalPresets);
 	EXPECT_EQ(restoredAgain.getActiveMods(), personalMods);
+	if(installedJoinPayload)
+		EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload)
+			<< "Repeated installed-only join transmitted an archive";
 
 #if defined(__linux__) && !defined(VCMI_MOBILE)
 	if(std::getenv("VCMI_LAN_TEST_GUI_CLIENT"))
@@ -6483,28 +6536,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload" : "guiRejectedOfferPersonalReload", "passed");
 		}
 
-		const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
 		ASSERT_NE(hostLog, nullptr);
 		ASSERT_TRUE(fs::is_regular_file(hostLog));
-		const auto hostPayloadBytes = [&]()
-		{
-			std::ifstream log(hostLog);
-			if(!log)
-				throw std::runtime_error("Unable to read real LAN server payload log");
-			std::uint64_t total = 0;
-			std::string line;
-			while(std::getline(log, line))
-			{
-				const auto marker = line.find("LAN archive payload:");
-				if(marker == std::string::npos)
-					continue;
-				const auto size = line.find(" bytes=", marker);
-				if(size == std::string::npos)
-					throw std::runtime_error("Invalid LAN archive payload log");
-				total += std::stoull(line.substr(size + 7));
-			}
-			return total;
-		};
+
 
 
 		// A compatible personal preset needs no relaunch. Withdraw a published
