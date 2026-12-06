@@ -4864,11 +4864,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			fs::remove_all(isolated, error);
 		});
 		// Two independently registered guests fetch the same host ZIP in interleaved
-		// chunks. This uses the production server's per-connection transfer map,
+		// chunks: one binds consent to the complete host offer, the other uses
+		// the legacy archive UUID. Both use the production per-connection map,
 		// rather than the in-process TCP fixture used by the other tests.
 		JoinGuest firstTransfer;
 		firstTransfer.archiveOnly = true;
-		firstTransfer.uuid = "00000000-0000-4000-8000-000000000004";
+		firstTransfer.uuid = "offer:" + approvedJoinFingerprint + ":00000000-0000-4000-8000-000000000004";
 		JoinGuest secondGuest;
 		JoinGuest resumedSecondGuest;
 		secondGuest.archiveOnly = true;
@@ -4897,7 +4898,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// without disrupting either ongoing transfer or the real player.
 		JoinGuest interrupted;
 		interrupted.archiveOnly = true;
-		interrupted.uuid = "00000000-0000-4000-8000-000000000005";
+		interrupted.uuid = "offer:" + approvedJoinFingerprint + ":00000000-0000-4000-8000-000000000005";
 		network->getContext().restart();
 		network->connectToRemote(interrupted, hostAddress, static_cast<std::uint16_t>(port));
 		network->getContext().run_for(std::chrono::seconds(4));
@@ -5043,7 +5044,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_GT(nextArchive.bytes, 64U * 1024U);
 
 			// Interrupt the second guest after it verified the first root and
-			// received only part of the second. Retry against a fresh host preview.
+			// received only part of the second. Retry with negotiated consent
+			// against a fresh host preview, keeping the already verified first root.
 			LobbyQueryLanModArchiveChunk partialRequest;
 			partialRequest.rootId = secondMod;
 			partialRequest.sha256 = nextArchive.sha256;
@@ -5090,7 +5092,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(retryPreview.disconnected);
 
 			resumedSecondGuest.archiveOnly = true;
-			resumedSecondGuest.uuid = secondGuest.uuid;
+			resumedSecondGuest.uuid = "offer:" + ModVerificationInfo::fingerprintLanHostOffer(retryLobby->mods, retryLobby->archives)
+				+ ":" + secondGuest.uuid;
 			network->getContext().restart();
 			network->connectToRemote(resumedSecondGuest, hostAddress, static_cast<std::uint16_t>(port));
 			network->getContext().run_for(std::chrono::seconds(4));
