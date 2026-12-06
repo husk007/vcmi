@@ -1,3 +1,3 @@
 2026-12-06
-Base: d3a7b2bdfd356f5a7031af2864a9b7418c75eb99
-Validate fresh LAN preview after TCP connection refusal, without replaying approval or keeping a temporary preset.
+Base: bd9ba1e7b3af92adc3175668030bb6b89404942c
+Compile integrated GUI rejection rollback and explicit rejoin using the same restored installed-only guest profile.

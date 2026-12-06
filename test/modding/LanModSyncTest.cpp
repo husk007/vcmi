@@ -6330,16 +6330,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(silentPreview && !silentHostForPreview)
 				continue;
 			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
-			const auto rejectedConfig = sandbox / (profilePrefix + "config");
-			const auto rejectedData = sandbox / (profilePrefix + "data");
-			const auto rejectedCache = sandbox / (profilePrefix + "cache");
+			// In match mode the stale-offer guest must be the same installed-only
+			// guest that later joins the match via the normal preview and Join button.
+			const bool reuseInstalledProfile = freshInstalledJoin && !silentPreview;
+			const auto rejectedConfig = reuseInstalledProfile ? configRoot : sandbox / (profilePrefix + "config");
+			const auto rejectedData = reuseInstalledProfile ? firstDataHome : sandbox / (profilePrefix + "data");
+			const auto rejectedCache = reuseInstalledProfile ? firstCacheHome : sandbox / (profilePrefix + "cache");
 			const auto rejectedLogs = sandbox / (profilePrefix + "logs");
 			const auto rejectedSettings = rejectedConfig / "vcmi" / "modSettings.json";
-			ASSERT_TRUE(fs::create_directories(rejectedSettings.parent_path()));
+			fs::create_directories(rejectedSettings.parent_path());
 			ASSERT_TRUE(fs::create_directories(rejectedLogs));
-			ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
+			if(!reuseInstalledProfile)
+				ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
 
-			JsonNode rejectedOriginal = secondOriginal;
+			JsonNode rejectedOriginal = reuseInstalledProfile ? original : secondOriginal;
 			JsonNode rejectedStaged = rejectedOriginal;
 			LanModSessionState::begin(rejectedStaged);
 			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
@@ -6347,7 +6351,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(approvedFingerprint.size(), 64U);
 			if(!silentPreview)
 				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
-			const std::string rejectedName = silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest";
+			const std::string rejectedName = reuseInstalledProfile ? guiGuestName
+				: (silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest");
 			LanModSessionState::setRejoinTarget(rejectedStaged,
 				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
@@ -6381,26 +6386,51 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				::_exit(127);
 			}
 			ASSERT_GT(rejectedPid, 0);
+			const pid_t rejectedGroup = rejectedPid;
+			const auto restoredLog = rejectedCache / "vcmi" / "VCMI_Client_log.txt";
+			ASSERT_FALSE(fs::exists(restoredLog));
 			const auto stopRejected = vstd::makeScopeGuard([&]()
 			{
-				::kill(-rejectedPid, SIGKILL);
-				::kill(rejectedPid, SIGKILL);
-				int status = 0;
-				while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
+				::kill(-rejectedGroup, SIGKILL);
+				if(rejectedPid > 0)
+				{
+					::kill(rejectedPid, SIGKILL);
+					int status = 0;
+					while(::waitpid(rejectedPid, &status, 0) == -1 && errno == EINTR) {}
+				}
+				// The later normal Join must observe a new process log, not the
+				// replacement client's initialization from the rejection scenario.
+				if(reuseInstalledProfile)
+				{
+					std::error_code error;
+					fs::remove(restoredLog, error);
+					EXPECT_FALSE(error);
+				}
 			});
 
 			bool rejectedRestored = false;
 			bool previewConnected = false;
 			bool previewTimedOut = false;
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 250 : 40);
+			bool rejectedExited = false;
+			int rejectedStatus = 0;
+			std::string rejectedOutput;
+			std::string restoredOutput;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 280 : 90);
 			while(std::chrono::steady_clock::now() < deadline)
 			{
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(250));
+				if(rejectedPid > 0 && ::waitpid(rejectedPid, &rejectedStatus, WNOHANG) == rejectedPid)
+				{
+					rejectedExited = true;
+					rejectedPid = -1;
+				}
 				std::ifstream log(rejectedLogs / "VCMI_Client_log.txt");
-				const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-				previewConnected = previewConnected || logText.find("Connection established") != std::string::npos;
-				previewTimedOut = previewTimedOut || logText.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
+				rejectedOutput.assign(std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>());
+				previewConnected = previewConnected || rejectedOutput.find("Connection established") != std::string::npos;
+				previewTimedOut = previewTimedOut || rejectedOutput.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
+				std::ifstream restarted(restoredLog);
+				restoredOutput.assign(std::istreambuf_iterator<char>(restarted), std::istreambuf_iterator<char>());
 				std::ifstream input(rejectedSettings, std::ios::binary);
 				const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 				if(!bytes.empty())
@@ -6410,18 +6440,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
 						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
 				}
-				if(rejectedRestored && previewConnected && (silentPreviewPid <= 1 || previewTimedOut))
+				if(rejectedRestored && previewConnected && rejectedExited
+					&& rejectedOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
+					&& restoredOutput.find("Initialization of VCMI (together):") != std::string::npos
+					&& (silentPreviewPid <= 1 || previewTimedOut))
 					break;
 			}
-			EXPECT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
-			EXPECT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
+			ASSERT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
+			ASSERT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
+			ASSERT_TRUE(rejectedExited && WIFEXITED(rejectedStatus) && WEXITSTATUS(rejectedStatus) == 0)
+				<< "Rejected automatic join did not cleanly exit the temporary-preset client";
+			ASSERT_NE(rejectedOutput.find("Restarted client with personal mods, process ID:"), std::string::npos);
+			ASSERT_NE(restoredOutput.find("Initialization of VCMI (together):"), std::string::npos)
+				<< "Replacement client did not actually load the personal preset";
+			ASSERT_EQ(restoredOutput.find("Loading mod: OK (" + std::string(requiredMod) + ")"), std::string::npos);
+			ASSERT_EQ(restoredOutput.find("Loading mod: OK (" + cachedRootId + ")"), std::string::npos);
+			ASSERT_EQ(restoredOutput.find("Rejoining selected LAN host after mod preset relaunch"), std::string::npos)
+				<< "The restored client must not replay the rejected automatic join";
 			if(silentPreviewPid > 1)
 			{
 				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
 				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
 			}
-			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
+			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< rejectedName << " must not register before a valid preview response";
+			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload" : "guiRejectedOfferPersonalReload", "passed");
 		}
 
 		const char * hostLog = std::getenv("VCMI_LAN_TEST_HOST_LOG");
@@ -7106,6 +7149,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			ASSERT_EQ(::kill(-guiGroup, 0), 0);
 			RecordProperty("guiInstalledOnlyJoinZeroPayload", "passed");
+			// This is the exact profile restored after the rejected automatic
+			// join above, not a second clean profile that bypasses recovery.
+			RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
 		}
 		bool guiJoined = false;
 		bool secondGuiJoined = false;
