@@ -7230,21 +7230,100 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(beforeJoin["presets"].toCompactString(), original["presets"].toCompactString());
 			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
-			const auto pidText = std::to_string(guiPid);
-			const pid_t inputPid = ::fork();
-			if(inputPid == 0)
+			const auto sendInstalledJoin = [&]()
 			{
-				::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
-					"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
-					"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
-				::_exit(127);
-			}
-			ASSERT_GT(inputPid, 0);
-			int inputStatus = 0;
-			pid_t waited;
-			do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
-			ASSERT_EQ(waited, inputPid);
-			ASSERT_TRUE(WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0);
+				const auto pidText = std::to_string(guiPid);
+				const pid_t inputPid = ::fork();
+				if(inputPid == 0)
+				{
+					::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+						"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+						"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+					::_exit(127);
+				}
+				if(inputPid < 0)
+					return false;
+				int inputStatus = 0;
+				pid_t waited;
+				do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
+				return waited == inputPid && WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0;
+			};
+			const auto readInstalledLog = [&]()
+			{
+				std::ifstream log(sandbox / "VCMI_Client_log.txt");
+				return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+			};
+			const auto waitForPausedJoin = [&](std::size_t offset)
+			{
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+				while(std::chrono::steady_clock::now() < deadline)
+				{
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::milliseconds(250));
+					int status = 0;
+					if(::waitpid(guiPid, &status, WNOHANG) == guiPid)
+					{
+						guiPid = -1;
+						return false;
+					}
+					const auto log = readInstalledLog();
+					if(log.find("LAN installed-only join confirmed by fresh lobby preview", offset) != std::string::npos)
+						return false;
+					if(log.find("LAN installed-only auto-join paused by fresh lobby preview", offset) != std::string::npos)
+						return true;
+				}
+				return false;
+			};
+			const auto verifyUnchangedInstalledProfile = [&]()
+			{
+				std::ifstream current(modSettings, std::ios::binary);
+				const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
+				ASSERT_FALSE(currentBytes.empty());
+				const JsonNode state(currentBytes.data(), currentBytes.size(), "Paused installed-only GUI join settings");
+				EXPECT_TRUE(state["lanSession"].isNull());
+				EXPECT_EQ(state["activePreset"].String(), original["activePreset"].String());
+				EXPECT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
+				EXPECT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+				EXPECT_EQ(hostPayloadBytes(), installedPayloadBefore);
+				EXPECT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
+			};
+
+			// Change the live host offer between the first preview and Join.
+			// Even when all required mods are installed, this must not change
+			// the personal preset or register the guest on a stale approval.
+			const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+			ASSERT_NE(shareDirectory, nullptr);
+			const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+			const fs::path withdrawn = liveShare.string() + ".installed-withdrawn";
+			ASSERT_TRUE(fs::is_regular_file(liveShare));
+			ASSERT_FALSE(fs::exists(withdrawn));
+			const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
+			{
+				if(fs::exists(withdrawn))
+				{
+					std::error_code error;
+					fs::rename(withdrawn, liveShare, error);
+					EXPECT_FALSE(error);
+				}
+			});
+			auto offset = readInstalledLog().size();
+			fs::rename(liveShare, withdrawn);
+			ASSERT_TRUE(sendInstalledJoin());
+			ASSERT_TRUE(waitForPausedJoin(offset)) << "Changed offer must pause installed-only Join before relaunch";
+			ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
+
+			// Restore the host archive. The currently displayed withdrawn offer
+			// is now stale too; one more explicit Join must show the live offer
+			// without applying it. Only a new Join on that offer may relaunch.
+			offset = readInstalledLog().size();
+			fs::rename(withdrawn, liveShare);
+			ASSERT_TRUE(sendInstalledJoin());
+			ASSERT_TRUE(waitForPausedJoin(offset)) << "Restored offer must require fresh installed-only approval";
+			ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
+			RecordProperty("guiInstalledOnlyChangedOfferPreservedProfile", "passed");
+
+			const auto finalJoinOffset = readInstalledLog().size();
+			ASSERT_TRUE(sendInstalledJoin());
 			bool initialExited = false;
 			const auto joinDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 			while(std::chrono::steady_clock::now() < joinDeadline)
@@ -7264,7 +7343,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(initialExited) << "Installed-only Join did not initiate a controlled relaunch";
 			std::ifstream installedPreviewLog(sandbox / "VCMI_Client_log.txt");
 			const std::string installedPreviewOutput((std::istreambuf_iterator<char>(installedPreviewLog)), std::istreambuf_iterator<char>());
-			const auto requested = installedPreviewOutput.find("LAN installed-only join requesting fresh lobby preview");
+			const auto requested = installedPreviewOutput.find("LAN installed-only join requesting fresh lobby preview", finalJoinOffset);
 			ASSERT_NE(requested, std::string::npos);
 			ASSERT_NE(installedPreviewOutput.find("LAN installed-only join confirmed by fresh lobby preview", requested), std::string::npos)
 				<< "Installed-only Join must confirm the live lobby before changing the preset";

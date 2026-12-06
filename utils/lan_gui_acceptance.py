@@ -182,6 +182,8 @@ def required_gui_tests_passed(log: str) -> bool:
 REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiFirstAndRepeatArchivePayload",
     "guiInstalledOnlyJoinZeroPayload",
+    "guiInstalledOnlyFreshPreview",
+    "guiInstalledOnlyChangedOfferPreservedProfile",
     "guiRejectedOfferThenExplicitJoin",
     "guiDownloadedGuestCompletedMatch",
     "guiBothGuestsReloadedPersonalResourcesAfterMatch",
