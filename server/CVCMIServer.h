@@ -57,6 +57,7 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 	bool listeningForConnections = false;
 
 	std::shared_ptr<IServerDiscoveryListener> discoveryListener;
+	std::shared_ptr<IServerDiscoveryListener> directDiscoveryListener;
 
 	bool loadSavedGame(CGameHandler & handler, const StartInfo & info);
 public:

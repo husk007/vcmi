@@ -299,6 +299,31 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	EXPECT_FALSE(probe()) << "An active game must not advertise an open lobby";
 	server.setState(EServerState::LOBBY);
 	EXPECT_TRUE(probe()) << "A reopened lobby must advertise mod sync again";
+
+	// The first host owns UDP 3030. The second must still negotiate mod sync
+	// at its assigned game port, and must not inherit the first host's reply.
+	CVCMIServer secondServer(0, false);
+	const auto secondPort = secondServer.prepare(false, true);
+	ASSERT_NE(secondPort, 0);
+	ASSERT_NE(secondPort, assignedPort);
+	ASSERT_NE(secondPort, 3030);
+	auto & secondContext = secondServer.getNetworkHandler().getContext();
+	const auto probeSecond = [&]()
+	{
+		context.restart();
+		secondContext.restart();
+		std::thread firstThread([&]() { context.run_for(std::chrono::milliseconds(600)); });
+		std::thread secondThread([&]() { secondContext.run_for(std::chrono::milliseconds(600)); });
+		const bool supported = ServerDiscovery::probeHostPreview("127.0.0.1", secondPort);
+		firstThread.join();
+		secondThread.join();
+		return supported;
+	};
+	EXPECT_TRUE(probeSecond()) << "A second host must negotiate without the broadcast port";
+	secondServer.setState(EServerState::GAMEPLAY);
+	EXPECT_FALSE(probeSecond()) << "The first host must not authorize preview of the second host";
+	secondServer.setState(EServerState::LOBBY);
+	EXPECT_TRUE(probeSecond()) << "The second host must reopen its direct discovery socket";
 }
 
 TEST(LanModSyncTest, LanTcpOptInPreviewRoundTripsHostModListWithoutAlteringLegacyPackets)
@@ -4602,6 +4627,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// preview. This also crosses the veth link in the isolated CI fixture.
 	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
 	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
+	if(port != 3030)
+		ASSERT_TRUE(ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port), static_cast<std::uint16_t>(port)))
+			<< "Production host did not advertise mod sync on its selected game port";
 
 	PreviewGuest legacy(false), optIn(negotiatedPreview);
 

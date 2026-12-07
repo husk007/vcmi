@@ -164,7 +164,7 @@ void CVCMIServer::setState(EServerState value)
 
 	if(state != EServerState::LOBBY && value == EServerState::LOBBY)
 		startDiscoveryListener();
-	if(state == EServerState::LOBBY && value != EServerState::LOBBY && discoveryListener)
+	if(state == EServerState::LOBBY && value != EServerState::LOBBY)
 		stopDiscoveryListener();
 	if(state == EServerState::LOBBY && value != EServerState::LOBBY)
 		lanHostArchiveTransfers.clear();
@@ -183,6 +183,15 @@ void CVCMIServer::startDiscoveryListener()
 		discoveryListener = getNetworkHandler().createServerDiscoveryListener(*this);
 
 	discoveryListener->start();
+
+	// A second LAN host may not own the fixed broadcast discovery port.
+	// Its own game port still allows an explicit address/port join to negotiate.
+	if(port != 3030)
+	{
+		if(!directDiscoveryListener)
+			directDiscoveryListener = getNetworkHandler().createServerDiscoveryListener(*this, port);
+		directDiscoveryListener->start();
+	}
 }
 
 void CVCMIServer::stopDiscoveryListener()
@@ -191,6 +200,11 @@ void CVCMIServer::stopDiscoveryListener()
 	{
 		discoveryListener->stop();
 		discoveryListener.reset();
+	}
+	if(directDiscoveryListener)
+	{
+		directDiscoveryListener->stop();
+		directDiscoveryListener.reset();
 	}
 }
 

@@ -20,7 +20,7 @@ public:
 	void start() override;
 	void abort() override;
 	static std::vector<std::string> ipAddresses();
-	/// Probe a manually entered host before sending opt-in lobby packets; old hosts retain the legacy preview.
+	/// Probe the discovery port and selected game port before sending opt-in lobby packets.
 	static bool probeHostPreview(const std::string & host, std::uint16_t tcpPort, std::uint16_t discoveryPort = 3030);
 
 private:

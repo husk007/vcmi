@@ -147,6 +147,7 @@ bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t t
 		if(error || endpoints.empty())
 			return false;
 		const auto target = endpoints.begin()->endpoint();
+		const Udp::endpoint directTarget(target.address(), tcpPort);
 
 		Udp::socket socket(probeContext);
 		socket.open(Udp::v4(), error);
@@ -167,7 +168,7 @@ bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t t
 				{
 					if(receiveError)
 						return;
-					if(responseSender.address() == target.address())
+					if(responseSender == target || responseSender == directTarget)
 					{
 						const auto response = LanModDiscovery::parseReply(std::string_view(responseBuffer.data(), size));
 						if(response && response->supportsModPreview && response->port == tcpPort)
@@ -186,8 +187,16 @@ bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t t
 		// Retry a lost discovery datagram without extending the join preview deadline.
 		for(int attempt = 0; attempt < 2 && !supportsPreview; ++attempt)
 		{
+			// The fixed discovery port may belong to another lobby on this host.
+			// Probe the selected TCP port over UDP as well, retaining the legacy discovery path.
 			socket.send_to(boost::asio::buffer(message), target, 0, error);
-			if(error)
+			bool sent = !error;
+			if(directTarget != target)
+			{
+				socket.send_to(boost::asio::buffer(message), directTarget, 0, error);
+				sent = sent || !error;
+			}
+			if(!sent)
 				break;
 			probeContext.restart();
 			probeContext.run_for(std::chrono::milliseconds(125));
