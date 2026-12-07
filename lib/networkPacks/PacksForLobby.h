@@ -219,6 +219,19 @@ struct DLL_LINKAGE LobbyModSyncPreview : public LobbyModsCheck
 	bool acceptingPlayers = true;
 	std::uint32_t humanPlayerSlots = 0; ///< Zero until a host map is selected.
 
+	enum class JoinAvailability { OPEN, FULL, BUSY, GROUP_TOO_LARGE };
+
+	/// Distinguish a temporarily occupied room from a group that cannot fit on the selected map.
+	JoinAvailability getJoinAvailability(std::size_t playerCount) const
+	{
+		const std::size_t minimumHostSlots = hostAccountDisplayName.empty() ? 0 : 1;
+		if(humanPlayerSlots != 0 && playerCount > humanPlayerSlots - minimumHostSlots)
+			return JoinAvailability::GROUP_TOO_LARGE;
+		if(!hasCapacityFor(playerCount))
+			return JoinAvailability::FULL;
+		return acceptingPlayers ? JoinAvailability::OPEN : JoinAvailability::BUSY;
+	}
+
 	bool hasCapacityFor(std::size_t playerCount) const
 	{
 		return humanPlayerSlots == 0 || (participantNames.size() <= humanPlayerSlots

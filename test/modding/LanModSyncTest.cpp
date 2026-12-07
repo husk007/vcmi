@@ -5990,6 +5990,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	ASSERT_NE(twoGuestLobby, nullptr);
 	EXPECT_TRUE(twoGuestLobby->acceptingPlayers);
 	EXPECT_EQ(twoGuestLobby->humanPlayerSlots, 0U) << "Unknown map capacity must not appear as eight confirmed LAN slots";
+	using JoinAvailability = LobbyModSyncPreview::JoinAvailability;
+	EXPECT_EQ(twoGuestLobby->getJoinAvailability(4), JoinAvailability::OPEN);
 	EXPECT_EQ(twoGuestLobby->participantNames.size(), 3);
 	for(const auto & name : {"LAN integration host", "LAN integration guest", "LAN concurrent guest"})
 		EXPECT_EQ(std::count(twoGuestLobby->participantNames.begin(), twoGuestLobby->participantNames.end(), name), 1)
@@ -6162,6 +6164,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(reopened->acceptingPlayers) << "Departing guest did not release a LAN seat";
 				EXPECT_EQ(reopened->humanPlayerSlots, 3U);
 				EXPECT_EQ(reopened->participantNames.size(), 2U);
+				ASSERT_FALSE(reopened->hostAccountDisplayName.empty());
+				EXPECT_EQ(reopened->getJoinAvailability(1), JoinAvailability::OPEN);
+				EXPECT_EQ(reopened->getJoinAvailability(2), JoinAvailability::FULL);
+				EXPECT_EQ(reopened->getJoinAvailability(3), JoinAvailability::GROUP_TOO_LARGE);
+				EXPECT_EQ(reopened->getJoinAvailability(4), JoinAvailability::GROUP_TOO_LARGE);
+				EXPECT_EQ(occupied->getJoinAvailability(1), JoinAvailability::FULL);
+				EXPECT_EQ(occupied->getJoinAvailability(3), JoinAvailability::GROUP_TOO_LARGE);
 				EXPECT_TRUE(reopened->hasCapacityFor(1));
 				EXPECT_FALSE(reopened->hasCapacityFor(2))
 					<< "A single free seat must not allow a two-player local group to prepare LAN mods";

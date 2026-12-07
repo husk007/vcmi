@@ -948,6 +948,7 @@
 	"vcmi.lobby.preview.lanRejoinRejected": "The LAN room changed while VCMI was restarting. Your original mod preset was restored. Restart VCMI to reload your personal mods.",
 	"vcmi.lobby.preview.error.busy": "The room no longer accepts new players.",
 	"vcmi.lobby.preview.error.full": "The room is already full.",
+	"vcmi.lobby.preview.error.groupTooLarge": "Your local player group cannot fit on the selected map. Reduce the group or refresh after the host changes the map.",
 	"vcmi.lobby.preview.error.header": "Unable to join this room.",
 	"vcmi.lobby.preview.error.invite": "You were not invited to this room.",
 	"vcmi.lobby.preview.error.mods": "You are using different set of mods.",

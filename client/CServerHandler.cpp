@@ -1923,10 +1923,14 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	roomDescription.statusID = "open";
 	if(canPreviewLocalPreparation)
 	{
-		if(!extendedPreview->hasCapacityFor(localPlayerNames.size()))
-			roomDescription.statusID = "full";
-		else if(!extendedPreview->acceptingPlayers)
-			roomDescription.statusID = "busy";
+		using JoinAvailability = LobbyModSyncPreview::JoinAvailability;
+		switch(extendedPreview->getJoinAvailability(localPlayerNames.size()))
+		{
+			case JoinAvailability::OPEN: break;
+			case JoinAvailability::FULL: roomDescription.statusID = "full"; break;
+			case JoinAvailability::BUSY: roomDescription.statusID = "busy"; break;
+			case JoinAvailability::GROUP_TOO_LARGE: roomDescription.statusID = "groupTooLarge"; break;
+		}
 	}
 	roomDescription.playerLimit = canPreviewLocalPreparation ? extendedPreview->humanPlayerSlots : 0;
 	roomDescription.modList = pack.mods;

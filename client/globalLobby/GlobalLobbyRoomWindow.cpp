@@ -89,6 +89,9 @@ static std::string getJoinRoomErrorMessage(const GlobalLobbyRoom & roomDescripti
 	if (alreadyInRoom)
 		return "vcmi.lobby.preview.error.playing";
 
+	if (roomDescription.statusID == "groupTooLarge")
+		return "vcmi.lobby.preview.error.groupTooLarge";
+
 	if (roomDescription.statusID == "full")
 		return "vcmi.lobby.preview.error.full";
 
