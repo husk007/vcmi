@@ -3535,8 +3535,8 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			&& !additionalRoots.contains(entry.path().filename().string()))
 			fs::create_directory_symlink(fs::absolute(entry.path()), userData / "Mods" / entry.path().filename());
 	}
-	const std::string privateRoot = additionalRoots.empty() ? "lan-ci-extra" : "lan-ci-private";
-	if(!additionalRoots.empty())
+	const std::string privateRoot = rootId == "lan-ci-extra" || !additionalRoots.empty() ? "lan-ci-private" : "lan-ci-extra";
+	if(privateRoot != "lan-ci-extra")
 		fs::copy(installedData / "Mods" / "lan-ci-extra", userData / "Mods" / privateRoot, fs::copy_options::recursive);
 	const std::string privateSubmod = privateRoot + ".units";
 	ASSERT_FALSE(fs::exists(userData / "Mods" / rootId));
@@ -3576,16 +3576,15 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		hostArchives.emplace(id, ModArchiveManifestEntry{sha, static_cast<std::int64_t>(fs::file_size(*cached))});
 		hostStatuses.emplace(id, ModVerificationStatus::NOT_INSTALLED);
 	}
-	if(additionalRoots.contains("lan-ci-extra"))
+	if(staged.contains("lan-ci-extra"))
 		hostStatuses.emplace("lan-ci-extra.units", ModVerificationStatus::NOT_INSTALLED);
 	if(downloadedUserData.empty())
 		hostStatuses.emplace(rootId + ".wanted", ModVerificationStatus::NOT_INSTALLED);
 	hostStatuses.emplace(privateRoot, ModVerificationStatus::EXCESSIVE);
 	hostStatuses.emplace(privateSubmod, ModVerificationStatus::EXCESSIVE);
 	std::vector<TModID> installedMods{privateRoot, privateSubmod};
-	// The synthetic ZIP scenario also has a different host-required mod
-	// already installed but disabled in the guest's personal preset.
-	const std::string localRoot = downloadedUserData.empty() ? "lan-ci-fixture" : "";
+	// Keep the fixture locally installed but disabled unless it is a staged root.
+	const std::string localRoot = staged.contains("lan-ci-fixture") ? "" : "lan-ci-fixture";
 	if(!localRoot.empty())
 	{
 		ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / localRoot / "mod.json"));
@@ -3735,7 +3734,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 					return logContains(resumedLog, "Mounted verified LAN host mod: " + entry.first)
 						&& (!fullGameData || logContains(resumedLog, "Loading mod: OK (" + entry.first + ")"));
 				})
-				&& (!fullGameData || ((!additionalRoots.contains("lan-ci-extra")
+				&& (!fullGameData || ((!staged.contains("lan-ci-extra")
 					|| logContains(resumedLog, "Loading mod: OK (lan-ci-extra.units)"))
 					&& (!downloadedUserData.empty() || logContains(resumedLog, "Loading mod: OK (" + rootId + ".wanted)"))));
 		});
@@ -3794,7 +3793,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, id, sha));
 			EXPECT_FALSE(fs::exists(userData / "Mods" / id));
 		}
-		if(additionalRoots.contains("lan-ci-extra"))
+		if(staged.contains("lan-ci-extra"))
 			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (lan-ci-extra.units)"));
 	}
 
@@ -5678,6 +5677,75 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				RecordProperty("linuxInterruptedMultiRootMountRecovery", "passed");
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
+
+			if(!cacheMatchRequested)
+			{
+				// A separate guest has the first root installed and only the
+				// second root cached from the actual host's earlier TCP transfer.
+				const auto mixedData = isolated / "guest-mixed" / "vcmi";
+				ASSERT_TRUE(fs::create_directories(mixedData));
+				const auto cachedSecond = LanModArchiveCache::findVerifiedArchive(
+					retryGuestData, secondMod, secondArchive.sha256);
+				ASSERT_TRUE(cachedSecond);
+				ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(
+					mixedData, secondMod, secondArchive.sha256, *cachedSecond));
+				ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(mixedData, requiredMod, archive.sha256));
+				ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(mixedData, approvedJoinFingerprint));
+
+				const ModListVerificationStatus mixedStatuses{
+					{requiredMod, ModVerificationStatus::DISABLED},
+					{secondMod, ModVerificationStatus::NOT_INSTALLED},
+					{"lan-ci-extra.units", ModVerificationStatus::NOT_INSTALLED}
+				};
+				const LanRejoinTarget mixedTarget{hostAddress, static_cast<std::uint16_t>(port), true,
+					{"LAN mixed installed and cached guest"}, false, approvedJoinFingerprint};
+				unsigned int mixedJoins = 0;
+				const auto verifyMixedJoin = [&](const LanRejoinTarget & target)
+				{
+					PreviewGuest preview(target.previewCapability);
+					network->getContext().restart();
+					network->connectToRemote(preview, target.hostname, target.port);
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(preview.error.empty()) << preview.error;
+					const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+					ASSERT_NE(room, nullptr);
+					ASSERT_TRUE(room->acceptingPlayers);
+					ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(room->mods, room->archives),
+						target.approvedHostModsSha256);
+					const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(
+						mixedStatuses, room->archives, mixedData);
+					ASSERT_FALSE(availability.contains(requiredMod));
+					ASSERT_EQ(availability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+					ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, room->archives), 0U);
+					ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(mixedData, target.approvedHostModsSha256));
+					preview.connection->close();
+
+					JoinGuest mixedGuest;
+					mixedGuest.playerName = target.playerNames.front();
+					mixedGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+						+ target.approvedHostModsSha256 + ":00000000-0000-4000-8000-000000000024";
+					network->getContext().restart();
+					network->connectToRemote(mixedGuest, target.hostname, target.port);
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(mixedGuest.joined) << mixedGuest.error;
+					ASSERT_EQ(mixedGuest.assignedHostId, originalHostId);
+					ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), mixedGuest.playerName),
+						++mixedJoins);
+					mixedGuest.connection->close();
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(mixedGuest.disconnected);
+					if(cachedJoinPayload)
+						ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload);
+				};
+				ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
+					secondMod, mixedData, secondArchive.sha256, verifyMixedJoin, {}, mixedTarget));
+				ASSERT_EQ(mixedJoins, 2U);
+				EXPECT_FALSE(LanModArchiveCache::findVerifiedArchive(mixedData, requiredMod, archive.sha256));
+				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(mixedData, secondMod, secondArchive.sha256));
+				if(cachedJoinPayload && !HasFailure())
+					RecordProperty("linuxMixedInstalledCachedJoinZeroPayload", "passed");
+			}
 		}
 #endif
 	}
