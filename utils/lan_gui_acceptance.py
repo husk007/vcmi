@@ -185,6 +185,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiInstalledOnlyFreshPreview",
     "guiInstalledOnlyManualRefresh",
     "guiUnapprovedArchiveManualRefresh",
+    "guiArchiveTrustDeclineThenRetry",
     "guiApprovedCachedFreshPreview",
     "guiInstalledOnlyChangedOfferPreservedProfile",
     "guiRejectedOfferThenExplicitJoin",
@@ -197,7 +198,8 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
 
 FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                               - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
-                                 "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin"}
+                                 "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
+                                 "guiArchiveTrustDeclineThenRetry"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin"})
 

@@ -7222,6 +7222,51 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 					else
 					{
+						// Declining the first trust dialog must leave the existing preview
+						// usable, with no transfer, registration or temporary preset.
+						const auto trustLog = [&]()
+						{
+							std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+							return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+						};
+						const auto waitForTrustMarker = [&](const std::string & marker, std::size_t offset)
+						{
+							const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+							while(std::chrono::steady_clock::now() < until)
+							{
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(250));
+								if(trustLog().find(marker, offset) != std::string::npos)
+									return true;
+							}
+							return false;
+						};
+						const auto beforeDecline = trustLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", beforeDecline));
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+							syncedMods->archives.at(cachedRootId).sha256));
+						ASSERT_FALSE(fs::exists(freshCache / "vcmi" / "lan-mod-incoming"));
+						{
+							std::ifstream declinedInput(freshSettings, std::ios::binary);
+							const std::string declinedBytes((std::istreambuf_iterator<char>(declinedInput)), std::istreambuf_iterator<char>());
+							ASSERT_FALSE(declinedBytes.empty());
+							const JsonNode declinedState(declinedBytes.data(), declinedBytes.size(), "Declined LAN archive trust");
+							ASSERT_TRUE(declinedState["lanSession"].isNull());
+							ASSERT_EQ(declinedState["activePreset"].String(), secondOriginal["activePreset"].String());
+							ASSERT_EQ(declinedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+						}
+						const auto beforeRetry = trustLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened", beforeRetry));
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						RecordProperty("guiArchiveTrustDeclineThenRetry", "passed");
+
 						// Withdraw the disposable host share between consent and the
 						// first archive request. The real server must deny the stale
 						// request. Restore the share, refresh via the GUI, and require

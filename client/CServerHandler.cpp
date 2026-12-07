@@ -2071,7 +2071,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				{
 					if(!beginLanArchiveDownload(hostMods, hostArchives))
 						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
-				}, []() {});
+				}, []() { logGlobal->info("LAN archive trust declined"); });
 			logGlobal->info("LAN archive trust dialog opened");
 		},
 		canPreviewLocalPreparation ? std::function<void()>([this]() { refreshLanLobbyPreview(); }) : std::function<void()>{});
