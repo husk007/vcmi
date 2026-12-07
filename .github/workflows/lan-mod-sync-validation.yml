@@ -424,39 +424,53 @@ jobs:
           done
           grep -qx ready "$discovery_log"
           kill -0 "$discovery_pid"
-          port=3031
-          sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
-            HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
-            XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$RUNNER_TEMP/lan-cache-match-host-cache" \
-            ./vcmiserver --port "$port" > "$RUNNER_TEMP/lan-cache-match-host.log" 2>&1 &
-          host_pid=$!
-          sleep 10
-          if ! kill -0 "$host_pid" 2>/dev/null; then
-            tail -n 120 "$RUNNER_TEMP/lan-cache-match-host.log"
-            exit 1
-          fi
-          export VCMI_LAN_TEST_SERVER_PORT="$port"
-          export VCMI_LAN_TEST_HOST_LOG="$RUNNER_TEMP/lan-cache-match-host-cache/vcmi/VCMI_Server_log.txt"
           unset VCMI_LAN_TEST_SHARE_REFRESH
           export VCMI_LAN_TEST_CACHE_MATCH=1
-          # Select the actual disposable server, not the sudo/runuser wrapper
-          # or the process reserving the discovery port.
-          mapfile -t match_server_pids < <(
-            for pid in $(sudo ip netns pids "$namespace"); do
-              if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
-                printf '%s\n' "$pid"
-              fi
-            done
-          )
-          test "${#match_server_pids[@]}" -eq 1
-          export VCMI_LAN_TEST_CACHE_MATCH_HOST_PID="${match_server_pids[0]}"
-          xvfb-run --auto-servernum --server-args='-screen 0 1280x720x24' \
-            ./vcmitest --gtest_filter='LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview' --gtest_color=no \
-              --gtest_output="xml:$RUNNER_TEMP/lan-cache-match-tests.xml" || {
-            tail -n 120 "$RUNNER_TEMP/lan-cache-match-host.log"
-            exit 1
-          }
-          kill -0 "$discovery_pid"
+          port=3031
+          # Each match kills its own server after the authoritative result.
+          # Keep the all-cache regression and run the mixed profile on a fresh host.
+          for match_kind in cache mixed; do
+            if [ "$match_kind" = mixed ]; then
+              export VCMI_LAN_TEST_MIXED_MATCH=1
+            else
+              unset VCMI_LAN_TEST_MIXED_MATCH
+            fi
+            match_prefix="$RUNNER_TEMP/lan-$match_kind-match"
+            sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
+              HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
+              XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$match_prefix-host-cache" \
+              ./vcmiserver --port "$port" > "$match_prefix-host.log" 2>&1 &
+            host_pid=$!
+            sleep 10
+            if ! kill -0 "$host_pid" 2>/dev/null; then
+              tail -n 120 "$match_prefix-host.log"
+              exit 1
+            fi
+            export VCMI_LAN_TEST_SERVER_PORT="$port"
+            export VCMI_LAN_TEST_HOST_LOG="$match_prefix-host-cache/vcmi/VCMI_Server_log.txt"
+            # Select the actual disposable server, not the sudo/runuser wrapper
+            # or the process reserving the discovery port.
+            mapfile -t match_server_pids < <(
+              for pid in $(sudo ip netns pids "$namespace"); do
+                if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
+                  printf '%s\n' "$pid"
+                fi
+              done
+            )
+            test "${#match_server_pids[@]}" -eq 1
+            export VCMI_LAN_TEST_CACHE_MATCH_HOST_PID="${match_server_pids[0]}"
+            xvfb-run --auto-servernum --server-args='-screen 0 1280x720x24' \
+              ./vcmitest --gtest_filter='LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview' --gtest_color=no \
+                --gtest_output="xml:$match_prefix-tests.xml" || {
+              tail -n 120 "$match_prefix-host.log"
+              exit 1
+            }
+            wait "$host_pid" 2>/dev/null || true
+            host_pid=
+            kill -0 "$discovery_pid"
+            port=$((port + 1))
+          done
+          unset VCMI_LAN_TEST_MIXED_MATCH
 
       - name: Require Linux repeat-session real client evidence
         shell: bash
@@ -499,18 +513,25 @@ jobs:
               raise SystemExit("Missing silent TCP host and live heartbeat regression")
           print("Silent TCP host disconnect and heartbeat compatibility: passed")
           PY
-          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" <<'PY'
+          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" "$RUNNER_TEMP/lan-mixed-match-tests.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
-          case = next(c for c in ET.parse(sys.argv[1]).iter("testcase")
-                      if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
-          if case.get("status") != "run" or any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
-              raise SystemExit("Cache-backed match did not complete")
-          for name in ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest", "linuxRecoveredCacheJoinZeroPayload", "linuxRecoveredCacheCompleteMatchZeroPayload", "linuxCacheMatchHostLossAfterResult"):
-              proof = case.find(f"./properties/property[@name='{name}']")
-              if proof is None or proof.get("value") != "passed":
-                  raise SystemExit(f"Missing cache-backed match evidence: {name}")
-              print(f"Cache-backed match evidence: {name} passed")
+          common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
+                    "linuxRecoveredCacheJoinZeroPayload", "linuxCacheMatchHostLossAfterResult")
+          for path, required in (
+              (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",)),
+              (sys.argv[2], ("linuxMixedInstalledCachedJoinZeroPayload",
+                             "linuxMixedInstalledCachedCompleteMatchZeroPayload")),
+          ):
+              case = next(c for c in ET.parse(path).iter("testcase")
+                          if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
+              if case.get("status") != "run" or any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  raise SystemExit(f"Cache-backed match did not complete: {path}")
+              for name in common + required:
+                  proof = case.find(f"./properties/property[@name='{name}']")
+                  if proof is None or proof.get("value") != "passed":
+                      raise SystemExit(f"Missing cache-backed match evidence: {path}: {name}")
+                  print(f"Cache-backed match evidence: {name} passed")
           PY
 
       - name: Preserve Linux LAN validation evidence
@@ -524,6 +545,9 @@ jobs:
             ${{ runner.temp }}/lan-cache-match-tests.xml
             ${{ runner.temp }}/lan-cache-match-host.log
             ${{ runner.temp }}/lan-cache-match-host-cache/vcmi/VCMI_Server_log.txt
+            ${{ runner.temp }}/lan-mixed-match-tests.xml
+            ${{ runner.temp }}/lan-mixed-match-host.log
+            ${{ runner.temp }}/lan-mixed-match-host-cache/vcmi/VCMI_Server_log.txt
           if-no-files-found: warn
           retention-days: 7
 
