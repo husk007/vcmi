@@ -7692,10 +7692,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeFullConsent));
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter()) << "Unable to accept the full-room host offer";
-						ASSERT_TRUE(waitForPreparationMarker("LAN prepared archive auto-join paused by fresh lobby preview", beforeConsent));
-						ASSERT_NE(readPreparationLog().find("LAN mod preview full; awaiting refresh with approved cached archives", beforeConsent), std::string::npos);
+						// Release the seats while preparation is in flight. Approval from
+						// the full-room preview must not turn into an automatic Join.
+						seatHolder.connection->close();
+						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared in full room; waiting for manual refresh", beforeConsent));
 						const auto pausedLog = readPreparationLog();
 						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
+						ASSERT_EQ(pausedLog.find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
 						ASSERT_EQ(pausedLog.find("LAN prepared archives confirmed by fresh lobby preview", beforeConsent), std::string::npos);
 						const auto expectedBytes = static_cast<std::uint64_t>(syncedMods->archives.at(cachedRootId).bytes);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
@@ -7715,7 +7718,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
 						}
 
-						seatHolder.connection->close();
 						bool seatsReleased = false;
 						const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 						while(!seatsReleased && std::chrono::steady_clock::now() < releaseDeadline)
@@ -7731,6 +7733,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							reopenedRoom.connection->close();
 						}
 						ASSERT_TRUE(seatsReleased);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_EQ(readPreparationLog().find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
 
 						// Enter now refreshes the blocked preview. A second explicit
 						// Enter must recheck the approved cache before relaunching.

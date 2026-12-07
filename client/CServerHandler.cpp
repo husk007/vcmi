@@ -129,6 +129,13 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 			if(!openRoom->approvePreparedLanJoin(fingerprint))
 				return;
 			logNetwork->info("LAN verified archives ready for fresh preview");
+			// Preparing archives in a full room is not consent to reserve a seat
+			// if one becomes available during the transfer. Require a manual refresh.
+			if(!openRoom->allowsPreparedLanJoin())
+			{
+				logNetwork->info("LAN archives prepared in full room; waiting for manual refresh");
+				return;
+			}
 			if(!ENGINE->windows().isTopWindow(openRoom.get()))
 				return;
 			const auto address = serverHostname;
