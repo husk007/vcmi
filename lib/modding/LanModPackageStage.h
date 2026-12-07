@@ -178,6 +178,50 @@ inline std::optional<std::filesystem::path> stageVerifiedArchive(
 	}
 }
 
+struct CachedHostPreparation
+{
+	ModSyncPlan plan;
+	ModArchiveHashes staged;
+};
+
+/// Resolve the complete mixed local/cached join before staging each required root once.
+inline std::optional<CachedHostPreparation> prepareCachedHostPlan(
+	ModListVerificationStatus statuses, const ModArchiveManifest & archives,
+	const std::vector<TModID> & installed, const std::filesystem::path & userData)
+{
+	ModArchiveHashes staged;
+	for(auto & [modId, status] : statuses)
+	{
+		if(status == ModVerificationStatus::VERSION_MISMATCH)
+			return std::nullopt;
+		if(status != ModVerificationStatus::NOT_INSTALLED)
+			continue;
+
+		const auto rootId = modId.substr(0, modId.find('.'));
+		if(std::find(installed.begin(), installed.end(), rootId) != installed.end())
+			return std::nullopt; // Never overlay an installed private root.
+		const auto offered = archives.find(rootId);
+		if(offered == archives.end() || !ModArchiveDigest::isSha256(offered->second.sha256)
+			|| offered->second.bytes <= 0
+			|| static_cast<std::uintmax_t>(offered->second.bytes) > LanModArchiveCache::maxArchiveBytes)
+			return std::nullopt;
+		staged.emplace(rootId, offered->second.sha256);
+		status = ModVerificationStatus::DISABLED;
+	}
+	if(staged.empty())
+		return std::nullopt;
+	auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
+	if(!plan || !plan->requiresChanges())
+		return std::nullopt;
+
+	// Each root ZIP may contain many required submods; do not rehash it per child.
+	for(const auto & [rootId, digest] : staged)
+		if(!stageVerifiedArchive(userData, rootId, digest))
+			return std::nullopt;
+
+	return CachedHostPreparation{std::move(*plan), std::move(staged)};
+}
+
 /**
  * Make approved, digest-selected host mods visible to the normal VCMI mod
  * discovery on a controlled relaunch. Only a root that is completely absent

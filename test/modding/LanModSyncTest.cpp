@@ -783,6 +783,31 @@ TEST(LanModSyncTest, VerifiedCachedZipStagesSideBySideWithoutTouchingPrivateMod)
 	EXPECT_TRUE(fs::is_regular_file(*longStaged / "mod.json"));
 #endif
 	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(base / "guest", "hostmod", *digest, good));
+	// Exercise the exact cached-join preflight used by CModHandler with a mixed
+	// offer: cached host root, installed-but-disabled local mod and personal extra.
+	const auto mixedGuest = base / "mixed-guest";
+	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(mixedGuest, "hostmod", *digest, good));
+	const ModArchiveManifest mixedManifest{{"hostmod", {*digest, static_cast<std::int64_t>(fs::file_size(good))}}};
+	const ModListVerificationStatus mixedStatuses{
+		{"hostmod", ModVerificationStatus::NOT_INSTALLED},
+		{"localmod", ModVerificationStatus::DISABLED},
+		{"personalmod", ModVerificationStatus::EXCESSIVE}
+	};
+	const std::vector<TModID> mixedInstalled{"localmod", "personalmod"};
+	auto conflictingStatuses = mixedStatuses;
+	conflictingStatuses["zprivate"] = ModVerificationStatus::VERSION_MISMATCH;
+	EXPECT_FALSE(LanModPackageStage::prepareCachedHostPlan(conflictingStatuses, mixedManifest, mixedInstalled, mixedGuest));
+	const auto mixedData = LanModArchiveCache::persistentDataPath(mixedGuest);
+	ASSERT_TRUE(mixedData);
+	EXPECT_FALSE(fs::exists(*mixedData / "lan-mod-staged"));
+	const auto mixed = LanModPackageStage::prepareCachedHostPlan(mixedStatuses, mixedManifest, mixedInstalled, mixedGuest);
+	ASSERT_TRUE(mixed);
+	EXPECT_EQ(mixed->staged, (ModArchiveHashes{{"hostmod", *digest}}));
+	EXPECT_EQ(mixed->plan.activate, (std::set<TModID>{"hostmod", "localmod"}));
+	EXPECT_EQ(mixed->plan.deactivate, (std::set<TModID>{"personalmod"}));
+	EXPECT_TRUE(mixed->plan.downloadOrUpdate.empty());
+	EXPECT_TRUE(mixed->plan.reuseCachedArchive.empty());
+
 	const auto staged = LanModPackageStage::stageVerifiedArchive(base / "guest", "hostmod", *digest);
 	ASSERT_TRUE(staged);
 	EXPECT_TRUE(fs::is_regular_file(*staged / "mod.json"));
@@ -3541,11 +3566,23 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		digest = expectedDigest;
 	ModArchiveHashes staged = additionalRoots;
 	staged.emplace(rootId, *digest);
+	ModArchiveManifest hostArchives;
+	ModListVerificationStatus hostStatuses;
 	for(const auto & [id, sha] : staged)
 	{
 		ASSERT_FALSE(fs::exists(userData / "Mods" / id));
-		ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, id, sha));
+		const auto cached = LanModArchiveCache::findVerifiedArchive(userData, id, sha);
+		ASSERT_TRUE(cached);
+		hostArchives.emplace(id, ModArchiveManifestEntry{sha, static_cast<std::int64_t>(fs::file_size(*cached))});
+		hostStatuses.emplace(id, ModVerificationStatus::NOT_INSTALLED);
 	}
+	if(additionalRoots.contains("lan-ci-extra"))
+		hostStatuses.emplace("lan-ci-extra.units", ModVerificationStatus::NOT_INSTALLED);
+	if(downloadedUserData.empty())
+		hostStatuses.emplace(rootId + ".wanted", ModVerificationStatus::NOT_INSTALLED);
+	hostStatuses.emplace(privateRoot, ModVerificationStatus::EXCESSIVE);
+	hostStatuses.emplace(privateSubmod, ModVerificationStatus::EXCESSIVE);
+	const std::vector<TModID> installedMods{privateRoot, privateSubmod};
 
 	JsonNode original;
 	original["activePreset"].String() = "personal";
@@ -3583,16 +3620,14 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		}
 		JsonNode session = original;
 		LanModSessionState::begin(session);
-		ModSyncPlan plan;
-		for(const auto & [id, sha] : staged)
-			plan.activate.insert(id);
-		if(additionalRoots.contains("lan-ci-extra"))
-			plan.activate.insert("lan-ci-extra.units");
-		plan.deactivate.insert(privateRoot);
-		plan.deactivate.insert(privateSubmod);
-		if(downloadedUserData.empty())
-			plan.activate.insert(rootId + ".wanted");
-		LanModSessionState::applyStagedPlan(session, plan, staged);
+		// Use the production cached-join preflight before each actual client
+		// relaunch, including roots with multiple required submods.
+		const auto prepared = LanModPackageStage::prepareCachedHostPlan(hostStatuses, hostArchives, installedMods, userData);
+		ASSERT_TRUE(prepared);
+		ASSERT_EQ(prepared->staged, staged);
+		ASSERT_TRUE(prepared->plan.downloadOrUpdate.empty());
+		ASSERT_TRUE(prepared->plan.reuseCachedArchive.empty());
+		LanModSessionState::applyStagedPlan(session, prepared->plan, prepared->staged);
 		LanModSessionState::setRejoinTarget(session, selectedHost);
 		const std::string token = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(session, token);

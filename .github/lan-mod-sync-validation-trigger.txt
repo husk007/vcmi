@@ -1,3 +1,2 @@
-2026-12-07
-Base: 4b0280a6a5eff10f1ff97e3b256147ff9867842b
-Compile and validate one-time capability renegotiation during an approved LAN rejoin, including the independent-host legacy preview and unchanged offer fingerprint.
+fd5755f12126f6879db161168cd0eddecd735f86
+Validate mixed local/cached LAN join preflight and root-level staging through actual client relaunch and recovery tests.
