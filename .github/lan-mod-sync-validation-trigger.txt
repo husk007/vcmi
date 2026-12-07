@@ -1,3 +1,3 @@
 2026-12-07
-Base: 48ec3189b2ca67011f5fb5e783dd41336b21a2ab
-Compile the real GUI cancellation regression for post-relaunch preview and the production cancellation trace; run actual LAN tests and update the acceptance kit.
+Base: d447987832a75592dd096fa12b35cfd0aceceffc
+Compile the verified archive-to-manual-Join continuation and refresh controls; execute actual LAN tests and preserve the repeat-match host-loss gate.
