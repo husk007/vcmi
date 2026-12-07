@@ -1,3 +1,3 @@
 2026-12-07
-Base: 659530eecce6c73ebd0e22a976d55f984ddadf5e
-Compile the full-room archive preparation and capacity-gated Join; run committed LAN tests and preserve the repeat-session evidence.
+Base: 4b0280a6a5eff10f1ff97e3b256147ff9867842b
+Compile and validate one-time capability renegotiation during an approved LAN rejoin, including the independent-host legacy preview and unchanged offer fingerprint.
