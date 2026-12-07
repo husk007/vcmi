@@ -204,6 +204,7 @@ EShortcut ShortcutHandler::findShortcut(const std::string & identifier ) const
 		{"lobbySaveGame",            EShortcut::LOBBY_SAVE_GAME           },
 		{"lobbyRandomMap",           EShortcut::LOBBY_RANDOM_MAP          },
 		{"lobbyToggleChat",          EShortcut::LOBBY_TOGGLE_CHAT         },
+		{"lobbyRefreshPreview",      EShortcut::LOBBY_REFRESH_PREVIEW      },
 		{"lobbyAdditionalOptions",   EShortcut::LOBBY_ADDITIONAL_OPTIONS  },
 		{"lobbySelectScenario",      EShortcut::LOBBY_SELECT_SCENARIO     },
 		{"lobbyBattleMode",          EShortcut::LOBBY_BATTLE_MODE         },

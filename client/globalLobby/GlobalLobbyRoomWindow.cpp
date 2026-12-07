@@ -281,14 +281,17 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
 	}
-	// A blocked LAN room is a snapshot, not a permanent failure: seats and
-	// published packages can change while the player is looking at it.
-	if(onRefresh && !directJoinAllowed && !installedOnlyLanJoinAllowed
-		&& !cachedLanJoinPrepared && !buttonDownload)
+	// Even a joinable LAN preview is only a snapshot. Let the player update
+	// seats and the host mod offer without approving a preset change or joining.
+	// Keep the Prepare button exclusive while consent/download is available.
+	if(onRefresh && !buttonDownload)
 	{
-		buttonJoin->assignedKey = EShortcut::NONE;
+		const bool joinAvailable = directJoinAllowed || installedOnlyLanJoinAllowed || cachedLanJoinPrepared;
+		if(!joinAvailable)
+			buttonJoin->assignedKey = EShortcut::NONE;
 		buttonRefresh = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
-			CButton::tooltip(), std::move(onRefresh), EShortcut::GLOBAL_ACCEPT);
+			CButton::tooltip(), std::move(onRefresh),
+			joinAvailable ? EShortcut::LOBBY_REFRESH_PREVIEW : EShortcut::GLOBAL_ACCEPT);
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRefreshButton"), 120);
 	}
@@ -386,7 +389,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		logGlobal->info("LAN mod preview awaiting explicit archive consent");
 	else if(cachedLanJoinPrepared)
 		logGlobal->info("LAN mod preview ready with approved cached archives");
-	else if(buttonRefresh)
+	else if(buttonRefresh && !directJoinAllowed)
 		logGlobal->info("LAN mod preview awaiting refresh");
 	else if(lanPreview && directJoinAllowed)
 		logGlobal->info("LAN mod preview ready for direct join");

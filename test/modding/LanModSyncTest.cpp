@@ -7458,7 +7458,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(beforeJoin["presets"].toCompactString(), original["presets"].toCompactString());
 			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
-			const auto sendInstalledJoin = [&]()
+			const auto sendInstalledJoin = [&](const char * key = "Return")
 			{
 				const auto pidText = std::to_string(guiPid);
 				const pid_t inputPid = ::fork();
@@ -7466,7 +7466,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
 						"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
-						"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+						"key", "--window", "0", "--clearmodifiers", key, static_cast<char *>(nullptr));
 					::_exit(127);
 				}
 				if(inputPid < 0)
@@ -7481,6 +7481,40 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				std::ifstream log(sandbox / "VCMI_Client_log.txt");
 				return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
 			};
+			// A ready preview must be refreshable without using Join as a probe.
+			// The production F5 action must query the live host and leave this
+			// guest's preset and registration untouched.
+			const auto refreshOffset = readInstalledLog().size();
+			ASSERT_TRUE(sendInstalledJoin("F5"));
+			bool refreshedReady = false;
+			const auto refreshDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+			while(std::chrono::steady_clock::now() < refreshDeadline)
+			{
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				int childStatus = 0;
+				if(::waitpid(guiPid, &childStatus, WNOHANG) == guiPid)
+				{
+					guiPid = -1;
+					break;
+				}
+				const auto output = readInstalledLog();
+				const auto requested = output.find("Refreshing LAN lobby preview", refreshOffset);
+				if(requested != std::string::npos
+					&& output.find("LAN mod preview ready with installed mods only", requested) != std::string::npos)
+				{
+					refreshedReady = true;
+					break;
+				}
+			}
+			ASSERT_TRUE(refreshedReady) << "F5 did not refresh a joinable LAN preview";
+			std::ifstream refreshedInput(modSettings, std::ios::binary);
+			const std::string refreshedBytes((std::istreambuf_iterator<char>(refreshedInput)), std::istreambuf_iterator<char>());
+			ASSERT_EQ(refreshedBytes, bytes);
+			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
+			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
+			RecordProperty("guiInstalledOnlyManualRefresh", "passed");
 			if(!freshDownloadMatch)
 			{
 				const auto waitForPausedJoin = [&](std::size_t offset)

@@ -171,6 +171,7 @@
 		"lobbySaveGame":            [ "S", "Return", "Keypad Enter"],
 		"lobbySelectScenario":      "S",
 		"lobbyToggleChat":          "C",
+		"lobbyRefreshPreview":      "F5",
 		"lobbyTurnOptions":         "T",
 		"lobbyCampaignSets":        "G",
 		"lobbyBattleMode":          "X",

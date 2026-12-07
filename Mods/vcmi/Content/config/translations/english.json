@@ -722,6 +722,7 @@
 	"vcmi.keyBindings.keyBinding.lobbySaveGame": "Lobby save game",
 	"vcmi.keyBindings.keyBinding.lobbySelectScenario": "Lobby select scenario",
 	"vcmi.keyBindings.keyBinding.lobbyToggleChat": "Lobby toggle chat",
+	"vcmi.keyBindings.keyBinding.lobbyRefreshPreview": "Refresh LAN lobby preview",
 	"vcmi.keyBindings.keyBinding.lobbyTurnOptions": "Lobby turn options",
 	"vcmi.keyBindings.keyBinding.mainMenuBack": "Main menu back",
 	"vcmi.keyBindings.keyBinding.mainMenuCampaign": "Main menu campaign",
