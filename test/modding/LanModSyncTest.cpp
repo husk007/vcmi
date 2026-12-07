@@ -6365,8 +6365,35 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_TRUE(playerNames->contains(name))
 						<< "Initialized multiplayer game did not assign a human slot to " << name;
 			}
-			playingConcurrentPlayer.connection->close();
-			resumedConnection.connection->close();
+			bool lostHostAfterMatch = false;
+#if defined(__linux__) && !defined(VCMI_MOBILE)
+			// The cache-match CI owns a second independent server in its own
+			// network namespace. Drop it only after authoritative results arrived,
+			// then wait for both real TCP disconnect callbacks before restoration.
+			if(const char * fixtureHostPid = std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"))
+			{
+				ASSERT_TRUE(cacheMatchRequested);
+				ASSERT_TRUE(generatedThreeHumanMap);
+				ASSERT_FALSE(playingConcurrentPlayer.disconnected);
+				ASSERT_FALSE(resumedConnection.disconnected);
+				const auto pid = static_cast<pid_t>(std::stol(fixtureHostPid));
+				ASSERT_GT(pid, 1);
+				ASSERT_EQ(::kill(pid, SIGKILL), 0);
+				network->getContext().restart();
+				const auto lossDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+				while((!playingConcurrentPlayer.disconnected || !resumedConnection.disconnected)
+					&& std::chrono::steady_clock::now() < lossDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(playingConcurrentPlayer.disconnected) << "Cache-backed guest missed real host transport loss";
+				ASSERT_TRUE(resumedConnection.disconnected) << "Installed-only guest missed real host transport loss";
+				lostHostAfterMatch = true;
+			}
+#endif
+			if(!lostHostAfterMatch)
+			{
+				playingConcurrentPlayer.connection->close();
+				resumedConnection.connection->close();
+			}
 			relaunchedGuest.restoreLanSession();
 			ModsPresetState restoredGuest(true);
 			EXPECT_EQ(restoredGuest.getActivePreset(), personalName);
@@ -6388,7 +6415,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
 				}
 				if(!HasFailure())
+				{
 					RecordProperty("linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
+					if(lostHostAfterMatch)
+						RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
+				}
 			}
 			if(generatedThreeHumanMap && !HasFailure())
 			{
