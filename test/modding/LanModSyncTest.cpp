@@ -4633,8 +4633,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	ASSERT_TRUE(host.joined) << "Real VCMI host did not accept a lobby player: " << host.error;
 	const auto originalHostId = host.peer->connectionID;
 
-	// Use the same UDP negotiation as CSimpleJoinScreen before the real TCP
-	// preview. This also crosses the veth link in the isolated CI fixture.
+	// A guest that missed the initial UDP reply sees a legacy preview first.
+	// Close the read-only connection and negotiate again before joining.
+	PreviewGuest legacy(false);
+	network->getContext().restart();
+	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
+	network->getContext().run_for(std::chrono::seconds(4));
+	ASSERT_TRUE(legacy.error.empty()) << legacy.error;
+	ASSERT_NE(legacy.connection, nullptr);
+	ASSERT_NE(dynamic_cast<LobbyModsCheck *>(legacy.response.get()), nullptr);
+	ASSERT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacy.response.get()), nullptr);
+	legacy.connection->close();
+
+	// Use the same fresh UDP negotiation as the desktop preview refresh.
+	// This also crosses the veth link in the isolated CI fixture.
 	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
 	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
 	bool directPreview = false;
@@ -4644,10 +4656,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_TRUE(directPreview) << "Production host did not advertise mod sync on its selected game port";
 	}
 
-	PreviewGuest legacy(false), optIn(port == 3030 ? negotiatedPreview : directPreview);
+	PreviewGuest optIn(port == 3030 ? negotiatedPreview : directPreview);
 
 	network->getContext().restart();
-	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
 	network->connectToRemote(optIn, hostAddress, static_cast<std::uint16_t>(port));
 	network->getContext().run_for(std::chrono::seconds(4));
 
@@ -4674,6 +4685,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		EXPECT_EQ(found->second.name, mod.name);
 	}
 	EXPECT_TRUE(syncedMods->acceptingPlayers);
+	EXPECT_TRUE(host.observedGuestNames.empty()) << "Read-only legacy refresh registered a player";
+	RecordProperty("legacyPreviewRefreshNegotiatedManifest", "passed");
 	if(directPreview)
 		RecordProperty("directGamePortLobbyManifest", "passed");
 

@@ -1872,7 +1872,8 @@ void CServerHandler::refreshLanLobbyPreview(bool fromRoomPreview)
 void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 {
 	const auto * extendedPreview = dynamic_cast<LobbyModSyncPreview *>(&pack);
-	const bool canPreviewLocalPreparation = lobbyPreviewCapabilityAdvertised && extendedPreview != nullptr;
+	const bool previewCapabilityAdvertised = lobbyPreviewCapabilityAdvertised;
+	const bool canPreviewLocalPreparation = previewCapabilityAdvertised && extendedPreview != nullptr;
 	const ModArchiveManifest hostArchives = canPreviewLocalPreparation ? extendedPreview->archives : ModArchiveManifest{};
 	const bool resumeApprovedJoin = lobbyPreviewAutoJoinAfterRelaunch;
 	const bool resumePreparedArchives = lobbyPreviewAutoJoinAfterArchives;
@@ -1992,8 +1993,21 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	};
 	ENGINE->windows().createAndPushWindow<GlobalLobbyRoomWindow>(
 		roomDescription,
-		[this, hostMods, canPreviewLocalPreparation, selectedHost, performJoin]()
+		[this, hostMods, canPreviewLocalPreparation, previewCapabilityAdvertised, selectedHost, performJoin]()
 		{
+			// A missed UDP reply can leave an upgraded host displayed as a legacy room.
+			// Recheck before using unbound legacy registration, but do not loop if an
+			// already negotiated host returned a legacy preview.
+			if(!previewCapabilityAdvertised && ServerDiscovery::probeHostPreview(serverHostname, serverPort))
+			{
+				const auto address = serverHostname;
+				const auto port = serverPort;
+				auto join = onLobbyPreviewJoin;
+				ENGINE->windows().popWindows(1);
+				logNetwork->info("LAN legacy preview upgraded after fresh capability negotiation");
+				startLobbyPreview(address, port, std::move(join), true);
+				return;
+			}
 			if(canPreviewLocalPreparation)
 			{
 				const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
@@ -2074,7 +2088,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				}, []() { logGlobal->info("LAN archive trust declined"); });
 			logGlobal->info("LAN archive trust dialog opened");
 		},
-		canPreviewLocalPreparation ? std::function<void()>([this]() { refreshLanLobbyPreview(); }) : std::function<void()>{});
+		[this]() { refreshLanLobbyPreview(); });
 
 	if(resumeInstalledJoin)
 	{

@@ -495,7 +495,7 @@ jobs:
                       if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
           if case.get("status") != "run" or any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
               raise SystemExit("Cache-backed match did not complete")
-          for name in ("directGamePortLobbyManifest", "linuxRecoveredCacheJoinZeroPayload", "linuxRecoveredCacheCompleteMatchZeroPayload"):
+          for name in ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest", "linuxRecoveredCacheJoinZeroPayload", "linuxRecoveredCacheCompleteMatchZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing cache-backed match evidence: {name}")
