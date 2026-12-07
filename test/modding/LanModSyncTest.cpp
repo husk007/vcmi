@@ -3478,7 +3478,8 @@ TEST(LanModSyncTest, RealDesktopClientProcessesResumeInstalledModThenRecoverAfte
 static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {},
 	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {}, const ModArchiveHashes & additionalRoots = {},
-	const LanRejoinTarget & selectedHost = {"127.0.0.1", 3030, true, {"Guest"}, false, {}})
+	const LanRejoinTarget & selectedHost = {"127.0.0.1", 3030, true, {"Guest"}, false, {}},
+	std::function<void()> * deferredRecovery = nullptr)
 {
 	// The public fixture verifies the real mount before gameplay loading.
 	// Full game data also permits checking mod parsing.
@@ -3487,7 +3488,10 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	ASSERT_TRUE(fs::is_regular_file(executable));
 	const bool fullGameData = std::getenv("VCMI_LAN_TEST_COMPLETE_H3_DATA") != nullptr;
 
-	const fs::path sandbox = fs::temp_directory_path() / ("vcmi-lan-staged-process-" + LanRelaunchToken::generate());
+	// For match fixtures, the outer isolated profile owns the deferred recovery files.
+	ASSERT_TRUE(!deferredRecovery || !downloadedUserData.empty());
+	const fs::path sandbox = (deferredRecovery ? downloadedUserData.parent_path() : fs::temp_directory_path())
+		/ ("vcmi-lan-staged-process-" + LanRelaunchToken::generate());
 	const fs::path dataHome = downloadedUserData.empty() ? sandbox / "data" : downloadedUserData.parent_path();
 	const fs::path userData = dataHome / "vcmi";
 	const fs::path configHome = sandbox / "config";
@@ -3502,7 +3506,6 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	}
 	ASSERT_TRUE(fs::create_directories(modSettings.parent_path()));
 	pid_t first = -1;
-	pid_t second = -1;
 	const auto stop = [](pid_t & pid)
 	{
 		if(pid <= 0)
@@ -3515,9 +3518,11 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const auto cleanup = vstd::makeScopeGuard([&]()
 	{
 		stop(first);
-		stop(second);
-		std::error_code error;
-		fs::remove_all(sandbox, error);
+		if(!deferredRecovery)
+		{
+			std::error_code error;
+			fs::remove_all(sandbox, error);
+		}
 	});
 
 	// Keep original game resources available without exposing an installed copy
@@ -3651,7 +3656,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 
 		const fs::path resumedLog = sandbox / (round == 0 ? "controlled.log" : "repeat-controlled.log");
 		const fs::path recoveryLog = sandbox / (round == 0 ? "recovered.log" : "repeat-recovered.log");
-		const auto launch = [&](bool controlled, const fs::path & output) -> pid_t
+		const auto launch = [=](bool controlled, const fs::path & output) -> pid_t
 		{
 			const pid_t child = ::fork();
 			if(child == 0)
@@ -3683,7 +3688,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 			return content.find(needle) != std::string::npos;
 		};
-		const auto settingsState = [&]() -> std::optional<JsonNode>
+		const auto settingsState = [modSettings]() -> std::optional<JsonNode>
 		{
 			try
 			{
@@ -3696,7 +3701,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 				return std::nullopt; // A separate process may be replacing the file.
 			}
 		};
-		const auto waitFor = [&](pid_t & pid, const std::function<bool()> & predicate)
+		const auto waitFor = [](pid_t & pid, const std::function<bool()> & predicate)
 		{
 			for(int attempt = 0; attempt < 160; ++attempt)
 			{
@@ -3766,35 +3771,48 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		if(verifyStagedJoin)
 			ASSERT_NO_FATAL_FAILURE(verifyStagedJoin(*persistedTarget));
 
-		// A crashed client must recover exactly the previous preset on the next
-		// ordinary startup. The ZIP stays cached, but must no longer be mounted.
-		second = launch(false, recoveryLog);
-		ASSERT_GT(second, 0);
-		const bool recovered = waitFor(second, [&]()
+		const auto recover = [=]()
 		{
-			const auto state = settingsState();
-			return state && (*state)["lanSession"].isNull()
-				&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
-				&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
-				&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
-					&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
-		});
-		stop(second);
-		ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
-		if(!localRoot.empty())
+			// A crashed client must recover exactly the previous preset on the next
+			// ordinary startup. The ZIP stays cached, but must no longer be mounted.
+			pid_t second = launch(false, recoveryLog);
+			const auto stopRecovery = vstd::makeScopeGuard([&]() { stop(second); });
+			ASSERT_GT(second, 0);
+			const bool recovered = waitFor(second, [&]()
+			{
+				const auto state = settingsState();
+				return state && (*state)["lanSession"].isNull()
+					&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
+					&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
+					&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
+						&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
+			});
+			stop(second);
+			ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
+			if(!localRoot.empty())
+			{
+				EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + localRoot + ")"));
+				EXPECT_TRUE(fs::is_regular_file(userData / "Mods" / localRoot / "mod.json"));
+			}
+			for(const auto & [id, sha] : staged)
+			{
+				EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + id));
+				EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + id + ")"));
+				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, id, sha));
+				EXPECT_FALSE(fs::exists(userData / "Mods" / id));
+			}
+			if(staged.contains("lan-ci-extra"))
+				EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (lan-ci-extra.units)"));
+		};
+		if(deferredRecovery && round == sessions - 1)
 		{
-			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + localRoot + ")"));
-			EXPECT_TRUE(fs::is_regular_file(userData / "Mods" / localRoot / "mod.json"));
+			// The headless match peer will use the persisted target; leave this
+			// exact client journal pending until the peer observes host loss.
+			ASSERT_TRUE(fs::is_regular_file(LanModRecoveryJournal::pathForSettings(modSettings)));
+			*deferredRecovery = recover;
 		}
-		for(const auto & [id, sha] : staged)
-		{
-			EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + id));
-			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + id + ")"));
-			EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, id, sha));
-			EXPECT_FALSE(fs::exists(userData / "Mods" / id));
-		}
-		if(staged.contains("lan-ci-extra"))
-			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (lan-ci-extra.units)"));
+		else
+			ASSERT_NO_FATAL_FAILURE(recover());
 	}
 
 }
@@ -5004,6 +5022,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 	// Keep the downloaded profile alive until the optional cache-backed match ends.
 	const bool cacheMatchRequested = std::getenv("VCMI_LAN_TEST_CACHE_MATCH") != nullptr;
+	const bool mixedMatchRequested = cacheMatchRequested && std::getenv("VCMI_LAN_TEST_MIXED_MATCH") != nullptr;
+	std::function<void()> recoverMixedMatch;
 	std::optional<LanRejoinTarget> recoveredCacheMatchTarget;
 	std::filesystem::path recoveredCacheMatchData;
 	std::filesystem::path isolated;
@@ -5603,7 +5623,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			unsigned int stagedJoins = 0;
 			const LanRejoinTarget cacheTarget{hostAddress, static_cast<std::uint16_t>(port), true,
-				{cacheMatchRequested ? "LAN concurrent guest" : "LAN recovered cache guest"}, false, approvedJoinFingerprint};
+				{cacheMatchRequested && !mixedMatchRequested ? "LAN concurrent guest" : "LAN recovered cache guest"}, false, approvedJoinFingerprint};
 			const auto verifyStagedJoin = [&](const LanRejoinTarget & target)
 			{
 				ASSERT_TRUE(target.previewCapability);
@@ -5655,7 +5675,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(cachedGuest.disconnected);
 				if(cachedJoinPayload)
 					ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload) << "Recovered cache join transmitted archive bytes";
-				if(cacheMatchRequested)
+				if(cacheMatchRequested && !mixedMatchRequested)
 					recoveredCacheMatchTarget = target;
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
@@ -5663,7 +5683,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// Both registrations used the persisted target before restoring the
 			// guest profile, including the second round after crash recovery.
 			ASSERT_EQ(stagedJoins, 2U);
-			if(cacheMatchRequested)
+			if(cacheMatchRequested && !mixedMatchRequested)
 				recoveredCacheMatchData = retryGuestData;
 			if(cachedJoinPayload && !HasFailure())
 				RecordProperty("linuxRecoveredCacheJoinZeroPayload", "passed");
@@ -5678,7 +5698,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
 
-			if(!cacheMatchRequested)
+			if(!cacheMatchRequested || mixedMatchRequested)
 			{
 				// A separate guest has the first root installed and only the
 				// second root cached from the actual host's earlier TCP transfer.
@@ -5698,7 +5718,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{"lan-ci-extra.units", ModVerificationStatus::NOT_INSTALLED}
 				};
 				const LanRejoinTarget mixedTarget{hostAddress, static_cast<std::uint16_t>(port), true,
-					{"LAN mixed installed and cached guest"}, false, approvedJoinFingerprint};
+					{mixedMatchRequested ? "LAN concurrent guest" : "LAN mixed installed and cached guest"}, false, approvedJoinFingerprint};
 				unsigned int mixedJoins = 0;
 				const auto verifyMixedJoin = [&](const LanRejoinTarget & target)
 				{
@@ -5737,9 +5757,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_TRUE(mixedGuest.disconnected);
 					if(cachedJoinPayload)
 						ASSERT_EQ(hostPayloadBytes(), *cachedJoinPayload);
+					if(mixedMatchRequested)
+						recoveredCacheMatchTarget = target;
 				};
 				ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
-					secondMod, mixedData, secondArchive.sha256, verifyMixedJoin, {}, mixedTarget));
+					secondMod, mixedData, secondArchive.sha256, verifyMixedJoin, {}, mixedTarget,
+					mixedMatchRequested ? &recoverMixedMatch : nullptr));
+				if(mixedMatchRequested)
+				{
+					ASSERT_TRUE(recoverMixedMatch);
+					recoveredCacheMatchData = mixedData;
+				}
 				ASSERT_EQ(mixedJoins, 2U);
 				EXPECT_FALSE(LanModArchiveCache::findVerifiedArchive(mixedData, requiredMod, archive.sha256));
 				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(mixedData, secondMod, secondArchive.sha256));
@@ -6245,8 +6273,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					for(const auto & root : {std::string(requiredMod), std::string(secondMod)})
 					{
 						ASSERT_TRUE(reopened->archives.contains(root));
-						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, reopened->archives.at(root).sha256));
-						ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+						if(mixedMatchRequested && root == requiredMod)
+						{
+							ASSERT_TRUE(std::filesystem::is_regular_file(recoveredCacheMatchData / "Mods" / root / "mod.json"));
+							ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, reopened->archives.at(root).sha256));
+						}
+						else
+						{
+							ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, reopened->archives.at(root).sha256));
+							ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+						}
 					}
 					rejoinedPlayer.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
 						+ matchTarget.approvedHostModsSha256 + ":" + concurrentPlayer.uuid;
@@ -6620,14 +6656,29 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(playingGuest, &rejoinedPlayer);
 				ASSERT_TRUE(installedJoinPayload.has_value());
 				ASSERT_EQ(hostPayloadBytes(), *installedJoinPayload + intentionalArchivePayload);
+				if(mixedMatchRequested)
+				{
+					ASSERT_TRUE(lostHostAfterMatch);
+					ASSERT_TRUE(recoverMixedMatch);
+					ASSERT_NO_FATAL_FAILURE(recoverMixedMatch());
+				}
 				for(const auto & root : {std::string(requiredMod), std::string(secondMod)})
 				{
-					ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, syncedMods->archives.at(root).sha256));
-					ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+					if(mixedMatchRequested && root == requiredMod)
+					{
+						ASSERT_TRUE(std::filesystem::is_regular_file(recoveredCacheMatchData / "Mods" / root / "mod.json"));
+						ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, syncedMods->archives.at(root).sha256));
+					}
+					else
+					{
+						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData, root, syncedMods->archives.at(root).sha256));
+						ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
+					}
 				}
 				if(!HasFailure())
 				{
-					RecordProperty("linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
+					RecordProperty(mixedMatchRequested ? "linuxMixedInstalledCachedCompleteMatchZeroPayload"
+						: "linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
 					if(lostHostAfterMatch)
 						RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
 				}
