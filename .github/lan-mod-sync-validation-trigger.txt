@@ -1,2 +1,2 @@
-fd5755f12126f6879db161168cd0eddecd735f86
-Validate mixed local/cached LAN join preflight and root-level staging through actual client relaunch and recovery tests.
+84fd685507627bd8c0c5dbbe0c498fb777269b1f
+Validate live LAN group admission classification and archive preparation availability; mixed recovery gate remains mandatory.
