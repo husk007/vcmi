@@ -223,6 +223,24 @@ def missing_gui_match_evidence(report: Path, *, fresh_match=False) -> set[str]:
     return required - passed
 
 
+def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_match=False):
+    """Export only fixed test identifiers and verified properties, never raw logs or assets."""
+    if not required_gui_tests_passed(log) or missing_gui_match_evidence(report, fresh_match=fresh_match):
+        raise ValueError("cannot export incomplete GUI match evidence")
+    required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
+    evidence = {
+        "schema": 1,
+        "mode": "fresh-match" if fresh_match else "repeat-cache",
+        "topology": "same-machine SDL clients",
+        "separate_device_lan_verified": False,
+        "passed_tests": sorted(REQUIRED_GUI_TESTS),
+        "passed_properties": sorted(required),
+    }
+    with output.open("x", encoding="utf-8") as target:
+        json.dump(evidence, target, indent=2)
+        target.write("\n")
+
+
 def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]:
     """Run only against isolated paths, checking actual mod loading with licensed data."""
     env = os.environ.copy()
@@ -271,6 +289,8 @@ def run(args: argparse.Namespace) -> int:
     if not xvfb or not shutil.which("xdotool"):
         raise ValueError("install xvfb, xauth and xdotool to run the real SDL consent and LAN tests")
 
+    if args.match_evidence and (args.match_evidence.exists() or args.match_evidence.is_symlink()):
+        raise ValueError("match evidence output already exists")
     workspace = Path(tempfile.mkdtemp(prefix="vcmi-lan-gui-"))
     # stage_fixture intentionally requires a fresh path.
     workspace.rmdir()
@@ -328,11 +348,16 @@ def run(args: argparse.Namespace) -> int:
                        stderr=subprocess.STDOUT, timeout=args.timeout)
                 # GoogleTest may exit 0 after skipping required tests. Do not
                 # report two GUI clients or real mod loading without both OK lines.
-                required_pass = required_gui_tests_passed(test_log.read_text(encoding="utf-8", errors="replace"))
+                log_text = test_log.read_text(encoding="utf-8", errors="replace")
+                required_pass = required_gui_tests_passed(log_text)
                 missing = set()
                 if not args.lobby_only and not args.silent_host and not args.start_map:
                     missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match)
-                success = completed.returncode == 0 and required_pass and not missing
+                passed = completed.returncode == 0 and required_pass and not missing
+                if passed and args.match_evidence:
+                    write_gui_match_evidence(test_xml, log_text, args.match_evidence,
+                                             fresh_match=args.fresh_match)
+                success = passed
                 if missing:
                     print("Missing generated-map GUI match evidence: " + ", ".join(sorted(missing)),
                           file=sys.stderr)
@@ -1288,6 +1313,8 @@ def main() -> int:
                              "with --lobby-only, and require TCP timeout recovery")
     parser.add_argument("--timeout", type=int, default=900,
                         help="maximum seconds for the vcmitest run (default: 900)")
+    parser.add_argument("--match-evidence", type=Path,
+                        help="write a new asset-free JSON proof after a successful generated-map GUI match")
     parser.add_argument("--keep", action="store_true",
                         help="keep isolated test files and logs even on success")
     parser.add_argument("--manual-role", choices=("host", "guest"),
@@ -1346,6 +1373,10 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
+    if args.match_evidence and (args.lobby_only or args.silent_host or args.start_map or args.manual_role
+                                or args.verify_only or args.capture_android or args.android_data
+                                or args.prepare_android_fixture):
+        parser.error("--match-evidence requires an automated generated-map GUI match")
     if args.installed_only:
         if (args.manual_role != "guest" or args.manual_round == "repeat"
                 or args.capture_desktop_result == "repeat" or args.repeat_join_host is not None

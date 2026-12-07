@@ -15,7 +15,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       select_gui_start_map,
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       missing_gui_match_evidence, REQUIRED_GUI_MATCH_PROPERTIES,
-                                      FRESH_GUI_MATCH_PROPERTIES,
+                                      FRESH_GUI_MATCH_PROPERTIES, REQUIRED_GUI_TESTS, write_gui_match_evidence,
                                       stage_host_runtime, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round, begin_desktop_round,
@@ -225,6 +225,39 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report), required)
         report.write_text("<truncated", encoding="utf-8")
         self.assertEqual(missing_gui_match_evidence(report), required)
+
+    def test_gui_match_exports_only_verified_asset_free_evidence(self):
+        report = self.base / "vcmitest.xml"
+        output = self.base / "evidence.json"
+        log = "\n".join(f"[       OK ] {name} (1 ms)" for name in REQUIRED_GUI_TESTS)
+        log += "\nprivate /home/owner/Heroes3/Data/H3sprite.lod"
+        for fresh, required in ((False, REQUIRED_GUI_MATCH_PROPERTIES),
+                                (True, FRESH_GUI_MATCH_PROPERTIES)):
+            properties = "".join(f'<property name="{name}" value="passed"/>' for name in required)
+            report.write_text(
+                '<testsuites><testsuite><testcase classname="LanModSyncTest" '
+                'name="RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview">'
+                '<properties>' + properties +
+                '<property name="privatePath" value="/home/owner/Heroes3/Data/H3sprite.lod"/>'
+                '</properties></testcase></testsuite></testsuites>', encoding="utf-8")
+            write_gui_match_evidence(report, log, output, fresh_match=fresh)
+            evidence = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(evidence["mode"], "fresh-match" if fresh else "repeat-cache")
+            self.assertEqual(evidence["passed_properties"], sorted(required))
+            self.assertEqual(evidence["passed_tests"], sorted(REQUIRED_GUI_TESTS))
+            self.assertFalse(evidence["separate_device_lan_verified"])
+            self.assertNotIn("owner", output.read_text(encoding="utf-8"))
+            self.assertNotIn("privatePath", output.read_text(encoding="utf-8"))
+            with self.assertRaises(FileExistsError):
+                write_gui_match_evidence(report, log, output, fresh_match=fresh)
+            output.unlink()
+            with self.assertRaisesRegex(ValueError, "incomplete GUI match evidence"):
+                write_gui_match_evidence(report, "", output, fresh_match=fresh)
+            self.assertFalse(output.exists())
+            report.write_text("<truncated", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "incomplete GUI match evidence"):
+                write_gui_match_evidence(report, log, output, fresh_match=fresh)
+            self.assertFalse(output.exists())
 
     def test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration(self):
         binaries = self.base / "build"

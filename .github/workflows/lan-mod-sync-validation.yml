@@ -655,8 +655,22 @@ jobs:
           done
           tar -xzf "$KIT_DIR/lan-gui-kit.tar.gz" -C "$KIT_DIR"
           kit="$KIT_DIR/lan-gui-kit"
-          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" --fresh-match
-          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR"
+          evidence="$KIT_DIR/match-evidence"
+          mkdir "$evidence"
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" --fresh-match \
+            --match-evidence "$evidence/fresh-match.json"
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" \
+            --match-evidence "$evidence/repeat-cache.json"
           echo "Both same-machine SDL match modes passed their mandatory GUI XML evidence gates."
           echo "Separate-device LAN acceptance remains required."
-      # No artifact upload: the isolated GUI workspaces link to owned game data.
+
+      # Upload only the two allowlisted summaries, not workspaces, XML or raw logs.
+      - name: Publish asset-free licensed GUI match evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: lan-licensed-gui-match-evidence
+          path: |
+            ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/fresh-match.json
+            ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/repeat-cache.json
+          if-no-files-found: error
+          retention-days: 7
