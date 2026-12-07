@@ -7080,7 +7080,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(fs::create_directories(freshLogs));
 				fs::remove(secondLogs / "VCMI_Client_log.txt");
 				const auto payloadBefore = hostPayloadBytes();
-				const auto previousRegistrations = host.observedGuestNames.size();
+				auto previousRegistrations = host.observedGuestNames.size();
 				const auto portText = std::to_string(port);
 				// Start with an unpublished required root and refresh after publication.
 				const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
@@ -7338,7 +7338,136 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 					if(freshDownloadMatch)
 					{
+						// Fill the real lobby after the guest saw an open offer, but before
+						// consent. Archive-only traffic must not reserve a playing seat.
+						const char * mapResource = std::getenv("VCMI_LAN_TEST_START_MAP");
+						ASSERT_NE(mapResource, nullptr);
+						auto capacityMap = std::make_shared<CMapInfo>();
+						ASSERT_NO_THROW(capacityMap->mapInit(mapResource));
+						ASSERT_GE(capacityMap->amountOfHumanControllablePlayers, 3U);
+						LobbySetMap selectCapacityMap;
+						selectCapacityMap.mapInfo = capacityMap;
+						host.peer->sendPack(selectCapacityMap);
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(500));
+
+						PreviewGuest beforeCapacityRace(true);
+						network->getContext().restart();
+						network->connectToRemote(beforeCapacityRace, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(3));
+						ASSERT_TRUE(beforeCapacityRace.error.empty()) << beforeCapacityRace.error;
+						const auto * open = dynamic_cast<LobbyModSyncPreview *>(beforeCapacityRace.response.get());
+						ASSERT_NE(open, nullptr);
+						ASSERT_EQ(open->humanPlayerSlots, capacityMap->amountOfHumanControllablePlayers);
+						ASSERT_EQ(open->participantNames.size(), 1U);
+						ASSERT_TRUE(open->acceptingPlayers);
+						ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(open->mods, open->archives), fingerprint);
+						beforeCapacityRace.connection->close();
+
+						JoinGuest seatHolder;
+						seatHolder.uuid = "00000000-0000-4000-8000-000000000097";
+						seatHolder.playerName = "LAN temporary capacity holder";
+						for(std::size_t seat = 2; seat < open->humanPlayerSlots; ++seat)
+							seatHolder.additionalPlayerNames.push_back("LAN temporary seat " + std::to_string(seat));
+						const auto releaseSeats = vstd::makeScopeGuard([&]()
+						{
+							if(seatHolder.connection && !seatHolder.disconnected)
+							{
+								seatHolder.connection->close();
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(500));
+							}
+						});
+						network->getContext().restart();
+						network->connectToRemote(seatHolder, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(4));
+						ASSERT_TRUE(seatHolder.joined) << seatHolder.error;
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + open->humanPlayerSlots - 1);
+						previousRegistrations = host.observedGuestNames.size();
+
+						PreviewGuest occupiedRoom(true);
+						network->getContext().restart();
+						network->connectToRemote(occupiedRoom, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(3));
+						ASSERT_TRUE(occupiedRoom.error.empty()) << occupiedRoom.error;
+						const auto * occupied = dynamic_cast<LobbyModSyncPreview *>(occupiedRoom.response.get());
+						ASSERT_NE(occupied, nullptr);
+						ASSERT_FALSE(occupied->hasCapacityFor(1));
+						ASSERT_EQ(occupied->participantNames.size(), open->humanPlayerSlots);
+						ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(occupied->mods, occupied->archives), fingerprint);
+						occupiedRoom.connection->close();
+
+						const auto readPreparationLog = [&]()
+						{
+							std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+							return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+						};
+						const auto waitForPreparationMarker = [&](const std::string & marker, std::size_t offset)
+						{
+							const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+							while(std::chrono::steady_clock::now() < until)
+							{
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(250));
+								if(readPreparationLog().find(marker, offset) != std::string::npos)
+									return true;
+							}
+							return false;
+						};
+						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter()) << "Unable to accept the initial host offer";
+						ASSERT_TRUE(waitForPreparationMarker("LAN prepared archive auto-join paused by fresh lobby preview", beforeConsent));
+						const auto pausedLog = readPreparationLog();
+						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
+						ASSERT_EQ(pausedLog.find("LAN prepared archives confirmed by fresh lobby preview", beforeConsent), std::string::npos);
+						const auto expectedBytes = static_cast<std::uint64_t>(syncedMods->archives.at(cachedRootId).bytes);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						const auto preparedArchive = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+							syncedMods->archives.at(cachedRootId).sha256);
+						ASSERT_TRUE(preparedArchive);
+						const auto preparedWriteTime = fs::last_write_time(*preparedArchive);
+						{
+							std::ifstream pausedInput(freshSettings, std::ios::binary);
+							const std::string pausedBytes((std::istreambuf_iterator<char>(pausedInput)), std::istreambuf_iterator<char>());
+							ASSERT_FALSE(pausedBytes.empty());
+							const JsonNode pausedState(pausedBytes.data(), pausedBytes.size(), "Full lobby after archive preparation");
+							ASSERT_TRUE(pausedState["lanSession"].isNull());
+							ASSERT_EQ(pausedState["activePreset"].String(), secondOriginal["activePreset"].String());
+							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+						}
+
+						seatHolder.connection->close();
+						bool seatsReleased = false;
+						const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+						while(!seatsReleased && std::chrono::steady_clock::now() < releaseDeadline)
+						{
+							PreviewGuest reopenedRoom(true);
+							network->getContext().restart();
+							network->connectToRemote(reopenedRoom, hostAddress, static_cast<std::uint16_t>(port));
+							network->getContext().run_for(std::chrono::seconds(2));
+							ASSERT_TRUE(reopenedRoom.error.empty()) << reopenedRoom.error;
+							const auto * reopened = dynamic_cast<LobbyModSyncPreview *>(reopenedRoom.response.get());
+							ASSERT_NE(reopened, nullptr);
+							seatsReleased = reopened->participantNames.size() == 1 && reopened->hasCapacityFor(1);
+							reopenedRoom.connection->close();
+						}
+						ASSERT_TRUE(seatsReleased);
+
+						// Enter now refreshes the blocked preview. A second explicit
+						// Enter must recheck the approved cache before relaunching.
+						const auto beforeRefresh = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeRefresh));
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
+						ASSERT_EQ(readPreparationLog().find("LAN archive trust dialog opened", beforeRefresh), std::string::npos);
+						ASSERT_EQ(fs::last_write_time(*preparedArchive), preparedWriteTime);
+						const auto beforeManualJoin = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreparationMarker("LAN approved cached join requesting fresh lobby preview", beforeManualJoin));
+						RecordProperty("guiFreshArchiveCapacityPauseManualJoin", "passed");
 					}
 					else
 					{

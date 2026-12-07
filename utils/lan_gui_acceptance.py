@@ -203,7 +203,7 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
                                  "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
-                                 "guiFreshInstalledOnlyDirectJoin"})
+                                 "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin"})
 
 
 def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=None) -> set[str]:

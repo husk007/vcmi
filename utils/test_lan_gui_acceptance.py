@@ -213,7 +213,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
-                          "guiFreshInstalledOnlyDirectJoin"})
+                          "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin"})
         write_report(FRESH_GUI_MATCH_PROPERTIES)
         self.assertFalse(missing_gui_match_evidence(report, fresh_match=True))
         self.assertEqual(missing_gui_match_evidence(report),
