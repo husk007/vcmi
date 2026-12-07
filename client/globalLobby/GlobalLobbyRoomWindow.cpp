@@ -425,6 +425,8 @@ bool GlobalLobbyRoomWindow::approvePreparedLanJoin(const std::string & hostFinge
 		buttonDownload->assignedKey = EShortcut::NONE;
 	}
 	buttonJoin->assignedKey = EShortcut::GLOBAL_ACCEPT;
+	if(buttonRefresh)
+		buttonRefresh->block(false);
 	// The deferred auto-join may be skipped if another dialog is on top.
 	labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanApprovedCachedJoinHint"));
 	buttonJoin->block(false);

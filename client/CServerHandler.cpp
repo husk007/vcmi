@@ -117,16 +117,20 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 		ENGINE->dispatchMainThread([this, weakRoom, fingerprint]()
 		{
 			auto openRoom = weakRoom.lock();
-			if(!openRoom || !openRoom->matchesLanArchiveOffer(fingerprint))
+			if(!ENGINE || !openRoom || !openRoom->matchesLanArchiveOffer(fingerprint))
 				return;
-			if(!ENGINE->windows().isTopWindow(openRoom.get())
-				|| getState() != EClientState::NONE || networkConnection)
+			if(getState() != EClientState::NONE || networkConnection)
 			{
-				// A modal dialog may temporarily cover the preview. Do not
-				// leave Prepare blocked when the deferred recheck cannot run.
 				openRoom->resetLanArchiveProgress(fingerprint);
 				return;
 			}
+			// Keep the verified offer ready for manual Join if a modal covers
+			// the preview. Join still requests a fresh host preview before mounting.
+			if(!openRoom->approvePreparedLanJoin(fingerprint))
+				return;
+			logNetwork->info("LAN verified archives ready for fresh preview");
+			if(!ENGINE->windows().isTopWindow(openRoom.get()))
+				return;
 			const auto address = serverHostname;
 			const auto port = serverPort;
 			auto join = onLobbyPreviewJoin;

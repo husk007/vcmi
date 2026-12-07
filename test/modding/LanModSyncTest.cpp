@@ -7457,7 +7457,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					std::ifstream preparedLog(freshLogs / "VCMI_Client_log.txt");
 					const std::string preparedOutput((std::istreambuf_iterator<char>(preparedLog)), std::istreambuf_iterator<char>());
-					const auto requested = preparedOutput.find("LAN archive preparation requesting fresh lobby preview");
+					const auto ready = preparedOutput.find("LAN verified archives ready for fresh preview");
+					ASSERT_NE(ready, std::string::npos) << "Verified archives must leave the preview ready for manual Join";
+					const auto requested = preparedOutput.find("LAN archive preparation requesting fresh lobby preview", ready);
 					ASSERT_NE(requested, std::string::npos);
 					ASSERT_NE(preparedOutput.find("LAN prepared archives confirmed by fresh lobby preview", requested), std::string::npos)
 						<< "Downloaded archives must be rechecked against the live lobby before relaunch";
