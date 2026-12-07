@@ -7,6 +7,10 @@ on:
         description: Run the broader CTest release gate after the LAN suite
         type: boolean
         default: false
+      licensed_gui:
+        description: Run real SDL matches on the dedicated licensed-data Linux runner
+        type: boolean
+        default: false
   push:
     branches:
       - feature/lan-mod-sync-and-web-roadmap
@@ -26,6 +30,8 @@ jobs:
     name: Compile actual VCMI and run LAN tests
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      licensed_gui: ${{ steps.licensed-gui.outputs.enabled }}
 
     steps:
       - name: Check out full repository and submodules
@@ -141,7 +147,7 @@ jobs:
           chmod +x "$kit/run-acceptance.sh"
           cat > "$kit/README.txt" <<'TXT'
           Linux x86_64 / Ubuntu 24.04 LAN GUI acceptance kit (not a release).
-          Requires the matching system runtime libraries, Python 3, xvfb and xauth.
+          Requires the matching system runtime libraries, Python 3, xvfb, xauth and xdotool.
           See .github/workflows/lan-mod-sync-validation.yml at SOURCE.txt for the dependency list.
           The kit contains no original Heroes III archives. Supply your own existing
           VCMI data directory containing Data/ and the complete licensed game assets.
@@ -543,6 +549,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Select opt-in licensed-data GUI validation
+        id: licensed-gui
+        shell: bash
+        env:
+          LICENSED_GUI_REQUESTED: ${{ inputs.licensed_gui }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/feature/lan-mod-sync-and-web-roadmap ]] && {
+            [[ "$LICENSED_GUI_REQUESTED" == true ]] || {
+              [[ "$GITHUB_EVENT_NAME" == push ]] &&
+                grep -Fxq 'Licensed-GUI: yes' .github/lan-mod-sync-validation-trigger.txt;
+            };
+          }; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Select optional broader release validation
         id: full-ctest
         shell: bash
@@ -597,3 +621,42 @@ jobs:
             out/build/linux-gcc-test/CMakeCache.txt
           if-no-files-found: ignore
           retention-days: 7
+
+  # The public hosted fixture cannot render the complete Heroes III GUI.
+  # Register an isolated Ubuntu 24.04 x64 runner with the custom label below
+  # and set VCMI_LAN_ASSETS_DIR in its service environment to owned local data.
+  # Never place commercial archives in Actions secrets, caches or artifacts.
+  licensed-desktop-matches:
+    name: Real SDL LAN matches with locally licensed data
+    needs: compile-and-lan-tests
+    if: needs.compile-and-lan-tests.outputs.licensed_gui == 'true'
+    runs-on: [self-hosted, linux, x64, vcmi-licensed-lan]
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Download this run's compiled acceptance kit
+        uses: actions/download-artifact@v4
+        with:
+          name: lan-gui-acceptance-linux-x64
+          path: ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Execute fresh download and repeat-cache GUI matches
+        shell: bash
+        env:
+          KIT_DIR: ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          : "${VCMI_LAN_ASSETS_DIR:?Set the local licensed VCMI data directory in the runner service environment}"
+          test -d "$VCMI_LAN_ASSETS_DIR/Data"
+          for tool in python3 xvfb-run xauth xdotool; do
+            command -v "$tool" >/dev/null
+          done
+          tar -xzf "$KIT_DIR/lan-gui-kit.tar.gz" -C "$KIT_DIR"
+          kit="$KIT_DIR/lan-gui-kit"
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" --fresh-match
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR"
+          echo "Both same-machine SDL match modes passed their mandatory GUI XML evidence gates."
+          echo "Separate-device LAN acceptance remains required."
+      # No artifact upload: the isolated GUI workspaces link to owned game data.
