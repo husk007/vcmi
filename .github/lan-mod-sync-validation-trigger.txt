@@ -1,3 +1,3 @@
 2026-12-07
-Base: fb4b2e3ddb9c997c410481994ecd7a2891e34407
-Compile the full-room first-download manual-refresh/Join regression; preserve real vcmitest and cache-backed match gates.
+Base: 659530eecce6c73ebd0e22a976d55f984ddadf5e
+Compile the full-room archive preparation and capacity-gated Join; run committed LAN tests and preserve the repeat-session evidence.
