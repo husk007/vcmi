@@ -5921,6 +5921,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "LAN preview must reflect human player slots in the selected map";
 			legacyAtCapacity.connection->close();
 			optInAtCapacity.connection->close();
+			const std::string rejectedLegacyUuid = "00000000-0000-4000-8000-000000000099";
+			const std::string rejectedLegacyName = "LAN overflow guest";
 			if(chosenMap->amountOfHumanControllablePlayers == 3)
 			{
 				// The preview is not the admission gate: race an ordinary, legacy-
@@ -5928,8 +5930,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				// The production host must reject registration, not silently add
 				// an unassigned player who can never take a turn.
 				JoinGuest overflow;
-				overflow.uuid = "00000000-0000-4000-8000-000000000099";
-				overflow.playerName = "LAN overflow guest";
+				overflow.uuid = rejectedLegacyUuid;
+				overflow.playerName = rejectedLegacyName;
 				network->getContext().restart();
 				network->connectToRemote(overflow, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(3));
@@ -6048,6 +6050,35 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyAfterDeparture.response.get()), nullptr);
 				EXPECT_EQ(legacyReopened->participantNames, reopened->participantNames);
 				legacyAfterDeparture.connection->close();
+
+				if(!cacheMatchRequested)
+				{
+					JoinGuest retryRejectedLegacy;
+					retryRejectedLegacy.uuid = rejectedLegacyUuid;
+					retryRejectedLegacy.playerName = rejectedLegacyName;
+					network->getContext().restart();
+					network->connectToRemote(retryRejectedLegacy, resumedTarget->hostname, resumedTarget->port);
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(retryRejectedLegacy.joined) << retryRejectedLegacy.error;
+					EXPECT_EQ(retryRejectedLegacy.assignedHostId, originalHostId);
+
+					PreviewGuest afterLegacyRetry(true);
+					network->getContext().restart();
+					network->connectToRemote(afterLegacyRetry, resumedTarget->hostname, resumedTarget->port);
+					network->getContext().run_for(std::chrono::seconds(4));
+					ASSERT_TRUE(afterLegacyRetry.error.empty()) << afterLegacyRetry.error;
+					const auto * legacyRetryRoom = dynamic_cast<LobbyModSyncPreview *>(afterLegacyRetry.response.get());
+					ASSERT_NE(legacyRetryRoom, nullptr);
+					EXPECT_FALSE(legacyRetryRoom->acceptingPlayers);
+					EXPECT_EQ(legacyRetryRoom->participantNames.size(), 3U);
+					EXPECT_EQ(std::count(legacyRetryRoom->participantNames.begin(), legacyRetryRoom->participantNames.end(),
+						rejectedLegacyName), 1);
+					afterLegacyRetry.connection->close();
+					retryRejectedLegacy.connection->close();
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::seconds(2));
+					RecordProperty("rejectedLegacyGuestReclaimedSeat", "passed");
+				}
 
 				JoinGuest oversizedGroup;
 				oversizedGroup.uuid = "00000000-0000-4000-8000-000000000097";
