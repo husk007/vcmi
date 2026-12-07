@@ -231,6 +231,7 @@ void CServerHandler::resetStateForLobby(EStartMode mode, ESelectionScreen screen
 {
 	hostClientId = GameConnectionID::INVALID;
 	pendingLanJoinFingerprint.clear();
+	onLobbyPreviewJoin = {};
 	setState(EClientState::NONE);
 	serverMode = newServerMode;
 	loadMode = ELoadMode::NONE;
@@ -331,11 +332,11 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
-	// A TCP refusal can happen before the negotiated registration packet is sent.
+	// A TCP refusal can happen before either legacy or negotiated registration.
 	// Retrying must open a new preview, not replay the previous mod approval.
 	bool mayRefreshFailedJoin = !isServerLocal() && serverMode == EServerMode::LOCAL
 		&& loadMode == ELoadMode::MULTI && !hotseatMode && !lobbyPreviewAutoJoinAfterRelaunch
-		&& (lobbyPreviewMode || !pendingLanJoinFingerprint.empty());
+		&& (lobbyPreviewMode || onLobbyPreviewJoin || !pendingLanJoinFingerprint.empty());
 	pendingLanJoinFingerprint.clear();
 	if(getState() == EClientState::CONNECTION_CANCELLED && !isServerLocal() && serverMode == EServerMode::LOCAL)
 	{
@@ -1311,8 +1312,9 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	// A controlled relaunch must restore personal resources before retrying.
 	const bool disconnectedPreview = pendingRemoteLanJoin && lobbyPreviewMode
 		&& !lobbyPreviewAutoJoinAfterRelaunch;
-	const bool rejectedRegistration = pendingRemoteLanJoin && !lobbyPreviewMode
-		&& logicConnection && logicConnection->uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix);
+	// The preview callback also identifies a legacy join, which has no offer fingerprint.
+	const bool rejectedRegistration = pendingRemoteLanJoin && !lobbyPreviewMode && logicConnection
+		&& (onLobbyPreviewJoin || logicConnection->uuid.starts_with(LobbyClientConnected::lanJoinUuidPrefix));
 	bool mayRefreshJoin = !lanArchiveDownloading && (disconnectedPreview || rejectedRegistration);
 
 	waitForServerShutdown();

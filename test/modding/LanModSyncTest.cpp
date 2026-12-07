@@ -5949,6 +5949,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					<< "Rejected overflow join must not reserve a player slot";
 				afterRejectedJoin.connection->close();
 
+				// A legacy guest must still be able to refresh the read-only preview after rejection.
+				PreviewGuest legacyRetry(false);
+				network->getContext().restart();
+				network->connectToRemote(legacyRetry, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(legacyRetry.error.empty()) << legacyRetry.error;
+				const auto * legacyRoom = dynamic_cast<LobbyModsCheck *>(legacyRetry.response.get());
+				ASSERT_NE(legacyRoom, nullptr);
+				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyRetry.response.get()), nullptr);
+				EXPECT_EQ(legacyRoom->participantNames, stillFull->participantNames);
+				EXPECT_EQ(legacyRoom->mods.size(), stillFull->mods.size());
+				legacyRetry.connection->close();
+				RecordProperty("legacyRegistrationRejectedThenPreview", "passed");
+
 				// Full human capacity must not interfere with an archive-only
 				// connection, even after an ordinary player join was rejected.
 				if(requiredMod)
@@ -6023,6 +6037,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
 					concurrentPlayer.playerName), 0);
 				afterDeparture.connection->close();
+
+				PreviewGuest legacyAfterDeparture(false);
+				network->getContext().restart();
+				network->connectToRemote(legacyAfterDeparture, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(legacyAfterDeparture.error.empty()) << legacyAfterDeparture.error;
+				const auto * legacyReopened = dynamic_cast<LobbyModsCheck *>(legacyAfterDeparture.response.get());
+				ASSERT_NE(legacyReopened, nullptr);
+				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyAfterDeparture.response.get()), nullptr);
+				EXPECT_EQ(legacyReopened->participantNames, reopened->participantNames);
+				legacyAfterDeparture.connection->close();
 
 				JoinGuest oversizedGroup;
 				oversizedGroup.uuid = "00000000-0000-4000-8000-000000000097";
