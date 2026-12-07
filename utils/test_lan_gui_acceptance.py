@@ -92,10 +92,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with patch.dict("os.environ", {"VCMI_LAN_TEST_SERVER_HOST": "192.0.2.2",
                                        "VCMI_LAN_TEST_SILENT_HOST_PID": "123",
                                        "VCMI_LAN_TEST_GUI_HOST_PID": "456",
+                                       "VCMI_LAN_TEST_DROP_HOST_PID": "789",
                                        "VCMI_LAN_TEST_GUI_FRESH_MATCH": "1"}):
             env = acceptance_environment(workspace, config)
         self.assertNotIn("VCMI_LAN_TEST_SILENT_HOST_PID", env)
         self.assertNotIn("VCMI_LAN_TEST_GUI_HOST_PID", env)
+        self.assertNotIn("VCMI_LAN_TEST_DROP_HOST_PID", env)
         self.assertNotIn("VCMI_LAN_TEST_GUI_FRESH_MATCH", env)
         self.assertEqual(env["VCMI_LAN_TEST_SERVER_HOST"], "127.0.0.1")
         self.assertEqual(env["VCMI_LAN_TEST_GUI_CLIENT"], "1")
@@ -218,6 +220,19 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload"})
+        interruption_common = required - {"guiDownloadedGuestCompletedMatch",
+                                          "guiBothGuestsReloadedPersonalResourcesAfterMatch",
+                                          "guiNoArchivePayloadDuringMatch"}
+        for mode, marker in (("silent", "guiSilentHostLossPersonalReload"),
+                             ("abrupt", "guiAbruptHostLossPersonalReload")):
+            write_report(interruption_common)
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode), {marker})
+            write_report(interruption_common | {marker})
+            self.assertFalse(missing_gui_match_evidence(report, interruption=mode))
+            self.assertTrue(missing_gui_match_evidence(report))
+            write_report(interruption_common | {marker}, "<skipped/>")
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
+                             interruption_common | {marker})
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiNoArchivePayloadDuringMatch"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiNoArchivePayloadDuringMatch"})

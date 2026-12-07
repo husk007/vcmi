@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -205,8 +206,14 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiFreshInstalledOnlyDirectJoin"})
 
 
-def missing_gui_match_evidence(report: Path, *, fresh_match=False) -> set[str]:
+def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=None) -> set[str]:
     required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
+    if interruption is not None:
+        marker = {"silent": "guiSilentHostLossPersonalReload",
+                  "abrupt": "guiAbruptHostLossPersonalReload"}[interruption]
+        required = (required - {"guiDownloadedGuestCompletedMatch",
+                                "guiBothGuestsReloadedPersonalResourcesAfterMatch",
+                                "guiNoArchivePayloadDuringMatch"}) | {marker}
     try:
         root = ET.parse(report).getroot()
     except (OSError, ET.ParseError):
@@ -248,6 +255,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
     env.pop("VCMI_LAN_TEST_START_MAP", None)
     env.pop("VCMI_LAN_TEST_SILENT_HOST_PID", None)
     env.pop("VCMI_LAN_TEST_GUI_HOST_PID", None)
+    env.pop("VCMI_LAN_TEST_DROP_HOST_PID", None)
     env.pop("VCMI_LAN_TEST_GUI_FRESH_MATCH", None)
     env.update({
         "XDG_CONFIG_HOME": str(host_config),
@@ -342,6 +350,8 @@ def run(args: argparse.Namespace) -> int:
                 env["VCMI_LAN_TEST_GUI_HOST_PID"] = str(server.pid)
                 if args.silent_host:
                     env["VCMI_LAN_TEST_SILENT_HOST_PID"] = str(server.pid)
+                if args.drop_host:
+                    env["VCMI_LAN_TEST_DROP_HOST_PID"] = str(server.pid)
                 with test_log.open("w", encoding="utf-8") as test_out:
                     completed = subprocess.run([
                         xvfb, "--auto-servernum", "--server-args=-screen 0 1280x720x24",
@@ -354,9 +364,14 @@ def run(args: argparse.Namespace) -> int:
                 log_text = test_log.read_text(encoding="utf-8", errors="replace")
                 required_pass = required_gui_tests_passed(log_text)
                 missing = set()
-                if not args.lobby_only and not args.silent_host and not args.start_map:
-                    missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match)
-                passed = completed.returncode == 0 and required_pass and not missing
+                if not args.lobby_only and not args.start_map:
+                    interruption = "abrupt" if args.drop_host else ("silent" if args.silent_host else None)
+                    missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match,
+                                                         interruption=interruption)
+                host_dropped = not args.drop_host or server.poll() == -signal.SIGKILL
+                passed = completed.returncode == 0 and required_pass and not missing and host_dropped
+                if not host_dropped:
+                    print("Isolated host did not terminate with the expected injected SIGKILL", file=sys.stderr)
                 if passed and args.match_evidence:
                     write_gui_match_evidence(test_xml, log_text, args.match_evidence,
                                              fresh_match=args.fresh_match)
@@ -378,7 +393,10 @@ def run(args: argparse.Namespace) -> int:
                                   "the isolated host remained alive.")
                     elif args.silent_host:
                         print("Both GUI guests completed their first turn, detected the silent "
-                              "host, and restored their own presets without closing the host.")
+                              "host, and restored and reloaded their own presets without closing the host.")
+                    elif args.drop_host:
+                        print("Both GUI guests completed their first turn, lost the isolated host "
+                              "abruptly, and restored and reloaded their personal presets with zero extra payload.")
                     elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
@@ -395,7 +413,6 @@ def run(args: argparse.Namespace) -> int:
                 if server.poll() is None:
                     # A cancelled-preview fixture can suspend the isolated host even
                     # without --silent-host. Resume it if vcmitest was interrupted.
-                    import signal
                     server.send_signal(signal.SIGCONT)
                     server.terminate()
                     try:
@@ -1308,6 +1325,9 @@ def main() -> int:
                                "Maps/*.h3m or *.vmap (>=3 human slots)")
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
+    gui_mode.add_argument("--drop-host", action="store_true",
+                          help="terminate only the disposable host after day one and require both "
+                               "real SDL clients to restore and reload their original presets")
     gui_mode.add_argument("--fresh-match", action="store_true",
                           help="play the generated match with direct installed-only and first-download joins, "
                                "without injected offer changes or a guest crash")
@@ -1376,7 +1396,7 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
-    if args.match_evidence and (args.lobby_only or args.silent_host or args.start_map or args.manual_role
+    if args.match_evidence and (args.lobby_only or args.silent_host or args.drop_host or args.start_map or args.manual_role
                                 or args.verify_only or args.capture_android or args.android_data
                                 or args.prepare_android_fixture):
         parser.error("--match-evidence requires an automated generated-map GUI match")
@@ -1420,13 +1440,13 @@ def main() -> int:
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active without force-stop")
-    if args.fresh_match and args.silent_host:
-        parser.error("--fresh-match requires an uninterrupted generated-map match")
+    if (args.fresh_match or args.drop_host) and args.silent_host:
+        parser.error("--fresh-match and --drop-host cannot be combined with --silent-host")
     if args.silent_host and args.start_map:
         parser.error("--silent-host requires the generated map or --lobby-only")
-    if (args.lobby_only or args.silent_host or args.fresh_match) and (args.manual_role or args.verify_only or args.capture_android
+    if (args.lobby_only or args.silent_host or args.fresh_match or args.drop_host) and (args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
-        parser.error("--lobby-only, --silent-host and --fresh-match require automated desktop GUI acceptance")
+        parser.error("GUI fault-injection and match modes require automated desktop GUI acceptance")
     if args.manual_map and (not args.manual_role or args.verify_only or args.capture_android
                             or args.android_data or args.prepare_android_fixture):
         parser.error("--manual-map requires a desktop manual launch")

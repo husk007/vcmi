@@ -8049,37 +8049,76 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						<< "Production server never advanced to day two with both GUI guests";
 					ASSERT_TRUE(host.gameplayOutcomes.empty());
 
-					if(const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID"))
+					const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
+					const char * droppedHost = std::getenv("VCMI_LAN_TEST_DROP_HOST_PID");
+					if(silentHost || droppedHost)
 					{
-						// Pause the dedicated fixture server without closing TCP.
-						const auto hostPid = static_cast<pid_t>(std::stol(silentHost));
+						ASSERT_FALSE(silentHost && droppedHost);
+						// Both modes run against the disposable server created by the acceptance runner.
+						const auto hostPid = static_cast<pid_t>(std::stol(silentHost ? silentHost : droppedHost));
 						ASSERT_GT(hostPid, 1);
-						ASSERT_EQ(::kill(hostPid, SIGSTOP), 0);
-						const auto resumeHost = vstd::makeScopeGuard([&](){ ::kill(hostPid, SIGCONT); });
-						const auto timeoutLogged = [](const fs::path & logDir)
+						const auto * fixturePid = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
+						ASSERT_NE(fixturePid, nullptr);
+						ASSERT_EQ(hostPid, static_cast<pid_t>(std::stol(fixturePid)));
+						// A replacement client truncates the default log. Preserve the active
+						// process's log before injecting the transport failure, just as on match completion.
+						const auto firstLive = firstLogs / "LAN_interrupted_match_log.txt";
+						const auto secondLive = secondLogs / "LAN_interrupted_match_log.txt";
+						const auto firstPersonal = firstLogs / "VCMI_Client_log.txt";
+						const auto secondPersonal = secondLogs / "VCMI_Client_log.txt";
+						ASSERT_FALSE(fs::exists(firstLive));
+						ASSERT_FALSE(fs::exists(secondLive));
+						ASSERT_NO_THROW(fs::rename(firstPersonal, firstLive));
+						ASSERT_NO_THROW(fs::rename(secondPersonal, secondLive));
+						const auto beforeLossPayload = hostPayloadBytes();
+						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
+						ASSERT_EQ(beforeLossPayload, *guiArchivePayloadAfterJoin);
+						ASSERT_EQ(::kill(hostPid, silentHost ? SIGSTOP : SIGKILL), 0);
+						const auto resumeHost = vstd::makeScopeGuard([&](){ if(silentHost) ::kill(hostPid, SIGCONT); });
+						const auto readLog = [](const fs::path & path)
 						{
-							std::ifstream input(logDir / "VCMI_Client_log.txt");
-							const std::string output((std::istreambuf_iterator<char>(input)),
+							std::ifstream input(path);
+							return std::string((std::istreambuf_iterator<char>(input)),
 								std::istreambuf_iterator<char>());
-							return output.find("TCP receive inactivity timeout; closing connection") != std::string::npos
-								&& output.find("Restarted client with personal mods, process ID:") != std::string::npos;
 						};
-						const auto recoveryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(250);
+						const auto recovered = [&](const fs::path & oldLog, const fs::path & newLog,
+							const fs::path & settings, const JsonNode & expected)
+						{
+							const auto oldOutput = readLog(oldLog);
+							const auto newOutput = readLog(newLog);
+							return oldOutput.find("Lost connection to server! Connection has been closed") != std::string::npos
+								&& (!silentHost || oldOutput.find("TCP receive inactivity timeout; closing connection") != std::string::npos)
+								&& oldOutput.find("Scenario result screen opened:") == std::string::npos
+								&& oldOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
+								&& newOutput.find("Initialization of VCMI (together):") != std::string::npos
+								&& newOutput.find("Loading mod: OK (" + std::string(requiredMod) + ")") == std::string::npos
+								&& newOutput.find("Loading mod: OK (" + cachedRootId + ")") == std::string::npos
+								&& newOutput.find("Loading mod: OK (" + cachedSubmodId + ")") == std::string::npos
+								&& newOutput.find("Rejoining selected LAN host after mod preset relaunch") == std::string::npos
+								&& restored(settings, expected);
+						};
+						const auto recoveryDeadline = std::chrono::steady_clock::now()
+							+ std::chrono::seconds(silentHost ? 250 : 120);
 						bool firstRecovered = false;
 						bool secondRecovered = false;
 						while(std::chrono::steady_clock::now() < recoveryDeadline)
 						{
-							firstRecovered = timeoutLogged(firstLogs) && restored(modSettings, original);
-							secondRecovered = timeoutLogged(secondLogs) && restored(secondModSettings, secondOriginal);
+							firstRecovered = recovered(firstLive, firstPersonal, modSettings, original);
+							secondRecovered = recovered(secondLive, secondPersonal, secondModSettings, secondOriginal);
 							if(firstRecovered && secondRecovered)
 								break;
 							std::this_thread::sleep_for(std::chrono::milliseconds(250));
 						}
-						EXPECT_TRUE(firstRecovered) << "Installed-only GUI guest did not recover from a silent host";
-						EXPECT_TRUE(secondRecovered) << "Cached GUI guest did not recover from a silent host";
-						EXPECT_EQ(::kill(hostPid, 0), 0) << "Host must still exist when guests recover";
-						EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
+						ASSERT_TRUE(firstRecovered) << "Installed-only GUI guest did not restore and reload after active host loss";
+						ASSERT_TRUE(secondRecovered) << "Cached GUI guest did not restore and reload after active host loss";
+						if(silentHost)
+							ASSERT_EQ(::kill(hostPid, 0), 0) << "Silent host must still exist when guests recover";
+						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(
 							secondUserData, cachedRootId, cachedOffer->second.sha256));
+						ASSERT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
+						ASSERT_EQ(hostPayloadBytes(), beforeLossPayload);
+						RecordProperty(silentHost ? "guiSilentHostLossPersonalReload"
+							: "guiAbruptHostLossPersonalReload", "passed");
 					}
 					else
 					{
