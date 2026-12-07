@@ -7414,9 +7414,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							}
 							return false;
 						};
+						// Refresh the actual full room before trusting its offer. Preparing
+						// archives must remain available, but Join must not reserve a seat.
+						const auto beforeDecline = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust declined", beforeDecline));
+						const auto beforeFullPreview = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview full; awaiting explicit archive consent", beforeFullPreview));
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						const auto beforeFullConsent = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter()) << "Prepare must be available in the full room";
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeFullConsent));
 						const auto beforeConsent = readPreparationLog().size();
-						ASSERT_TRUE(sendEnter()) << "Unable to accept the initial host offer";
+						ASSERT_TRUE(sendEnter()) << "Unable to accept the full-room host offer";
 						ASSERT_TRUE(waitForPreparationMarker("LAN prepared archive auto-join paused by fresh lobby preview", beforeConsent));
+						ASSERT_NE(readPreparationLog().find("LAN mod preview full; awaiting refresh with approved cached archives", beforeConsent), std::string::npos);
 						const auto pausedLog = readPreparationLog();
 						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
 						ASSERT_EQ(pausedLog.find("LAN prepared archives confirmed by fresh lobby preview", beforeConsent), std::string::npos);

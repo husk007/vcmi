@@ -153,11 +153,21 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		: LanArchivePreview{};
 	bool completeHostOffer = false;
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
-	// A mod preparation plan is usable only if the room itself permits joining.
-	if(lanPreview && getJoinRoomErrorMessage(roomDescription, {}).empty())
+	const auto roomError = getJoinRoomErrorMessage(roomDescription, {});
+	bool canPrepareArchives = roomError.empty();
+	// Archive-only registration does not consume a playing seat. Ignore only
+	// the LAN capacity restriction, not the version or other join restrictions.
+	if(lanPreview && onRefresh && roomDescription.statusID == "full" && roomError == "vcmi.lobby.preview.error.full")
 	{
-		installedOnlyLanJoinAllowed = localPlan && localPlan->requiresChanges();
-		if(onDownloadCallback)
+		auto roomWithCapacity = roomDescription;
+		roomWithCapacity.statusID = "open";
+		roomWithCapacity.playerLimit = 0;
+		canPrepareArchives = getJoinRoomErrorMessage(roomWithCapacity, {}).empty();
+	}
+	if(lanPreview)
+	{
+		installedOnlyLanJoinAllowed = roomError.empty() && localPlan && localPlan->requiresChanges();
+		if(canPrepareArchives && onDownloadCallback)
 			completeHostOffer = ModVerificationInfo::canPrepareMissingHostArchives(
 				modStatuses, archiveAvailability, LIBRARY->modh->getAllMods());
 	}
@@ -231,8 +241,10 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	directJoinAllowed = errorMessage.empty();
 	installedOnlyLanJoinAllowed = installedOnlyLanJoinAllowed && errorMessage == "vcmi.lobby.preview.error.mods";
 	// Cached packages require the same complete offer and explicit trust before joining.
-	const bool allowCachedPreparation = completeHostOffer && errorMessage == "vcmi.lobby.preview.error.mods";
+	const bool allowCachedPreparation = completeHostOffer
+		&& (errorMessage == "vcmi.lobby.preview.error.mods" || errorMessage == "vcmi.lobby.preview.error.full");
 	cachedLanJoinCandidate = allowCachedPreparation;
+	cachedLanJoinAllowed = allowCachedPreparation && errorMessage == "vcmi.lobby.preview.error.mods";
 	if(cachedLanJoinCandidate)
 	{
 		cachedLanHostFingerprint = ModVerificationInfo::fingerprintLanHostOffer(roomDescription.modList, hostArchives);
@@ -287,7 +299,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	// Refreshing an unapproved offer must not open the trust dialog or start a transfer.
 	if(onRefresh)
 	{
-		const bool joinAvailable = directJoinAllowed || installedOnlyLanJoinAllowed || cachedLanJoinPrepared;
+		const bool joinAvailable = directJoinAllowed || installedOnlyLanJoinAllowed || allowsPreparedLanJoin();
 		const bool refreshIsDefault = !joinAvailable && !buttonDownload;
 		if(refreshIsDefault)
 			buttonJoin->assignedKey = EShortcut::NONE;
@@ -309,7 +321,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			joinStatusText.appendRawString("\n+" + std::to_string(localPlan->activate.size())
 				+ " / -" + std::to_string(localPlan->deactivate.size()));
 		}
-		else if(allowCachedPreparation)
+		else if(allowCachedPreparation && cachedLanJoinAllowed)
 		{
 			joinStatusText.appendTextID(cachedLanJoinPrepared
 				? "vcmi.lobby.preview.lanApprovedCachedJoinHint"
@@ -320,12 +332,17 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			joinStatusText.appendTextID("vcmi.lobby.preview.error.header");
 			joinStatusText.appendRawString("\n");
 			joinStatusText.appendTextID(errorMessage);
+			if(allowCachedPreparation && cachedLanJoinPrepared)
+			{
+				joinStatusText.appendRawString("\n");
+				joinStatusText.appendTextID("vcmi.lobby.preview.lanArchiveDownloadDone");
+			}
 		}
 	}
 	else
 		joinStatusText.appendTextID("vcmi.lobby.preview.allowed");
 
-	if(lanPreview && errorMessage == "vcmi.lobby.preview.error.mods")
+	if(lanPreview && (errorMessage == "vcmi.lobby.preview.error.mods" || allowCachedPreparation))
 	{
 		std::size_t offered = 0;
 		std::size_t cached = 0;
@@ -383,15 +400,17 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 
 	// An offered or even SHA-256 cached package is not approval to execute it.
 	// Keep Join blocked until all required archives have been prepared after consent.
-	buttonJoin->block(!directJoinAllowed && !installedOnlyLanJoinAllowed && !cachedLanJoinPrepared);
+	buttonJoin->block(!directJoinAllowed && !installedOnlyLanJoinAllowed && !allowsPreparedLanJoin());
 	filledBackground->setPlayerColor(PlayerColor(1));
 	center();
 	if(installedOnlyLanJoinAllowed)
 		logGlobal->info("LAN mod preview ready with installed mods only");
 	else if(buttonDownload)
-		logGlobal->info("LAN mod preview awaiting explicit archive consent");
+		logGlobal->info(cachedLanJoinAllowed ? "LAN mod preview awaiting explicit archive consent"
+			: "LAN mod preview full; awaiting explicit archive consent");
 	else if(cachedLanJoinPrepared)
-		logGlobal->info("LAN mod preview ready with approved cached archives");
+		logGlobal->info(cachedLanJoinAllowed ? "LAN mod preview ready with approved cached archives"
+			: "LAN mod preview full; awaiting refresh with approved cached archives");
 	else if(buttonRefresh && !directJoinAllowed)
 		logGlobal->info("LAN mod preview awaiting refresh");
 	else if(lanPreview && directJoinAllowed)
@@ -407,7 +426,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const s
 
 void GlobalLobbyRoomWindow::onJoin()
 {
-	if(!directJoinAllowed && !installedOnlyLanJoinAllowed && !(cachedLanJoinCandidate && cachedLanJoinPrepared))
+	if(!directJoinAllowed && !installedOnlyLanJoinAllowed && !allowsPreparedLanJoin())
 		return;
 	if(onJoinCallback)
 		onJoinCallback();
@@ -424,12 +443,19 @@ bool GlobalLobbyRoomWindow::approvePreparedLanJoin(const std::string & hostFinge
 		buttonDownload->block(true);
 		buttonDownload->assignedKey = EShortcut::NONE;
 	}
-	buttonJoin->assignedKey = EShortcut::GLOBAL_ACCEPT;
+	buttonJoin->assignedKey = cachedLanJoinAllowed ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE;
 	if(buttonRefresh)
+	{
 		buttonRefresh->block(false);
-	// The deferred auto-join may be skipped if another dialog is on top.
-	labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanApprovedCachedJoinHint"));
-	buttonJoin->block(false);
+		if(!cachedLanJoinAllowed)
+			buttonRefresh->assignedKey = EShortcut::GLOBAL_ACCEPT;
+	}
+	if(cachedLanJoinAllowed)
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanApprovedCachedJoinHint"));
+	else
+		labelJoinStatus->setText(lanTransferOriginalStatus + "\n"
+			+ LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadDone"));
+	buttonJoin->block(!cachedLanJoinAllowed);
 	return true;
 }
 

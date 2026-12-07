@@ -2127,7 +2127,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	{
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
 		if(samePreparedOffer && lanArchiveApprovedHostOffer == approvedHostModsSha256
-			&& room && room->approvePreparedLanJoin(approvedHostModsSha256))
+			&& room && room->approvePreparedLanJoin(approvedHostModsSha256) && room->allowsPreparedLanJoin())
 		{
 			logNetwork->info("LAN prepared archives confirmed by fresh lobby preview");
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
@@ -2136,7 +2136,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
 					&& ENGINE->windows().isTopWindow(openRoom.get())
 					&& getState() == EClientState::NONE && !networkConnection
-					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256))
+					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256)
+					&& openRoom->allowsPreparedLanJoin())
 					performJoin(false, true); // Already rechecked: do not re-enter the preview callback.
 			});
 		}

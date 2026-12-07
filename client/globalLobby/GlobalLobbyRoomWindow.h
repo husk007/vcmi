@@ -68,6 +68,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	bool directJoinAllowed = false;
 	bool installedOnlyLanJoinAllowed = false;
 	bool cachedLanJoinCandidate = false;
+	bool cachedLanJoinAllowed = false;
 	bool cachedLanJoinPrepared = false;
 	std::string cachedLanHostFingerprint;
 	std::string lanTransferOriginalStatus;
@@ -112,7 +113,8 @@ public:
 	{
 		return cachedLanJoinCandidate && cachedLanHostFingerprint == fingerprint;
 	}
-	/// Unlock Join only after the matching host archives were explicitly approved and fully staged.
+	bool allowsPreparedLanJoin() const { return cachedLanJoinCandidate && cachedLanJoinPrepared && cachedLanJoinAllowed; }
+	/// Record explicit approval and staging; only unlock Join when seats are available.
 	bool approvePreparedLanJoin(const std::string & hostFingerprint);
 	/// Continue the approved Join flow from a GUI confirmation after staging completes.
 	void joinApprovedLanSession(const std::string & hostFingerprint);
