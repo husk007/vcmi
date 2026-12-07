@@ -1,3 +1,3 @@
 2026-12-07
-Base: 10407310937d28f94c61775345e936f5536dd108
-Compile production LAN preview refresh action and F5 binding, rerun actual client/server/vcmitest, and package the updated GUI acceptance tool and fixtures.
+Base: 1d40c2726a7040de4b30fcfa888ebcb1105ebeb4
+Compile the production unapproved archive preview refresh control and regression; rerun actual LAN suite and package the updated GUI acceptance kit.
