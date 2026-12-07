@@ -188,9 +188,17 @@ void CVCMIServer::startDiscoveryListener()
 	// Its own game port still allows an explicit address/port join to negotiate.
 	if(port != 3030)
 	{
-		if(!directDiscoveryListener)
-			directDiscoveryListener = getNetworkHandler().createServerDiscoveryListener(*this, port);
-		directDiscoveryListener->start();
+		try
+		{
+			if(!directDiscoveryListener)
+				directDiscoveryListener = getNetworkHandler().createServerDiscoveryListener(*this, port);
+			directDiscoveryListener->start();
+		}
+		catch(const std::exception & e)
+		{
+			logNetwork->warn("Optional LAN discovery on game port %d failed: %s", port, e.what());
+			directDiscoveryListener.reset();
+		}
 	}
 }
 

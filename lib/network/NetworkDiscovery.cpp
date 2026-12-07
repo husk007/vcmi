@@ -166,6 +166,13 @@ bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t t
 			socket.async_receive_from(boost::asio::buffer(responseBuffer), responseSender,
 				[&](const boost::system::error_code & receiveError, std::size_t size)
 				{
+					// An ICMP port-unreachable reply can reach this socket on Windows
+					// while the other discovery endpoint is still responding.
+					if(receiveError == boost::asio::error::connection_reset || receiveError == boost::asio::error::connection_refused)
+					{
+						receiveNext();
+						return;
+					}
 					if(receiveError)
 						return;
 					if(responseSender == target || responseSender == directTarget)

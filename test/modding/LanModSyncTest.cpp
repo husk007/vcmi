@@ -324,6 +324,16 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	EXPECT_FALSE(probeSecond()) << "The first host must not authorize preview of the second host";
 	secondServer.setState(EServerState::LOBBY);
 	EXPECT_TRUE(probeSecond()) << "The second host must reopen its direct discovery socket";
+
+	// The optional UDP game port may be occupied even though the TCP port is free.
+	// The first host must continue negotiating through the original discovery port.
+	server.setState(EServerState::GAMEPLAY);
+	reservation.open(Udp::v4());
+	reservation.bind(Udp::endpoint(Udp::v4(), assignedPort), error);
+	ASSERT_FALSE(error) << error.message();
+	server.setState(EServerState::LOBBY);
+	EXPECT_TRUE(probe()) << "An unavailable direct UDP port must not disable broadcast negotiation";
+	reservation.close();
 }
 
 TEST(LanModSyncTest, LanTcpOptInPreviewRoundTripsHostModListWithoutAlteringLegacyPackets)
