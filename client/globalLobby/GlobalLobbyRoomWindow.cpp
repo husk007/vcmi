@@ -227,6 +227,25 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		return a.status < b.status; 
 	});
 
+	std::string errorMessage = getJoinRoomErrorMessage(roomDescription, modVerificationList);
+	directJoinAllowed = errorMessage.empty();
+	installedOnlyLanJoinAllowed = installedOnlyLanJoinAllowed && errorMessage == "vcmi.lobby.preview.error.mods";
+	// Cached packages require the same complete offer and explicit trust before joining.
+	const bool allowCachedPreparation = completeHostOffer && errorMessage == "vcmi.lobby.preview.error.mods";
+	cachedLanJoinCandidate = allowCachedPreparation;
+	if(cachedLanJoinCandidate)
+	{
+		cachedLanHostFingerprint = ModVerificationInfo::fingerprintLanHostOffer(roomDescription.modList, hostArchives);
+		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
+		// A cached ZIP is reusable without another consent only when the
+		// identical host offer was previously approved by this player.
+		cachedLanJoinPrepared = LanModArchiveCache::hasApprovedHostOffer(userData, cachedLanHostFingerprint)
+			&& std::all_of(archiveAvailability.begin(), archiveAvailability.end(),
+				[](const auto & entry){ return entry.second == LanArchivePreviewState::VERIFIED_IN_CACHE; });
+	}
+	if(allowCachedPreparation && !cachedLanJoinPrepared && onRefresh)
+		pos.h += 40;
+
 	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
 	labelTitle = std::make_shared<CLabel>( pos.w / 2, 20, FONT_BIG, ETextAlignment::CENTER, Colors::YELLOW, MetaString::createFromTextID("vcmi.lobby.preview.title").toString(&GAME->translator()));
 
@@ -251,22 +270,6 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	buttonJoin = std::make_shared<CButton>(Point(10, 360), AnimationPath::builtin("MuBchck"), CButton::tooltip(), [this](){ this->onJoin(); }, EShortcut::GLOBAL_ACCEPT);
 	buttonClose = std::make_shared<CButton>(Point(100, 360), AnimationPath::builtin("MuBcanc"), CButton::tooltip(), [this](){ this->onClose(); }, EShortcut::GLOBAL_CANCEL);
 	MetaString joinStatusText;
-	std::string errorMessage = getJoinRoomErrorMessage(roomDescription, modVerificationList);
-	directJoinAllowed = errorMessage.empty();
-	installedOnlyLanJoinAllowed = installedOnlyLanJoinAllowed && errorMessage == "vcmi.lobby.preview.error.mods";
-	// Cached packages require the same complete offer and explicit trust before joining.
-	const bool allowCachedPreparation = completeHostOffer && errorMessage == "vcmi.lobby.preview.error.mods";
-	cachedLanJoinCandidate = allowCachedPreparation;
-	if(cachedLanJoinCandidate)
-	{
-		cachedLanHostFingerprint = ModVerificationInfo::fingerprintLanHostOffer(roomDescription.modList, hostArchives);
-		const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
-		// A cached ZIP is reusable without another consent only when the
-		// identical host offer was previously approved by this player.
-		cachedLanJoinPrepared = LanModArchiveCache::hasApprovedHostOffer(userData, cachedLanHostFingerprint)
-			&& std::all_of(archiveAvailability.begin(), archiveAvailability.end(),
-				[](const auto & entry){ return entry.second == LanArchivePreviewState::VERIFIED_IN_CACHE; });
-	}
 	// Never offer a partial download that cannot lead to a usable LAN preset.
 	// A previously approved, verified offer already has a direct Join action.
 	if(allowCachedPreparation && !cachedLanJoinPrepared)
@@ -281,18 +284,18 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
 	}
-	// Even a joinable LAN preview is only a snapshot. Let the player update
-	// seats and the host mod offer without approving a preset change or joining.
-	// Keep the Prepare button exclusive while consent/download is available.
-	if(onRefresh && !buttonDownload)
+	// Refreshing an unapproved offer must not open the trust dialog or start a transfer.
+	if(onRefresh)
 	{
 		const bool joinAvailable = directJoinAllowed || installedOnlyLanJoinAllowed || cachedLanJoinPrepared;
-		if(!joinAvailable)
+		const bool refreshIsDefault = !joinAvailable && !buttonDownload;
+		if(refreshIsDefault)
 			buttonJoin->assignedKey = EShortcut::NONE;
-		buttonRefresh = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
+		const int refreshY = buttonDownload ? 400 : 360;
+		buttonRefresh = std::make_shared<CButton>(Point(190, refreshY), AnimationPath::builtin("MuBchck"),
 			CButton::tooltip(), std::move(onRefresh),
-			joinAvailable ? EShortcut::LOBBY_REFRESH_PREVIEW : EShortcut::GLOBAL_ACCEPT);
-		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
+			refreshIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::LOBBY_REFRESH_PREVIEW);
+		labelRefresh = std::make_shared<CLabel>(270, refreshY + 17, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRefreshButton"), 120);
 	}
 	if (!errorMessage.empty())
@@ -435,6 +438,8 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 		return;
 	lanTransferInProgress = true;
 	buttonDownload->block(true);
+	if(buttonRefresh)
+		buttonRefresh->block(true);
 	if(currentPercent == 100)
 		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveVerifying")
 			+ "\n" + std::to_string(prepared + 1) + "/" + std::to_string(total));
@@ -451,6 +456,8 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 	lanTransferInProgress = false;
 	if(buttonDownload)
 		buttonDownload->block(false);
+	if(buttonRefresh)
+		buttonRefresh->block(false);
 	labelJoinStatus->setText(lanTransferOriginalStatus);
 }
 
@@ -480,6 +487,8 @@ void GlobalLobbyRoomWindow::onClose()
 		if(lanTransferInProgress)
 		{
 			buttonClose->block(true);
+			if(buttonRefresh)
+				buttonRefresh->block(true);
 			labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverClosing"));
 		}
 		onCancelCallback();

@@ -94,6 +94,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::shared_ptr<CButton> buttonDownload;
 	std::shared_ptr<CLabel> labelDownload;
 	std::shared_ptr<CButton> buttonRefresh;
+	std::shared_ptr<CLabel> labelRefresh;
 
 	void onJoin();
 	void onClose();

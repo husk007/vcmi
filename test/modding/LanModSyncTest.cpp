@@ -7011,7 +7011,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						while(::waitpid(freshPid, &status, 0) == -1 && errno == EINTR) {}
 					}
 				});
-				const auto sendEnter = [&]()
+				const auto sendEnter = [&](const char * key = "Return")
 				{
 					const auto pidText = std::to_string(freshPid);
 					const pid_t inputPid = ::fork();
@@ -7019,7 +7019,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{
 						::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
 							"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
-							"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+							"key", "--window", "0", "--clearmodifiers", key, static_cast<char *>(nullptr));
 						::_exit(127);
 					}
 					if(inputPid < 0)
@@ -7067,6 +7067,46 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					ASSERT_TRUE(refreshedBlockedPreview);
 					RecordProperty("guiBlockedLobbyRefresh", "passed");
+				}
+				if(firstRound)
+				{
+					const auto readFreshPreviewLog = [&]()
+					{
+						std::ifstream log(freshLogs / "VCMI_Client_log.txt");
+						return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+					};
+					const auto waitForPreview = [&](const std::string & marker, std::size_t offset)
+					{
+						const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+						while(std::chrono::steady_clock::now() < until)
+						{
+							network->getContext().restart();
+							network->getContext().run_for(std::chrono::milliseconds(250));
+							const auto output = readFreshPreviewLog();
+							if(output.find(marker, offset) != std::string::npos)
+								return true;
+						}
+						return false;
+					};
+					const auto refreshOffset = readFreshPreviewLog().size();
+					if(!freshDownloadMatch)
+						fs::rename(liveShare, withdrawnShare);
+					ASSERT_TRUE(sendEnter("F5"));
+					ASSERT_TRUE(waitForPreview(freshDownloadMatch
+						? "LAN mod preview awaiting explicit archive consent"
+						: "LAN mod preview awaiting refresh", refreshOffset));
+					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+					ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+					ASSERT_EQ(readFreshPreviewLog().find("LAN archive trust dialog opened", refreshOffset), std::string::npos);
+					if(!freshDownloadMatch)
+					{
+						fs::rename(withdrawnShare, liveShare);
+						const auto restoredOffset = readFreshPreviewLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreview("LAN mod preview awaiting explicit archive consent", restoredOffset));
+					}
+					RecordProperty("guiUnapprovedArchiveManualRefresh", "passed");
 				}
 				const auto idleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 				while(std::chrono::steady_clock::now() < idleUntil)

@@ -184,6 +184,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiInstalledOnlyJoinZeroPayload",
     "guiInstalledOnlyFreshPreview",
     "guiInstalledOnlyManualRefresh",
+    "guiUnapprovedArchiveManualRefresh",
     "guiApprovedCachedFreshPreview",
     "guiInstalledOnlyChangedOfferPreservedProfile",
     "guiRejectedOfferThenExplicitJoin",
