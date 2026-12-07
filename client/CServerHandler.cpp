@@ -1900,6 +1900,22 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	logicConnection.reset();
 	setState(EClientState::NONE);
 
+	// A missed UDP reply must not downgrade an already approved offer to
+	// unbound legacy registration, or unnecessarily roll back a relaunch.
+	// Retry negotiation once; an opt-in response still has to match the offer.
+	if(!previewCapabilityAdvertised && !approvedHostModsSha256.empty()
+		&& (resumeApprovedJoin || resumePreparedArchives || resumeInstalledJoin)
+		&& ServerDiscovery::probeHostPreview(serverHostname, serverPort))
+	{
+		const auto address = serverHostname;
+		const auto port = serverPort;
+		auto join = onLobbyPreviewJoin;
+		logNetwork->info("LAN approved join renegotiated after legacy preview");
+		startLobbyPreview(address, port, std::move(join), true, resumeApprovedJoin,
+			approvedHostModsSha256, resumePreparedArchives, resumeInstalledJoin);
+		return;
+	}
+
 	GlobalLobbyRoom roomDescription;
 	roomDescription.gameVersion = pack.vcmiVersion;
 	roomDescription.statusID = "open";

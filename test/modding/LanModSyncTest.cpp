@@ -5788,9 +5788,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_TRUE(localOnly.matchesResolvedHostMods(syncedMods->mods, activeAfterRelaunch))
 		<< "Reloaded client did not resolve the gameplay mods required by the live host";
 
-	// The saved endpoint must lead back to the actual running host, not a test
-	// socket double. Preview again, then reconnect under the original player name.
-	PreviewGuest resumedPreview(true);
+	// Simulate the legacy query selected after a missed UDP reply during
+	// relaunch. Renegotiating must recover the saved offer without registering.
+	const auto registrationsBeforeRejoinPreview = host.observedGuestNames.size();
+	PreviewGuest resumedLegacyPreview(false);
+	network->getContext().restart();
+	network->connectToRemote(resumedLegacyPreview, resumedTarget->hostname, resumedTarget->port);
+	network->getContext().run_for(std::chrono::seconds(4));
+	ASSERT_TRUE(resumedLegacyPreview.error.empty()) << resumedLegacyPreview.error;
+	ASSERT_NE(dynamic_cast<LobbyModsCheck *>(resumedLegacyPreview.response.get()), nullptr);
+	ASSERT_EQ(dynamic_cast<LobbyModSyncPreview *>(resumedLegacyPreview.response.get()), nullptr);
+	resumedLegacyPreview.connection->close();
+
+	const bool resumedCapability = ServerDiscovery::probeHostPreview(resumedTarget->hostname, resumedTarget->port);
+	ASSERT_TRUE(resumedCapability) << "Unable to renegotiate the saved LAN offer after a legacy query";
+	PreviewGuest resumedPreview(resumedCapability);
 	network->getContext().restart();
 	network->connectToRemote(resumedPreview, resumedTarget->hostname, resumedTarget->port);
 	network->getContext().run_for(std::chrono::seconds(4));
@@ -5801,6 +5813,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_EQ(freshLobby->mods.size(), syncedMods->mods.size());
 	EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(freshLobby->mods, freshLobby->archives),
 		resumedTarget->approvedHostModsSha256);
+	EXPECT_EQ(host.observedGuestNames.size(), registrationsBeforeRejoinPreview)
+		<< "Legacy preview and renegotiation must not reserve a playing seat";
+	RecordProperty("resumedLegacyPreviewRenegotiatedManifest", "passed");
 	if(requiredMod)
 	{
 		const auto requiredAfterRestart = freshLobby->mods.find(stagedModId);
