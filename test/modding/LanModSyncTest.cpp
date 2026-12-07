@@ -4637,11 +4637,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// preview. This also crosses the veth link in the isolated CI fixture.
 	const bool negotiatedPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port));
 	ASSERT_TRUE(negotiatedPreview) << "Production host did not advertise LAN mod sync to a direct-IP guest";
+	bool directPreview = false;
 	if(port != 3030)
-		ASSERT_TRUE(ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port), static_cast<std::uint16_t>(port)))
-			<< "Production host did not advertise mod sync on its selected game port";
+	{
+		directPreview = ServerDiscovery::probeHostPreview(hostAddress, static_cast<std::uint16_t>(port), static_cast<std::uint16_t>(port));
+		ASSERT_TRUE(directPreview) << "Production host did not advertise mod sync on its selected game port";
+	}
 
-	PreviewGuest legacy(false), optIn(negotiatedPreview);
+	PreviewGuest legacy(false), optIn(port == 3030 ? negotiatedPreview : directPreview);
 
 	network->getContext().restart();
 	network->connectToRemote(legacy, hostAddress, static_cast<std::uint16_t>(port));
@@ -4671,6 +4674,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		EXPECT_EQ(found->second.name, mod.name);
 	}
 	EXPECT_TRUE(syncedMods->acceptingPlayers);
+	if(directPreview)
+		RecordProperty("directGamePortLobbyManifest", "passed");
 
 	// CI supplies a genuinely active, redistributable host gameplay mod which is
 	// installed but disabled in the guest test preset. Do not infer a host
