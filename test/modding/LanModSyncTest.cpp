@@ -3582,7 +3582,16 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		hostStatuses.emplace(rootId + ".wanted", ModVerificationStatus::NOT_INSTALLED);
 	hostStatuses.emplace(privateRoot, ModVerificationStatus::EXCESSIVE);
 	hostStatuses.emplace(privateSubmod, ModVerificationStatus::EXCESSIVE);
-	const std::vector<TModID> installedMods{privateRoot, privateSubmod};
+	std::vector<TModID> installedMods{privateRoot, privateSubmod};
+	// The synthetic ZIP scenario also has a different host-required mod
+	// already installed but disabled in the guest's personal preset.
+	const std::string localRoot = downloadedUserData.empty() ? "lan-ci-fixture" : "";
+	if(!localRoot.empty())
+	{
+		ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / localRoot / "mod.json"));
+		installedMods.push_back(localRoot);
+		hostStatuses.emplace(localRoot, ModVerificationStatus::DISABLED);
+	}
 
 	JsonNode original;
 	original["activePreset"].String() = "personal";
@@ -3625,6 +3634,11 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		const auto prepared = LanModPackageStage::prepareCachedHostPlan(hostStatuses, hostArchives, installedMods, userData);
 		ASSERT_TRUE(prepared);
 		ASSERT_EQ(prepared->staged, staged);
+		if(!localRoot.empty())
+		{
+			ASSERT_TRUE(prepared->plan.activate.contains(localRoot));
+			ASSERT_FALSE(prepared->staged.contains(localRoot));
+		}
 		ASSERT_TRUE(prepared->plan.downloadOrUpdate.empty());
 		ASSERT_TRUE(prepared->plan.reuseCachedArchive.empty());
 		LanModSessionState::applyStagedPlan(session, prepared->plan, prepared->staged);
@@ -3705,7 +3719,14 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		const bool loaded = waitFor(first, [&]()
 		{
 			const auto state = settingsState();
-			return state && (*state)["activePreset"].isString()
+			if(!state)
+				return false;
+			const JsonNode & current = *state;
+			const auto & activeMods = current["presets"][LanModSessionState::temporaryPresetName()]["mods"];
+			const bool localActivated = localRoot.empty() || (activeMods.isVector()
+				&& std::find(activeMods.Vector().begin(), activeMods.Vector().end(), JsonNode(localRoot)) != activeMods.Vector().end()
+				&& (!fullGameData || logContains(resumedLog, "Loading mod: OK (" + localRoot + ")")));
+			return localActivated && (*state)["activePreset"].isString()
 				&& (*state)["activePreset"].String() == LanModSessionState::temporaryPresetName()
 				&& (*state)["lanSession"]["relaunchToken"].isNull()
 				&& (*state)["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()
@@ -3724,6 +3745,8 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			std::istreambuf_iterator<char>());
 		ASSERT_TRUE(loaded) << "Controlled vcmiclient failed to mount the cached host mod (or parse it with complete game data)"
 			<< "\nControlled process output:\n" << controlledLog.substr(0, 16384);
+		if(!localRoot.empty())
+			EXPECT_FALSE(logContains(resumedLog, "Mounted verified LAN host mod: " + localRoot));
 		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateRoot + ")"));
 		EXPECT_FALSE(logContains(resumedLog, "Loading mod: OK (" + privateSubmod + ")"));
 		if(downloadedUserData.empty())
@@ -3759,6 +3782,11 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		});
 		stop(second);
 		ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
+		if(!localRoot.empty())
+		{
+			EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + localRoot + ")"));
+			EXPECT_TRUE(fs::is_regular_file(userData / "Mods" / localRoot / "mod.json"));
+		}
 		for(const auto & [id, sha] : staged)
 		{
 			EXPECT_FALSE(logContains(recoveryLog, "Mounted verified LAN host mod: " + id));
