@@ -6625,21 +6625,26 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 		// Exercise the real post-relaunch compatibility gate before the two
 		// successful joins. A suspended host would also time out any already joined
-		// GUI guest, so run both rejection cases before either gameplay client joins.
+		// GUI guest, so run rejection and cancellation cases before either gameplay client joins.
 		// The approved offer represents a different manifest
 		// from the one served by this live host; the guest must restore its
 		// entire personal preset collection without registering as a player.
-		// Also test a valid approved offer against a suspended host in silent mode.
-		// Keep the stale-offer rejection independent of the transport failure.
+		// Cancel a valid pending preview while the real host is suspended; also
+		// exercise the native timeout independently in silent-host mode.
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
-		for(const bool silentPreview : {false, true})
+		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
+		enum class PreviewFailure { STALE_OFFER, CANCEL, TIMEOUT };
+		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT})
 		{
-			if(freshDownloadMatch || (silentPreview && !silentHostForPreview))
+			const bool silentPreview = failure == PreviewFailure::TIMEOUT;
+			const bool cancelPreview = failure == PreviewFailure::CANCEL;
+			const char * suspendedHost = silentPreview ? silentHostForPreview : (cancelPreview ? cancelHostForPreview : nullptr);
+			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost))
 				continue;
-			const std::string profilePrefix = silentPreview ? "silent-preview-" : "rejected-";
+			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-" : "rejected-");
 			// In match mode the stale-offer guest must be the same installed-only
 			// guest that later joins the match via the normal preview and Join button.
-			const bool reuseInstalledProfile = freshInstalledJoin && !silentPreview;
+			const bool reuseInstalledProfile = freshInstalledJoin && failure == PreviewFailure::STALE_OFFER;
 			const auto rejectedConfig = reuseInstalledProfile ? configRoot : sandbox / (profilePrefix + "config");
 			const auto rejectedData = reuseInstalledProfile ? firstDataHome : sandbox / (profilePrefix + "data");
 			const auto rejectedCache = reuseInstalledProfile ? firstCacheHome : sandbox / (profilePrefix + "cache");
@@ -6656,10 +6661,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LanModSessionState::applyInstalledOnlyPlan(rejectedStaged, installed);
 			auto approvedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
 			ASSERT_EQ(approvedFingerprint.size(), 64U);
-			if(!silentPreview)
+			if(failure == PreviewFailure::STALE_OFFER)
 				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
 			const std::string rejectedName = reuseInstalledProfile ? guiGuestName
-				: (silentPreview ? "LAN GUI silent preview guest" : "LAN GUI stale offer guest");
+				: (silentPreview ? "LAN GUI silent preview guest"
+					: (cancelPreview ? "LAN GUI cancelled preview guest" : "LAN GUI stale offer guest"));
 			LanModSessionState::setRejoinTarget(rejectedStaged,
 				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
@@ -6670,9 +6676,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
 
 			pid_t silentPreviewPid = -1;
-			if(silentPreview)
+			if(suspendedHost)
 			{
-				silentPreviewPid = static_cast<pid_t>(std::stol(silentHostForPreview));
+				silentPreviewPid = static_cast<pid_t>(std::stol(suspendedHost));
 				ASSERT_GT(silentPreviewPid, 1);
 				ASSERT_EQ(::kill(silentPreviewPid, SIGSTOP), 0);
 			}
@@ -6718,11 +6724,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			bool rejectedRestored = false;
 			bool previewConnected = false;
 			bool previewTimedOut = false;
+			bool cancellationSent = false;
 			bool rejectedExited = false;
 			int rejectedStatus = 0;
 			std::string rejectedOutput;
 			std::string restoredOutput;
-			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreviewPid > 1 ? 280 : 90);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(silentPreview ? 280 : 90);
 			while(std::chrono::steady_clock::now() < deadline)
 			{
 				network->getContext().restart();
@@ -6736,6 +6743,23 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				rejectedOutput.assign(std::istreambuf_iterator<char>(log), std::istreambuf_iterator<char>());
 				previewConnected = previewConnected || rejectedOutput.find("Connection established") != std::string::npos;
 				previewTimedOut = previewTimedOut || rejectedOutput.find("TCP receive inactivity timeout; closing connection") != std::string::npos;
+				if(cancelPreview && previewConnected && !cancellationSent && rejectedPid > 0)
+				{
+					const auto pidText = std::to_string(rejectedPid);
+					const pid_t inputPid = ::fork();
+					if(inputPid == 0)
+					{
+						::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+							"--pid", pidText.c_str(), "--limit", "1", "windowfocus", "%1",
+							"key", "--window", "0", "--clearmodifiers", "Escape", static_cast<char *>(nullptr));
+						::_exit(127);
+					}
+					ASSERT_GT(inputPid, 0);
+					int inputStatus = 0;
+					pid_t waited;
+					do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
+					cancellationSent = waited == inputPid && WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0;
+				}
 				std::ifstream restarted(restoredLog);
 				restoredOutput.assign(std::istreambuf_iterator<char>(restarted), std::istreambuf_iterator<char>());
 				std::ifstream input(rejectedSettings, std::ios::binary);
@@ -6750,7 +6774,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				if(rejectedRestored && previewConnected && rejectedExited
 					&& rejectedOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
 					&& restoredOutput.find("Initialization of VCMI (together):") != std::string::npos
-					&& (silentPreviewPid <= 1 || previewTimedOut))
+					&& (!silentPreview || previewTimedOut)
+					&& (!cancelPreview || cancellationSent))
 					break;
 			}
 			ASSERT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
@@ -6764,14 +6789,22 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(restoredOutput.find("Loading mod: OK (" + cachedRootId + ")"), std::string::npos);
 			ASSERT_EQ(restoredOutput.find("Rejoining selected LAN host after mod preset relaunch"), std::string::npos)
 				<< "The restored client must not replay the rejected automatic join";
-			if(silentPreviewPid > 1)
+			if(silentPreview)
 			{
 				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
 				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
 			}
+			if(cancelPreview)
+			{
+				ASSERT_TRUE(cancellationSent) << "Could not cancel the real connecting screen";
+				ASSERT_FALSE(previewTimedOut) << "Player cancellation must not wait for the TCP receive timeout";
+				ASSERT_NE(rejectedOutput.find("LAN remote join cancelled before lobby registration"), std::string::npos);
+				ASSERT_EQ(::kill(silentPreviewPid, 0), 0);
+			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< rejectedName << " must not register before a valid preview response";
-			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload" : "guiRejectedOfferPersonalReload", "passed");
+			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload"
+				: (cancelPreview ? "guiCancelledPreviewPersonalReload" : "guiRejectedOfferPersonalReload"), "passed");
 		}
 
 		ASSERT_NE(hostLog, nullptr);

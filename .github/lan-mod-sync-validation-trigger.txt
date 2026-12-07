@@ -1,3 +1,3 @@
 2026-12-07
-Base: 1d40c2726a7040de4b30fcfa888ebcb1105ebeb4
-Compile the production unapproved archive preview refresh control and regression; rerun actual LAN suite and package the updated GUI acceptance kit.
+Base: 48ec3189b2ca67011f5fb5e783dd41336b21a2ab
+Compile the real GUI cancellation regression for post-relaunch preview and the production cancellation trace; run actual LAN tests and update the acceptance kit.

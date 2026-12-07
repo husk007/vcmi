@@ -1588,6 +1588,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	setState(EClientState::NONE);
 	if(oldConnection)
 		oldConnection->close();
+	logNetwork->info("LAN remote join cancelled before lobby registration");
 	if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 		ENGINE->windows().popWindows(1);
 }

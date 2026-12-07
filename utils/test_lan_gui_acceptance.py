@@ -91,9 +91,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         config = workspace / "config"
         with patch.dict("os.environ", {"VCMI_LAN_TEST_SERVER_HOST": "192.0.2.2",
                                        "VCMI_LAN_TEST_SILENT_HOST_PID": "123",
+                                       "VCMI_LAN_TEST_GUI_HOST_PID": "456",
                                        "VCMI_LAN_TEST_GUI_FRESH_MATCH": "1"}):
             env = acceptance_environment(workspace, config)
         self.assertNotIn("VCMI_LAN_TEST_SILENT_HOST_PID", env)
+        self.assertNotIn("VCMI_LAN_TEST_GUI_HOST_PID", env)
         self.assertNotIn("VCMI_LAN_TEST_GUI_FRESH_MATCH", env)
         self.assertEqual(env["VCMI_LAN_TEST_SERVER_HOST"], "127.0.0.1")
         self.assertEqual(env["VCMI_LAN_TEST_GUI_CLIENT"], "1")
@@ -203,6 +205,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         write_report(required - {"guiArchiveTrustDeclineThenRetry"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiArchiveTrustDeclineThenRetry"})
+        write_report(required - {"guiCancelledPreviewPersonalReload"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiCancelledPreviewPersonalReload"})
         write_report(required)
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
@@ -213,7 +217,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
-                          "guiArchiveTrustDeclineThenRetry"})
+                          "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload"})
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiNoArchivePayloadDuringMatch"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiNoArchivePayloadDuringMatch"})

@@ -186,6 +186,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiInstalledOnlyManualRefresh",
     "guiUnapprovedArchiveManualRefresh",
     "guiArchiveTrustDeclineThenRetry",
+    "guiCancelledPreviewPersonalReload",
     "guiApprovedCachedFreshPreview",
     "guiInstalledOnlyChangedOfferPreservedProfile",
     "guiRejectedOfferThenExplicitJoin",
@@ -199,7 +200,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
 FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                               - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                                  "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
-                                 "guiArchiveTrustDeclineThenRetry"}
+                                 "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin"})
 
@@ -246,6 +247,7 @@ def acceptance_environment(workspace: Path, host_config: Path) -> dict[str, str]
     env = os.environ.copy()
     env.pop("VCMI_LAN_TEST_START_MAP", None)
     env.pop("VCMI_LAN_TEST_SILENT_HOST_PID", None)
+    env.pop("VCMI_LAN_TEST_GUI_HOST_PID", None)
     env.pop("VCMI_LAN_TEST_GUI_FRESH_MATCH", None)
     env.update({
         "XDG_CONFIG_HOME": str(host_config),
@@ -337,6 +339,7 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(10)  # Avoid probing an empty lobby: it may shut down the server.
                 if server.poll() is not None:
                     raise RuntimeError(f"vcmiserver exited early; inspect {server_log}")
+                env["VCMI_LAN_TEST_GUI_HOST_PID"] = str(server.pid)
                 if args.silent_host:
                     env["VCMI_LAN_TEST_SILENT_HOST_PID"] = str(server.pid)
                 with test_log.open("w", encoding="utf-8") as test_out:
@@ -390,10 +393,10 @@ def run(args: argparse.Namespace) -> int:
                 return 0 if success else (completed.returncode or 1)
             finally:
                 if server.poll() is None:
-                    if args.silent_host:
-                        # vcmitest may have been interrupted before its SIGCONT guard ran.
-                        import signal
-                        server.send_signal(signal.SIGCONT)
+                    # A cancelled-preview fixture can suspend the isolated host even
+                    # without --silent-host. Resume it if vcmitest was interrupted.
+                    import signal
+                    server.send_signal(signal.SIGCONT)
                     server.terminate()
                     try:
                         server.wait(timeout=10)
