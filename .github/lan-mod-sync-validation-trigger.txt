@@ -1,2 +1,2 @@
-91be6df2cc698bf3f38da8a49eb5b0268b5c5ea7
-Revalidate Linux repeat-session recovery after fixing the race observed in #47966494513: wait for durable preset restoration and journal cleanup before terminating the recovery process.
+33e3e516bd446f0f4da19d588a4a3d3d282aec73
+Validate kernel TCP user timeout on stalled Linux LAN writes with a real backpressured TCP socket and existing LAN regression suite; previous #47974327348 passed.
