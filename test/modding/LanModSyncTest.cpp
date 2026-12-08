@@ -863,6 +863,31 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	EXPECT_EQ(guestPreset.toCompactString(), originalPreset);
 	RecordProperty("boundedConnectImmediateRetry", "passed");
 
+	// A player cancelling the connecting screen must not wait for the TCP deadline.
+	// Retry from the cancellation callback and receive the real host manifest.
+	Guest cancelled(true);
+	host.acceptingPlayers = true;
+	cancelled.retryAfterFailure = [&]()
+	{
+		EXPECT_EQ(cancelled.failure, "TCP connection cancelled");
+		EXPECT_FALSE(cancelled.connection);
+		EXPECT_EQ(host.optInQueries, 2);
+		cancelled.failure.clear();
+		network->connectToRemote(cancelled, "127.0.0.1", port, std::chrono::seconds(5));
+	};
+	network->getContext().restart();
+	network->connectToRemote(cancelled, "127.0.0.1", port, std::chrono::seconds(30));
+	network->cancelRemoteConnect(cancelled);
+	network->getContext().run_for(std::chrono::milliseconds(1500));
+	EXPECT_EQ(cancelled.failedAttempts, 1);
+	EXPECT_TRUE(cancelled.failure.empty()) << cancelled.failure;
+	EXPECT_EQ(host.optInQueries, 3);
+	const auto * afterCancel = dynamic_cast<LobbyModSyncPreview *>(cancelled.response.get());
+	ASSERT_NE(afterCancel, nullptr);
+	EXPECT_TRUE(afterCancel->acceptingPlayers);
+	EXPECT_EQ(afterCancel->archives.at("hostmod").sha256, optInPreview->archives.at("hostmod").sha256);
+	RecordProperty("cancelledConnectImmediateRetry", "passed");
+
 	network->stop();
 }
 

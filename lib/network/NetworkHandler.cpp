@@ -57,7 +57,7 @@ void NetworkHandler::connectToRemote(INetworkClientListener & listener, const st
 		};
 		// All completion paths run on the network context. Late resolve/connect
 		// callbacks must not reach a listener that has already started a retry.
-		const auto fail = [&listener, socket, resolver, timer, completed](const std::string & message)
+		const auto fail = [this, &listener, socket, resolver, timer, completed, bounded](const std::string & message)
 		{
 			if(*completed)
 				return;
@@ -66,8 +66,12 @@ void NetworkHandler::connectToRemote(INetworkClientListener & listener, const st
 			timer->cancel(ignored);
 			resolver->cancel();
 			socket->close(ignored);
+			if(bounded)
+				pendingBoundedConnects.erase(&listener);
 			listener.onConnectionFailed(message);
 		};
+		if(bounded)
+			pendingBoundedConnects[&listener] = [fail]() { fail("TCP connection cancelled"); };
 		if(expired())
 		{
 			fail("TCP connection timed out");
@@ -83,7 +87,7 @@ void NetworkHandler::connectToRemote(INetworkClientListener & listener, const st
 			});
 		}
 		resolver->async_resolve(host, std::to_string(port),
-			[this, &listener, socket, resolver, timer, completed, expired, fail](const boost::system::error_code & error,
+			[this, &listener, socket, resolver, timer, completed, bounded, expired, fail](const boost::system::error_code & error,
 				const boost::asio::ip::tcp::resolver::results_type & endpoints)
 			{
 				if(*completed)
@@ -100,7 +104,7 @@ void NetworkHandler::connectToRemote(INetworkClientListener & listener, const st
 				}
 
 				boost::asio::async_connect(*socket, endpoints,
-					[this, &listener, socket, timer, completed, expired, fail](const boost::system::error_code & error,
+					[this, &listener, socket, timer, completed, bounded, expired, fail](const boost::system::error_code & error,
 						const boost::asio::ip::tcp::endpoint &)
 					{
 						if(*completed)
@@ -118,11 +122,26 @@ void NetworkHandler::connectToRemote(INetworkClientListener & listener, const st
 						*completed = true;
 						boost::system::error_code ignored;
 						timer->cancel(ignored);
+						if(bounded)
+							pendingBoundedConnects.erase(&listener);
 						auto connection = std::make_shared<NetworkConnection>(listener, socket, *context);
 						connection->start();
 						listener.onConnectionEstablished(connection);
 					});
 			});
+	});
+}
+
+void NetworkHandler::cancelRemoteConnect(INetworkClientListener & listener)
+{
+	boost::asio::post(*context, [this, &listener]()
+	{
+		const auto pending = pendingBoundedConnects.find(&listener);
+		if(pending == pendingBoundedConnects.end())
+			return;
+		// The failure callback removes its entry before notifying the listener.
+		auto cancel = pending->second;
+		cancel();
 	});
 }
 

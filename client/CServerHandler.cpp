@@ -1576,11 +1576,12 @@ bool CServerHandler::cancelPendingRemoteJoin()
 	if(getState() != EClientState::CONNECTING || isServerLocal() || lanArchiveDownloading || serverMode != EServerMode::LOCAL)
 		return false;
 
-	// Keep the join screen open until an outstanding TCP connect completes.
-	// Its callback has no attempt ID, so a new connect must not start yet.
+	// The failure callback completes cancellation before another join can begin.
 	setState(EClientState::CONNECTION_CANCELLED);
 	if(networkConnection)
 		finishCancelledRemoteJoin();
+	else
+		networkHandler->cancelRemoteConnect(*this);
 	return true;
 }
 
@@ -1803,9 +1804,9 @@ void CServerHandler::cancelLanArchiveDownload()
 		return;
 	if(!networkConnection && (getState() == EClientState::CONNECTING || getState() == EClientState::CONNECTION_CANCELLED))
 	{
-		// The pending TCP callback still belongs to this transfer. Keep the
-		// preview open and block another join until that callback has drained.
+		// Cancel the outstanding TCP attempt before permitting another join.
 		setState(EClientState::CONNECTION_CANCELLED);
+		networkHandler->cancelRemoteConnect(*this);
 		return;
 	}
 	finishLanArchiveDownload(false, true);

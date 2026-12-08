@@ -1,2 +1,1 @@
-ee3477cd7b7def3c5a59104874d985ef70727e06
-Validate bounded guest DNS/TCP connect, immediate retry from timeout callback, legacy and opt-in preview and restored preset. Prior Linux #48006497274 passed.
+Checkpoint after b595d03ef5de82d9801fc22c18e49be4383a0b3a: cancel a pending LAN preview/archive TCP connection immediately and retry against the real host; verify full Linux client/server/vcmitest.

@@ -11,9 +11,14 @@
 
 #include "NetworkDefines.h"
 
+#include <functional>
+#include <map>
+
 class NetworkHandler final : public INetworkHandler
 {
 	std::unique_ptr<NetworkContext> context;
+	// Accessed only from the network context.
+	std::map<INetworkClientListener *, std::function<void()>> pendingBoundedConnects;
 
 public:
 	NetworkHandler();
@@ -21,6 +26,7 @@ public:
 	std::unique_ptr<INetworkServer> createServerTCP(INetworkServerListener & listener) override;
 	void connectToRemote(INetworkClientListener & listener, const std::string & host, uint16_t port,
 		std::chrono::milliseconds timeout = std::chrono::milliseconds::zero()) override;
+	void cancelRemoteConnect(INetworkClientListener & listener) override;
 	void createInternalConnection(INetworkClientListener & listener, INetworkServer & server) override;
 	std::shared_ptr<INetworkConnection> createAsyncConnection(INetworkConnectionListener & listener) override;
 	void createTimer(INetworkTimerListener & listener, std::chrono::milliseconds duration) override;

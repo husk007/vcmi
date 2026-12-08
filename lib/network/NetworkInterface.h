@@ -169,6 +169,9 @@ public:
 	virtual void connectToRemote(INetworkClientListener & listener, const std::string & host, uint16_t port,
 		std::chrono::milliseconds timeout = std::chrono::milliseconds::zero()) = 0;
 
+	/// Cancel a pending bounded TCP connection, delivering the failure callback on the network thread.
+	virtual void cancelRemoteConnect(INetworkClientListener & listener) = 0;
+
 	/// Creates an instance of internal connection that is connected to a network server, but uses intra-process communication instead of TCP
 	/// On success INetworkTimerListener::onConnectionEstablished() will be called asynchronously, established connection provided as parameter
 	virtual void createInternalConnection(INetworkClientListener & listener, INetworkServer & server) = 0;
