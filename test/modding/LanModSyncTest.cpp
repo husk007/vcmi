@@ -6195,6 +6195,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	}
 	// The map-enabled CI path returns after gameplay, so exercise a complete
 	// installed-only join and rollback before the second join starts the match.
+	const auto token = LanRelaunchToken::generate();
 	{
 		ModsPresetState firstPreparation(true);
 		firstPreparation.prepareInstalledOnlyLanSession(localOnly, savedHost);
@@ -6240,11 +6241,36 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		if(installedJoinPayload)
 			EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload)
 				<< "First installed-only negotiated join transmitted an archive";
+
+		if(requiredMod)
+		{
+			// The second join must go through the production ModManager gate,
+			// not bypass it by writing a temporary preset directly.
+			auto changedHostMods = syncedMods->mods;
+			ModVerificationInfo missingDependency;
+			missingDependency.impactsGameplay = true;
+			changedHostMods.emplace("lan-ci-uninstalled-dependency", missingDependency);
+			EXPECT_THROW(firstManager.prepareInstalledOnlyLanSession(localOnly, savedHost, changedHostMods),
+				std::runtime_error);
+			{
+				ModsPresetState afterRejectedPreparation(true);
+				EXPECT_EQ(afterRejectedPreparation.getActivePreset(), personalName);
+				EXPECT_EQ(afterRejectedPreparation.exportCurrentPreset().toCompactString(), personalPreset);
+				EXPECT_EQ(afterRejectedPreparation.getAllPresets(), personalPresets);
+				EXPECT_EQ(afterRejectedPreparation.getActiveMods(), personalMods);
+			}
+			ASSERT_NO_THROW(firstManager.prepareInstalledOnlyLanSession(localOnly, savedHost, syncedMods->mods));
+			firstManager.prepareControlledRelaunch(token);
+		}
 	}
 
-	beforeRelaunch.prepareInstalledOnlyLanSession(localOnly, savedHost);
-	const auto token = LanRelaunchToken::generate();
-	beforeRelaunch.prepareControlledRelaunch(token);
+	if(!requiredMod)
+	{
+		// The fallback fixture adds a local demo mod not advertised by the host;
+		// retain its original preset-level coverage rather than claim host agreement.
+		beforeRelaunch.prepareInstalledOnlyLanSession(localOnly, savedHost);
+		beforeRelaunch.prepareControlledRelaunch(token);
+	}
 	// Recreate the production mod manager, including dependency resolution, from
 	// the persisted LAN preset. Reading the JSON alone cannot prove the game loads it.
 	ModManager relaunchedGuest(JsonNode(), true, {}, token);
