@@ -38,6 +38,9 @@
 #include "../../lib/rmg/CMapGenOptions.h"
 #include "../../lib/GameLibrary.h"
 #include "../../lib/modding/CModHandler.h"
+#include "../../lib/modding/ModDescription.h"
+#include "../../lib/modding/ModVerificationInfo.h"
+#include "../../lib/VCMIDirs.h"
 
 CLobbyScreen::CLobbyScreen(ESelectionScreen screenType, bool hideScreen)
 	: CSelectionBase(screenType), bonusSel(nullptr)
@@ -237,6 +240,26 @@ void CLobbyScreen::onRemoteClientLobbyStateChanged()
 	{
 		updateHostLobbyChatState();
 		return;
+	}
+
+	if(!lanHostShareNoticeShown && SEL == this && GAME->server().serverMode == EServerMode::LOCAL
+		&& GAME->server().isServerLocal())
+	{
+		lanHostShareNoticeShown = true;
+		ModCompatibilityInfo activeMods;
+		for(const auto & modId : LIBRARY->modh->getActiveMods())
+			activeMods.emplace(modId, LIBRARY->modh->getModInfo(modId).getVerificationInfo());
+
+		const auto missing = ModVerificationInfo::findUnpublishedHostGameplayRoots(activeMods,
+			std::filesystem::path(VCMIDirs::get().userDataPath().native()));
+		if(!missing.empty())
+		{
+			std::string notice = LIBRARY->generaltexth->translate("vcmi.lobby.system.lanUnpublishedMods");
+			for(const auto & rootId : missing)
+				notice += "\n" + rootId + ".zip";
+			logGlobal->info("%s", notice);
+			GAME->server().getGameChat().onNewLobbyMessageReceived("System", notice);
+		}
 	}
 
 	const bool hasRemoteClient = GAME->server().hasRemoteClientInLobby();

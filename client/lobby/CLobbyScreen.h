@@ -39,6 +39,7 @@ private:
 	std::shared_ptr<GraphicalPrimitiveCanvas> blackScreen;
 
 	bool waitingForPlayersMessageShown = false;
+	bool lanHostShareNoticeShown = false;
 	bool compatibilityFilterInitialized = false;
 	size_t lastRequiredHumanPlayers = 0;
 	std::string lastCompatibilityNotice;

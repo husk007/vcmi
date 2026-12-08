@@ -301,29 +301,50 @@ void ModVerificationInfo::addLatentLanSubmodMismatches(ModListVerificationStatus
 	}
 }
 
-ModArchiveManifest ModVerificationInfo::buildHostArchiveManifest(
-	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
+static std::set<TModID> hostArchiveRoots(const ModCompatibilityInfo & activeMods, bool gameplayOnly)
 {
-	ModArchiveManifest manifest;
-	const auto shareDirectory = userDataPath / "lan-mod-shares";
-	std::error_code error;
-	if(!std::filesystem::is_directory(std::filesystem::symlink_status(shareDirectory, error)) || error)
-		return manifest;
-
-	// The active gameplay list may contain only enabled submods: the parent
-	// mod itself is not always included. Its explicitly published root ZIP
-	// must still be offered, otherwise a guest missing that root cannot join.
+	// An active gameplay submod can require a root whose own definition is cosmetic.
 	std::set<TModID> activeRoots;
 	for(const auto & [modId, info] : activeMods)
 	{
-		if(modId == ModScope::scopeBuiltin() || !isValidLanModId(modId))
+		if((gameplayOnly && !info.impactsGameplay) || !isValidLanModId(modId))
 			continue;
 		const TModID rootId = modId.substr(0, modId.find('.'));
 		if(rootId != ModScope::scopeBuiltin())
 			activeRoots.insert(rootId);
 	}
+	return activeRoots;
+}
 
-	for(const auto & rootId : activeRoots)
+static bool isHostShareDirectory(const std::filesystem::path & directory)
+{
+	std::error_code error;
+	return std::filesystem::is_directory(std::filesystem::symlink_status(directory, error)) && !error;
+}
+
+std::set<TModID> ModVerificationInfo::findUnpublishedHostGameplayRoots(
+	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
+{
+	auto missing = hostArchiveRoots(activeMods, true);
+	const auto shareDirectory = userDataPath / "lan-mod-shares";
+	if(isHostShareDirectory(shareDirectory))
+		std::erase_if(missing, [&](const auto & rootId)
+		{
+			return LanModArchiveCache::isAllowedArchiveSize(shareDirectory / (rootId + ".zip"));
+		});
+	return missing;
+}
+
+ModArchiveManifest ModVerificationInfo::buildHostArchiveManifest(
+	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
+{
+	ModArchiveManifest manifest;
+	const auto shareDirectory = userDataPath / "lan-mod-shares";
+	if(!isHostShareDirectory(shareDirectory))
+		return manifest;
+	std::error_code error;
+
+	for(const auto & rootId : hostArchiveRoots(activeMods, false))
 	{
 		if(manifest.size() >= 64)
 			break;

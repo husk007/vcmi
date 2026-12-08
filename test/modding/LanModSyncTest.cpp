@@ -1406,6 +1406,44 @@ TEST(LanModSyncTest, RegisteredLobbyGuestFetchesAndMountsRealZipOnlyOnceOverTcp)
 	fs::remove_all(directory, cleanup);
 }
 
+TEST(LanModSyncTest, HostPreflightReportsUnpublishedGameplayRootsBeforeGuestsJoin)
+{
+	namespace fs = std::filesystem;
+	const fs::path directory = fs::temp_directory_path() / ("vcmi-lan-host-preflight-" + LanRelaunchToken::generate());
+	const fs::path shared = directory / "lan-mod-shares";
+	ASSERT_TRUE(fs::create_directories(shared));
+	std::ofstream(shared / "shared.zip", std::ios::binary) << "abc";
+	std::ofstream(shared / "empty.zip", std::ios::binary).close();
+
+	ModVerificationInfo gameplay;
+	ModVerificationInfo cosmetic;
+	cosmetic.impactsGameplay = false;
+	const ModCompatibilityInfo activeMods = {
+		{"core", gameplay},
+		{"shared", cosmetic},
+		{"shared.units", gameplay},
+		{"missing.units", gameplay},
+		{"missing.units.extra", gameplay},
+		{"empty", gameplay},
+		{"cosmetic", cosmetic}
+	};
+
+	EXPECT_EQ(ModVerificationInfo::findUnpublishedHostGameplayRoots(activeMods, directory),
+		(std::set<TModID>{"empty", "missing"}));
+	const auto before = ModVerificationInfo::buildHostArchiveManifest(activeMods, directory);
+	ASSERT_EQ(before.size(), 1);
+	EXPECT_TRUE(before.contains("shared"));
+
+	std::ofstream(shared / "missing.zip", std::ios::binary) << "new package";
+	EXPECT_EQ(ModVerificationInfo::findUnpublishedHostGameplayRoots(activeMods, directory),
+		(std::set<TModID>{"empty"}));
+	const auto after = ModVerificationInfo::buildHostArchiveManifest(activeMods, directory);
+	EXPECT_TRUE(after.contains("missing"));
+	EXPECT_FALSE(after.contains("empty"));
+
+	fs::remove_all(directory);
+}
+
 TEST(LanModSyncTest, HostStagedArchiveManifestFeedsGuestVerifiedCachePreflight)
 {
 	namespace fs = std::filesystem;
