@@ -1,2 +1,2 @@
-33e3e516bd446f0f4da19d588a4a3d3d282aec73
-Validate kernel TCP user timeout on stalled Linux LAN writes with a real backpressured TCP socket and existing LAN regression suite; previous #47974327348 passed.
+185844fdf847d37ffd66b780383c088606f35022
+Validate guest preview/registration payload timeout and transition to idle lobby heartbeat policy; real TCP regression plus existing LAN suite. Previous Linux #47981998813 passed.
