@@ -22,6 +22,11 @@
 #include <iterator>
 #include <thread>
 
+#if defined(__linux__)
+#include <netinet/tcp.h>
+#include <future>
+#endif
+
 #if !defined(VCMI_MOBILE) && !defined(_WIN32)
 #include <sys/wait.h>
 #include <signal.h>
@@ -503,6 +508,64 @@ TEST(LanModSyncTest, FailedTcpWriteNotifiesGuestOfLostConnection)
 	context.restart();
 	context.poll();
 }
+
+#if defined(__linux__) && defined(TCP_USER_TIMEOUT)
+TEST(LanModSyncTest, StalledTcpWriteReleasesLanGuestWithoutRunningHeartbeat)
+{
+	NetworkContext context;
+	const auto loopback = boost::asio::ip::address_v4::loopback();
+	NetworkAcceptor acceptor(context, {loopback, 0});
+	auto socket = std::make_shared<NetworkSocket>(context);
+	socket->connect(acceptor.local_endpoint());
+	NetworkSocket hostSocket(context);
+	acceptor.accept(hostSocket);
+	hostSocket.set_option(boost::asio::socket_base::receive_buffer_size{4096});
+
+	struct Guest final : INetworkConnectionListener
+	{
+		int disconnects = 0;
+		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
+		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
+	} guest;
+
+	auto connection = std::make_shared<NetworkConnection>(guest, socket, context);
+	socket->set_option(boost::asio::socket_base::send_buffer_size{4096});
+	const auto expectKernelTimeout = [&](int expected)
+	{
+		int value = -1;
+		socklen_t size = sizeof(value);
+		EXPECT_EQ(::getsockopt(socket->native_handle(), IPPROTO_TCP, TCP_USER_TIMEOUT, &value, &size), 0);
+		EXPECT_EQ(value, expected);
+	};
+	expectKernelTimeout(0);
+	connection->setReceiveTimeout(std::chrono::seconds(1));
+	expectKernelTimeout(1000);
+	connection->setReceiveTimeout(std::chrono::milliseconds::zero());
+	expectKernelTimeout(0);
+	connection->setReceiveTimeout(std::chrono::seconds(1));
+	connection->start();
+
+	// The peer never reads. The network context is not running, so only the
+	// kernel deadline can release the blocked synchronous packet write.
+	auto sending = std::async(std::launch::async, [&]()
+	{
+		connection->sendPacket(std::vector<std::byte>(16 * 1024 * 1024, std::byte{1}));
+	});
+	const auto result = sending.wait_for(std::chrono::seconds(8));
+	if(result != std::future_status::ready)
+	{
+		boost::system::error_code ec;
+		hostSocket.set_option(boost::asio::socket_base::linger(true, 0), ec);
+		hostSocket.close(ec);
+	}
+	sending.get();
+	EXPECT_EQ(result, std::future_status::ready);
+	EXPECT_FALSE(socket->is_open());
+	EXPECT_EQ(guest.disconnects, 0);
+	context.run_for(std::chrono::milliseconds(500));
+	EXPECT_EQ(guest.disconnects, 1);
+}
+#endif
 
 TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected)
 {
