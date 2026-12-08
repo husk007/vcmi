@@ -942,6 +942,7 @@
 	"vcmi.lobby.preview.lanActionEnable": "enable for LAN",
 	"vcmi.lobby.preview.lanActionUseCache": "activate from verified cache",
 	"vcmi.lobby.preview.lanActionDownload": "download and activate",
+	"vcmi.lobby.preview.lanActionPrivateConflict": "private mod: resolve manually",
 	"vcmi.lobby.preview.lanActionManual": "manual setup required",
 	"vcmi.lobby.preview.lanLocalPlan": "Local mod changes needed (+ enable / - disable). Restart required.",
 	"vcmi.lobby.preview.lanRestoreRestartRequired": "Your original mod preset has been restored. Restart VCMI before playing another game to reload your personal mods.",

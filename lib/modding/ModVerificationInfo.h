@@ -73,6 +73,7 @@ enum class LanModPreviewAction
 	DISABLE,
 	USE_CACHE,
 	DOWNLOAD,
+	PRIVATE_CONFLICT,
 	MANUAL
 };
 
@@ -126,6 +127,9 @@ struct DLL_LINKAGE ModVerificationInfo
 	/// and existing persistent SHA-256 verification. Does not install or trust archives.
 	static LanArchivePreview inspectHostArchiveAvailability(const ModListVerificationStatus & statuses,
 		const ModArchiveManifest & hostArchives, const std::filesystem::path & userDataPath);
+	/// True when preparing this mismatch would shadow a privately installed mod root.
+	static bool hasPrivateLanModConflict(const TModID & modId, ModVerificationStatus status,
+		const std::vector<TModID> & installedMods);
 	/// True only when every missing host root has an offered or verified archive,
 	/// and none would shadow a locally installed private mod. Both the preview
 	/// button and the real download entry point must use this same eligibility gate.
@@ -133,7 +137,8 @@ struct DLL_LINKAGE ModVerificationInfo
 		const LanArchivePreview & availability, const std::vector<TModID> & installedMods);
 	/// Label one host/guest mismatch with the action actually available in the LAN preview.
 	static LanModPreviewAction getLanPreviewAction(ModVerificationStatus status,
-		LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable);
+		LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable,
+		bool privateRootConflict = false);
 	/// Total bytes of host archives not already verified in the guest cache, counted once per root mod.
 	static std::uint64_t estimateUncachedArchiveBytes(const LanArchivePreview & availability, const ModArchiveManifest & hostArchives);
 	/// Canonical mod IDs, active submod versions and archive digests shown before trusting a LAN host's content.

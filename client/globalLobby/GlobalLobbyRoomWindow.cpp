@@ -154,6 +154,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		? ModVerificationInfo::inspectHostArchiveAvailability(modStatuses, hostArchives,
 			std::filesystem::path(VCMIDirs::get().userDataPath().native()))
 		: LanArchivePreview{};
+	const auto installedMods = lanPreview ? LIBRARY->modh->getAllMods() : std::vector<TModID>{};
 	bool completeHostOffer = false;
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
 	const auto roomError = getJoinRoomErrorMessage(roomDescription, {});
@@ -172,7 +173,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		installedOnlyLanJoinAllowed = roomError.empty() && localPlan && localPlan->requiresChanges();
 		if(canPrepareArchives && onDownloadCallback)
 			completeHostOffer = ModVerificationInfo::canPrepareMissingHostArchives(
-				modStatuses, archiveAvailability, LIBRARY->modh->getAllMods());
+				modStatuses, archiveAvailability, installedMods);
 	}
 #endif
 	for(const auto & modEntry : modStatuses)
@@ -186,7 +187,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			const auto found = archiveAvailability.find(rootId);
 			const auto archiveState = found == archiveAvailability.end()
 				? LanArchivePreviewState::UNAVAILABLE : found->second;
-			switch(ModVerificationInfo::getLanPreviewAction(modEntry.second, archiveState, completeHostOffer, installedOnlyLanJoinAllowed))
+			const bool privateConflict = ModVerificationInfo::hasPrivateLanModConflict(modEntry.first, modEntry.second, installedMods);
+			switch(ModVerificationInfo::getLanPreviewAction(modEntry.second, archiveState, completeHostOffer, installedOnlyLanJoinAllowed, privateConflict))
 			{
 				case LanModPreviewAction::ENABLE:
 					modInfo.lanActionTextId = "vcmi.lobby.preview.lanActionEnable";
@@ -199,6 +201,9 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 					break;
 				case LanModPreviewAction::DOWNLOAD:
 					modInfo.lanActionTextId = "vcmi.lobby.preview.lanActionDownload";
+					break;
+				case LanModPreviewAction::PRIVATE_CONFLICT:
+					modInfo.lanActionTextId = "vcmi.lobby.preview.lanActionPrivateConflict";
 					break;
 				case LanModPreviewAction::MANUAL:
 					modInfo.lanActionTextId = "vcmi.lobby.preview.lanActionManual";

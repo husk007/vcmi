@@ -1027,7 +1027,8 @@ TEST(LanModSyncTest, LanLobbyPreviewShowsOnlyActionsActuallyAvailableToGuest)
 	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::OFFERED_BY_HOST, false, false), Action::MANUAL);
 	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, false, false), Action::MANUAL);
 	// Private versions are never silently replaced by host archives.
-	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::VERSION_MISMATCH, Archive::OFFERED_BY_HOST, true, false), Action::MANUAL);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::VERSION_MISMATCH, Archive::OFFERED_BY_HOST, true, false), Action::PRIVATE_CONFLICT);
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(Status::NOT_INSTALLED, Archive::VERIFIED_IN_CACHE, false, false, true), Action::PRIVATE_CONFLICT);
 }
 
 TEST(LanModSyncTest, GuestPreparesOnlyCompleteHostArchiveOffersWithoutPrivateVersionConflicts)
@@ -1054,6 +1055,14 @@ TEST(LanModSyncTest, GuestPreparesOnlyCompleteHostArchiveOffersWithoutPrivateVer
 	auto withPrivateRoot = installed;
 	withPrivateRoot.push_back("missingtwo");
 	EXPECT_FALSE(ModVerificationInfo::canPrepareMissingHostArchives(required, available, withPrivateRoot));
+	const auto missingSubmodStatus = required.at("missingtwo.submod");
+	EXPECT_TRUE(ModVerificationInfo::hasPrivateLanModConflict("missingtwo.submod", missingSubmodStatus, withPrivateRoot));
+	EXPECT_FALSE(ModVerificationInfo::hasPrivateLanModConflict("missingtwo.submod", missingSubmodStatus, installed));
+	EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(missingSubmodStatus, available.at("missingtwo"), false, false,
+		ModVerificationInfo::hasPrivateLanModConflict("missingtwo.submod", missingSubmodStatus, withPrivateRoot)),
+		LanModPreviewAction::PRIVATE_CONFLICT);
+	EXPECT_TRUE(ModVerificationInfo::hasPrivateLanModConflict("missingone", ModVerificationStatus::VERSION_MISMATCH, installed));
+	EXPECT_FALSE(ModVerificationInfo::hasPrivateLanModConflict("disabledlocal", ModVerificationStatus::DISABLED, installed));
 	// Available host packages cannot solve an installed version conflict.
 	auto withWrongVersion = required;
 	withWrongVersion["missingone"] = ModVerificationStatus::VERSION_MISMATCH;

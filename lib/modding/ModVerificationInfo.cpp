@@ -392,6 +392,17 @@ LanArchivePreview ModVerificationInfo::inspectHostArchiveAvailability(
 	return availability;
 }
 
+bool ModVerificationInfo::hasPrivateLanModConflict(const TModID & modId, ModVerificationStatus status,
+	const std::vector<TModID> & installedMods)
+{
+	if(status == ModVerificationStatus::VERSION_MISMATCH)
+		return true;
+	if(status != ModVerificationStatus::NOT_INSTALLED || !isValidLanModId(modId))
+		return false;
+	const auto rootId = modId.substr(0, modId.find('.'));
+	return std::find(installedMods.begin(), installedMods.end(), rootId) != installedMods.end();
+}
+
 bool ModVerificationInfo::canPrepareMissingHostArchives(const ModListVerificationStatus & statuses,
 	const LanArchivePreview & availability, const std::vector<TModID> & installedMods)
 {
@@ -399,7 +410,7 @@ bool ModVerificationInfo::canPrepareMissingHostArchives(const ModListVerificatio
 	for(const auto & [modId, status] : statuses)
 	{
 		// Private installed versions must not be overlaid by host archive contents.
-		if(status == ModVerificationStatus::VERSION_MISMATCH)
+		if(hasPrivateLanModConflict(modId, status, installedMods))
 			return false;
 		if(status != ModVerificationStatus::NOT_INSTALLED)
 			continue;
@@ -408,15 +419,15 @@ bool ModVerificationInfo::canPrepareMissingHostArchives(const ModListVerificatio
 		needsAnArchive = true;
 		const auto rootId = modId.substr(0, modId.find('.'));
 		const auto found = availability.find(rootId);
-		if(std::find(installedMods.begin(), installedMods.end(), rootId) != installedMods.end()
-			|| found == availability.end() || found->second == LanArchivePreviewState::UNAVAILABLE)
+		if(found == availability.end() || found->second == LanArchivePreviewState::UNAVAILABLE)
 			return false;
 	}
 	return needsAnArchive;
 }
 
 LanModPreviewAction ModVerificationInfo::getLanPreviewAction(
-	ModVerificationStatus status, LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable)
+	ModVerificationStatus status, LanArchivePreviewState archiveState, bool completeUsableHostOffer, bool installedOnlyPreparationAvailable,
+	bool privateRootConflict)
 {
 	switch(status)
 	{
@@ -427,8 +438,10 @@ LanModPreviewAction ModVerificationInfo::getLanPreviewAction(
 		case ModVerificationStatus::EXCESSIVE:
 			return installedOnlyPreparationAvailable || completeUsableHostOffer ? LanModPreviewAction::DISABLE : LanModPreviewAction::MANUAL;
 		case ModVerificationStatus::VERSION_MISMATCH:
-			return LanModPreviewAction::MANUAL; // Never overlay a private installed version.
+			return LanModPreviewAction::PRIVATE_CONFLICT; // Never overlay a private installed version.
 		case ModVerificationStatus::NOT_INSTALLED:
+			if(privateRootConflict)
+				return LanModPreviewAction::PRIVATE_CONFLICT;
 			if(!completeUsableHostOffer)
 				return LanModPreviewAction::MANUAL;
 			if(archiveState == LanArchivePreviewState::VERIFIED_IN_CACHE)
