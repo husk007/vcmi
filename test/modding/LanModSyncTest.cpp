@@ -3413,9 +3413,9 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 						&& current["activePreset"].String() == "personal"
 						&& current["presets"]["personal"].toCompactString()
 							== original["presets"]["personal"].toCompactString()
+						&& !fs::exists(LanModRecoveryJournal::pathForSettings(modSettings))
 #ifdef _WIN32
 						&& current["presets"].toCompactString() == original["presets"].toCompactString()
-						&& !fs::exists(LanModRecoveryJournal::pathForSettings(modSettings))
 						&& (!staged || logContains(processLog, "Mod filesystems:"))
 #endif
 						)
@@ -3808,14 +3808,19 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 			const bool recovered = waitFor(second, [&]()
 			{
 				const auto state = settingsState();
+				// The restored settings become visible before startup discards the backup.
+				// Do not kill the recovering client in that window: the next session
+				// must be able to create a fresh recovery journal.
 				return state && (*state)["lanSession"].isNull()
 					&& (*state)["activePreset"].isString() && (*state)["activePreset"].String() == "personal"
 					&& (*state)["presets"].toCompactString() == original["presets"].toCompactString()
+					&& !fs::exists(LanModRecoveryJournal::pathForSettings(modSettings))
 					&& (!fullGameData || (logContains(recoveryLog, "Loading mod: OK (" + privateRoot + ")")
 						&& logContains(recoveryLog, "Loading mod: OK (" + privateSubmod + ")")));
 			});
 			stop(second);
-			ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset";
+			ASSERT_TRUE(recovered) << "Ordinary vcmiclient startup failed to restore the original preset and discard its recovery journal";
+			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
 			if(!localRoot.empty())
 			{
 				EXPECT_FALSE(logContains(recoveryLog, "Loading mod: OK (" + localRoot + ")"));
