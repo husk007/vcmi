@@ -1609,6 +1609,19 @@ void CServerHandler::finishCancelledRemoteJoin()
 	logNetwork->info("LAN remote join cancelled before lobby registration");
 	if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 		ENGINE->windows().popWindows(1);
+	// Close the pending connection before restoring resources or requesting shutdown.
+	if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+	{
+		try
+		{
+			if(LIBRARY->modh->restoreLanSession())
+				restartAfterRestoringLanMods();
+		}
+		catch(const std::exception & e)
+		{
+			logNetwork->error("Unable to restore LAN mod preset after cancelling remote join: %s", e.what());
+		}
+	}
 }
 
 bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives)

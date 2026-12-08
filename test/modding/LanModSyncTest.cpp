@@ -7225,11 +7225,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					&& rejectedOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
 					&& restoredOutput.find("Initialization of VCMI (together):") != std::string::npos
 					&& (!silentPreview || previewTimedOut)
-					&& (!cancelPreview || cancellationSent))
+					&& (!cancelPreview || (cancellationSent
+						&& rejectedOutput.find("LAN remote join cancelled before lobby registration") != std::string::npos))
+					&& !fs::exists(LanModRecoveryJournal::pathForSettings(rejectedSettings)))
 					break;
 			}
 			ASSERT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
 			ASSERT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
+			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(rejectedSettings)));
 			ASSERT_TRUE(rejectedExited && WIFEXITED(rejectedStatus) && WEXITSTATUS(rejectedStatus) == 0)
 				<< "Rejected automatic join did not cleanly exit the temporary-preset client";
 			ASSERT_NE(rejectedOutput.find("Restarted client with personal mods, process ID:"), std::string::npos);
@@ -7248,7 +7251,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				ASSERT_TRUE(cancellationSent) << "Could not cancel the real connecting screen";
 				ASSERT_FALSE(previewTimedOut) << "Player cancellation must not wait for the TCP receive timeout";
-				ASSERT_NE(rejectedOutput.find("LAN remote join cancelled before lobby registration"), std::string::npos);
+				const auto cancelledAt = rejectedOutput.find("LAN remote join cancelled before lobby registration");
+				ASSERT_NE(cancelledAt, std::string::npos);
+				EXPECT_LT(cancelledAt, rejectedOutput.find("Restarted client with personal mods, process ID:"))
+					<< "The remote connection must be cancelled before the personal client is relaunched";
 				ASSERT_EQ(::kill(silentPreviewPid, 0), 0);
 			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)

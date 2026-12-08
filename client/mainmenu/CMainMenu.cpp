@@ -837,6 +837,8 @@ void CSimpleJoinScreen::leaveScreen()
 		buttonOk->block(true);
 	if(buttonCancel)
 		buttonCancel->block(true);
+	if(GAME->server().cancelPendingRemoteJoin())
+		return;
 	if(LIBRARY && LIBRARY->modh)
 	{
 		try
@@ -851,8 +853,6 @@ void CSimpleJoinScreen::leaveScreen()
 			logGlobal->error("Unable to restore LAN mod preset after cancelling join: %s", e.what());
 		}
 	}
-	if(GAME->server().cancelPendingRemoteJoin())
-		return;
 	GAME->server().setState(EClientState::CONNECTION_CANCELLED);
 	close();
 }
