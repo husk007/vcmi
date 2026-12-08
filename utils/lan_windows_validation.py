@@ -174,6 +174,7 @@ def run(args):
         "VCMI_LAN_TEST_SECOND_MOD": "lan-ci-extra",
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
         "VCMI_LAN_TEST_START_MAP": "MAPS/LANTHREEHUMANSTARTMAP.H3M",
+        "VCMI_LAN_TEST_HOST_LOG": str(host_data / "logs" / "VCMI_Server_log.txt"),
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN": str(recovery_bin),
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG": str(recovery_config),
         "VCMI_LAN_TEST_WINDOWS_STAGED_BIN": str(staged_bin),
@@ -199,10 +200,26 @@ def run(args):
                     raise RuntimeError(f"Required Windows integration test did not pass: {required}")
             live_host_test = next(case for case in result.iter("testcase")
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
-            for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery"):
+            for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
+                                  "windowsRepeatCacheMountZeroPayload",
+                                  "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload"):
                 evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
                 if evidence is None or evidence.get("value") != "passed":
-                    raise RuntimeError(f"Required Windows TCP/cache mount and recovery evidence missing: {property_name}")
+                    raise RuntimeError(f"Required Windows live-host evidence missing: {property_name}")
+                print(f"Windows live-host evidence: {property_name} passed", flush=True)
+            # The packaged client includes the recent cross-platform connection fixes.
+            # Do not publish a green checkpoint if their real TCP test was skipped.
+            tcp = next((case for case in result.iter("testcase")
+                        if case.get("classname") == "LanModSyncTest"
+                        and case.get("name") == "RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback"), None)
+            if (tcp is None or tcp.get("status") != "run"
+                    or any(tcp.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+                raise RuntimeError("Required Windows TCP cancellation/retry test did not pass")
+            for name in ("boundedConnectImmediateRetry", "cancelledConnectImmediateRetry"):
+                proof = tcp.find(f"./properties/property[@name='{name}']")
+                if proof is None or proof.get("value") != "passed":
+                    raise RuntimeError(f"Required Windows TCP evidence missing: {name}")
+                print(f"Windows TCP evidence: {name} passed", flush=True)
             cases = list(result.iter("testcase"))
             failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
             skipped = sum(case.find("skipped") is not None for case in cases)

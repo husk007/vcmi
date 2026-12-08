@@ -5728,6 +5728,14 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_TRUE(afterRecovery.reuseCachedArchive.contains(requiredMod));
 			RecordProperty("windowsTcpMountRecovery", "passed");
 
+			// Measure real host payload across the recovered Windows profile's next preview and mount.
+			std::optional<std::uint64_t> repeatPayload;
+			if(hostLog)
+			{
+				ASSERT_TRUE(fs::is_regular_file(hostLog));
+				repeatPayload = hostPayloadBytes();
+				ASSERT_GT(*repeatPayload, 0U);
+			}
 			// A new lobby preview must reuse the recovered guest's existing archive.
 			PreviewGuest repeatPreview(true);
 			network->getContext().restart();
@@ -5755,6 +5763,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			RecordProperty("windowsRepeatCacheMountRecovery", "passed");
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
+			if(repeatPayload)
+			{
+				ASSERT_EQ(hostPayloadBytes(), *repeatPayload) << "Windows repeat cache mount retransmitted archive bytes";
+				if(!HasFailure())
+					RecordProperty("windowsRepeatCacheMountZeroPayload", "passed");
+			}
 		}
 #elif defined(__linux__) && !defined(VCMI_MOBILE)
 		if(std::string(requiredMod) == "lan-ci-fixture" && secondMod

@@ -1,1 +1,1 @@
-Checkpoint based on 0201926c6c7ad1d1a04c31e113f9b401dc718894: validate fresh host preview, zero uncached bytes, second real Windows guest mount from the recovered personal profile, and exact recovery without a repeat archive request.
+Checkpoint after ab8155d48a45377586b0aecbfd3e30893f31394d: validate the current Windows client/server/vcmitest, actual host archive payload during repeat Windows cache mount and installed-only gameplay, and bounded/cancelled TCP connect retry before publishing the Windows GUI kit.
