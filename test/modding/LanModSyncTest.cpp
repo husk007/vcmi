@@ -7083,6 +7083,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// exercise the native timeout independently in silent-host mode.
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
+		bool cancelledInstalledProfile = false;
 		enum class PreviewFailure { STALE_OFFER, CANCEL, TIMEOUT };
 		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT})
 		{
@@ -7092,9 +7093,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost))
 				continue;
 			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-" : "rejected-");
-			// In match mode the stale-offer guest must be the same installed-only
-			// guest that later joins the match via the normal preview and Join button.
-			const bool reuseInstalledProfile = freshInstalledJoin && failure == PreviewFailure::STALE_OFFER;
+			// In match mode both the stale offer and cancellation must recover
+			// the same installed-only profile that subsequently joins and plays.
+			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview);
 			const auto rejectedConfig = reuseInstalledProfile ? configRoot : sandbox / (profilePrefix + "config");
 			const auto rejectedData = reuseInstalledProfile ? firstDataHome : sandbox / (profilePrefix + "data");
 			const auto rejectedCache = reuseInstalledProfile ? firstCacheHome : sandbox / (profilePrefix + "cache");
@@ -7256,6 +7257,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_LT(cancelledAt, rejectedOutput.find("Restarted client with personal mods, process ID:"))
 					<< "The remote connection must be cancelled before the personal client is relaunched";
 				ASSERT_EQ(::kill(silentPreviewPid, 0), 0);
+				cancelledInstalledProfile = reuseInstalledProfile;
 			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< rejectedName << " must not register before a valid preview response";
@@ -8425,7 +8427,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(freshDownloadMatch)
 				RecordProperty("guiFreshInstalledOnlyDirectJoin", "passed");
 			else
+			{
+				if(cancelHostForPreview)
+					ASSERT_TRUE(cancelledInstalledProfile) << "The explicit Join must reuse the recovered cancelled guest profile";
 				RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
+			}
 		}
 		bool guiJoined = false;
 		bool secondGuiJoined = false;
