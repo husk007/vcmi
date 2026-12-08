@@ -270,8 +270,26 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 
 	// A local-only game with a configured port must not take the LAN discovery
 	// socket, even when it returns from gameplay to its own lobby.
+	struct TimeoutProbe final : INetworkConnection
+	{
+		std::optional<std::chrono::milliseconds> timeout;
+		bool includesHeartbeats = false;
+		void sendPacket(const std::vector<std::byte> &) override {}
+		void setAsyncWritesEnabled(bool) override {}
+		void close() override {}
+		void setReceiveTimeout(std::chrono::milliseconds value, bool includeHeartbeats) override
+		{
+			timeout = value;
+			includesHeartbeats = includeHeartbeats;
+		}
+	};
+
 	CVCMIServer localGame(3030, true);
 	ASSERT_EQ(localGame.prepare(false, false), 0);
+	auto localConnection = std::make_shared<TimeoutProbe>();
+	localGame.onNewConnection(localConnection);
+	EXPECT_FALSE(localConnection->timeout.has_value());
+	localGame.activeConnections.clear();
 	localGame.setState(EServerState::GAMEPLAY);
 	localGame.setState(EServerState::LOBBY);
 	reservation.open(Udp::v4());
@@ -283,6 +301,15 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	const auto assignedPort = server.prepare(false, true);
 	ASSERT_NE(assignedPort, 0);
 	EXPECT_EQ(server.getPort(), assignedPort);
+
+	// Exercise the actual host admission path. The real TCP inactivity/heartbeat
+	// behavior is covered by SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected.
+	auto lanConnection = std::make_shared<TimeoutProbe>();
+	server.onNewConnection(lanConnection);
+	ASSERT_TRUE(lanConnection->timeout.has_value());
+	EXPECT_EQ(*lanConnection->timeout, std::chrono::minutes(3));
+	EXPECT_TRUE(lanConnection->includesHeartbeats);
+	server.activeConnections.clear();
 
 	auto & context = server.getNetworkHandler().getContext();
 	const auto probe = [&]()

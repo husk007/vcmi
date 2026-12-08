@@ -131,6 +131,10 @@ void CVCMIServer::onNewConnection(const std::shared_ptr<INetworkConnection> & co
 	{
 		activeConnections.push_back(std::make_shared<GameConnection>(connection));
 		activeConnections.back()->enterLobbyConnectionMode();
+		// Direct LAN peers must not retain lobby seats or gameplay turns after silent TCP loss.
+		// Standard heartbeats also cover clients without lanModSync; internal connections ignore this.
+		if(listeningForConnections)
+			connection->setReceiveTimeout(std::chrono::minutes(3));
 	}
 	else
 	{
