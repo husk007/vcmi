@@ -352,45 +352,74 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
     def test_direct_repeat_preview_requires_recorded_restoration_and_unchanged_cache(self):
         binaries = self.base / "bin"
         binaries.mkdir()
-        executable = binaries / "vcmiclient"
-        executable.touch()
-        executable.chmod(0o755)
+        windows = sys.platform == "win32"
+        if windows:
+            for name in ("VCMI_client.exe", "VCMI_server.exe", "VCMI_lib.dll"):
+                (binaries / name).write_bytes(b"engine binary placeholder")
+            for name in ("config", "Mods", "scripts"):
+                (binaries / name).mkdir()
+        else:
+            executable = binaries / "vcmiclient"
+            executable.touch()
+            executable.chmod(0o755)
         workspace = self.base / "guest"
         args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
                                   manual_role="guest", verify_only=False,
                                   first_join_host=None, first_join_port=None,
                                   repeat_join_host="192.0.2.2", repeat_join_port=3030,
                                   manual_map=None, bin_dir=binaries)
-        with patch("utils.lan_gui_acceptance.os.execve") as launch:
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("utils.lan_gui_acceptance.subprocess.run",
+                      return_value=subprocess.CompletedProcess([], 0)) as run:
             with self.assertRaisesRegex(ValueError, "profile does not exist"):
                 run_manual(args)
             launch.assert_not_called()
-        data, config, baseline = manual_session(self.owned, workspace, "guest")
-        with self.assertRaisesRegex(ValueError, "record the first guest restoration"):
-            run_manual(args)
-        payload = b"host archive fixture"
-        digest = hashlib.sha256(payload).hexdigest()
-        cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
-        cache.mkdir(parents=True)
-        archive = cache / (digest + ".zip")
-        archive.write_bytes(payload)
-        first = capture_manual_guest_round(data, config, baseline, digest, record_first=True)
-        with patch("utils.lan_gui_acceptance.os.chdir"), \
-                patch("utils.lan_gui_acceptance.os.execve") as launch:
+            run.assert_not_called()
+            data, config, baseline = manual_session(self.owned, workspace, "guest")
+            with self.assertRaisesRegex(ValueError, "record the first guest restoration"):
+                run_manual(args)
+            launch.assert_not_called()
+            run.assert_not_called()
+            payload = b"host archive fixture"
+            digest = hashlib.sha256(payload).hexdigest()
+            cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+            cache.mkdir(parents=True)
+            archive = cache / (digest + ".zip")
+            archive.write_bytes(payload)
+            first = capture_manual_guest_round(data, config, baseline, digest, record_first=True)
             self.assertEqual(run_manual(args), 0)
-        _, command, env = launch.call_args.args
-        self.assertEqual(command[-4:], ["--lan-preview-host", "192.0.2.2",
-                                       "--lan-preview-port", "3030"])
-        self.assertNotIn("--lan-relaunch-token", command)
-        self.assertEqual(env["XDG_DATA_HOME"], str(data.parent))
-        self.assertEqual(env["XDG_CONFIG_HOME"], str(config))
-        self.assertEqual(archive.stat().st_mtime_ns, first["cache_mtime_ns"])
-        self.assertEqual((config / "vcmi" / "modSettings.json").read_bytes(), baseline.read_bytes())
-        archive.write_bytes(b"changed")
-        with patch("utils.lan_gui_acceptance.os.execve") as launch:
+            if windows:
+                launch.assert_not_called()
+                run.assert_called_once()
+                command = run.call_args.args[0]
+                runtime = workspace.resolve() / "windows-bin"
+                self.assertEqual(Path(command[0]), runtime / "VCMI_client.exe")
+                self.assertEqual(run.call_args.kwargs["cwd"], runtime)
+                self.assertEqual(Path(run.call_args.kwargs["env"]["PATH"].split(";")[0]), runtime)
+                dirs = json.loads((runtime / "config" / "dirs.json").read_text(encoding="utf-8"))
+                self.assertEqual(Path(dirs["userDataPath"]), data)
+                self.assertEqual(Path(dirs["userConfigPath"]), config / "vcmi")
+                self.assertEqual(Path(dirs["userLogsPath"]), workspace.resolve() / "logs")
+                self.assertFalse((runtime / "Data").exists())
+            else:
+                run.assert_not_called()
+                launch.assert_called_once()
+                _, command, env = launch.call_args.args
+                self.assertEqual(env["XDG_DATA_HOME"], str(data.parent))
+                self.assertEqual(env["XDG_CONFIG_HOME"], str(config))
+            self.assertEqual(command[-4:], ["--lan-preview-host", "192.0.2.2",
+                                           "--lan-preview-port", "3030"])
+            self.assertNotIn("--lan-relaunch-token", command)
+            self.assertEqual(archive.stat().st_mtime_ns, first["cache_mtime_ns"])
+            self.assertEqual((config / "vcmi" / "modSettings.json").read_bytes(), baseline.read_bytes())
+            launch.reset_mock()
+            run.reset_mock()
+            archive.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "SHA-256 does not match"):
                 run_manual(args)
             launch.assert_not_called()
+            run.assert_not_called()
 
     def test_installed_only_manual_match_checks_zero_transfer_and_full_restoration(self):
         workspace = self.base / "installed"
