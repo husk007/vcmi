@@ -10,6 +10,13 @@
 #include "StdInc.h"
 #include "NetworkConnection.h"
 
+#if defined(__linux__)
+#include <netinet/tcp.h>
+#include <cerrno>
+#include <limits>
+#include <algorithm>
+#endif
+
 NetworkConnection::NetworkConnection(INetworkConnectionListener & listener, const std::shared_ptr<NetworkSocket> & socket, NetworkContext & context)
 	: socket(socket)
 	, timer(std::make_shared<NetworkTimer>(context))
@@ -147,6 +154,19 @@ void NetworkConnection::setReceiveTimeout(std::chrono::milliseconds timeout, boo
 	receiveTimeout = timeout;
 	receiveTimeoutIncludesHeartbeats = includeHeartbeats;
 	lastReceiveActivity = std::chrono::steady_clock::now();
+
+#if defined(__linux__) && defined(TCP_USER_TIMEOUT)
+	// A synchronous write can prevent the network thread from running the heartbeat.
+	// Bound unacknowledged or zero-window TCP writes in the kernel on Linux/Android.
+	const auto bounded = std::clamp(timeout, std::chrono::milliseconds::zero(),
+		std::chrono::milliseconds(std::numeric_limits<int>::max()));
+	const int milliseconds = static_cast<int>(bounded.count());
+	if (::setsockopt(socket->native_handle(), IPPROTO_TCP, TCP_USER_TIMEOUT, &milliseconds, sizeof(milliseconds)) != 0)
+	{
+		const boost::system::error_code ec(errno, boost::system::generic_category());
+		logNetwork->warn("Unable to set TCP user timeout: %s", ec.message());
+	}
+#endif
 }
 
 void NetworkConnection::setAsyncWritesEnabled(bool on)
