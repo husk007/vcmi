@@ -1,2 +1,2 @@
-124c3a655a3c275afc81ea9e86123af008af1688
-Validate heartbeat-aware direct LAN host inactivity handling and host admission coverage; previous Linux run #47957043248 passed.
+91be6df2cc698bf3f38da8a49eb5b0268b5c5ea7
+Revalidate Linux repeat-session recovery after fixing the race observed in #47966494513: wait for durable preset restoration and journal cleanup before terminating the recovery process.
