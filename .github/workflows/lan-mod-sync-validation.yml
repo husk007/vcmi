@@ -505,6 +505,16 @@ jobs:
                   or any(reconnect.find(tag) is not None for tag in ("skipped", "failure", "error"))):
               raise SystemExit("Missing failed TCP write and lobby preview reconnect regression")
           print("Failed TCP write and lobby preview reconnect: passed")
+          bounded = next((c for c in result.iter("testcase")
+                          if c.get("classname") == "LanModSyncTest"
+                          and c.get("name") == "RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback"), None)
+          if (bounded is None or bounded.get("status") != "run"
+                  or any(bounded.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+              raise SystemExit("Missing bounded TCP connect and immediate retry regression")
+          proof = bounded.find("./properties/property[@name='boundedConnectImmediateRetry']")
+          if proof is None or proof.get("value") != "passed":
+              raise SystemExit("Missing immediate retry and restored preset evidence")
+          print("Bounded TCP connect, immediate retry, legacy/opt-in preview and preset restoration: passed")
           silent = next((c for c in result.iter("testcase")
                          if c.get("classname") == "LanModSyncTest"
                          and c.get("name") == "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"), None)

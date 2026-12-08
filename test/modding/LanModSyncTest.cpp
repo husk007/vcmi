@@ -720,6 +720,7 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	{
 		bool optIn = false;
 		int failedAttempts = 0;
+		std::function<void()> retryAfterFailure;
 		std::string failure;
 		NetworkConnectionPtr connection;
 		std::unique_ptr<GameConnection> peer;
@@ -727,7 +728,13 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 
 		explicit Guest(bool upgraded) : optIn(upgraded) {}
 
-		void onConnectionFailed(const std::string & error) override { ++failedAttempts; failure = error; }
+		void onConnectionFailed(const std::string & error) override
+		{
+			++failedAttempts;
+			failure = error;
+			if(failedAttempts == 1 && retryAfterFailure)
+				retryAfterFailure();
+		}
 		void onConnectionEstablished(const NetworkConnectionPtr & connected) override
 		{
 			connection = connected;
@@ -754,22 +761,20 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	auto server = network->createServerTCP(host);
 	const auto port = server->start(0);
 	ASSERT_NE(port, 0);
-	// Expire a pending connection before the network loop can finish it.
-	// Retrying with the same listener must not receive an obsolete completion.
+	// Retry from the timeout callback without waiting for cancelled I/O to drain.
+	upgraded.retryAfterFailure = [&]()
+	{
+		EXPECT_EQ(upgraded.failure, "TCP connection timed out");
+		EXPECT_FALSE(upgraded.connection);
+		EXPECT_EQ(host.optInQueries, 0);
+		upgraded.failure.clear();
+		network->connectToRemote(upgraded, "127.0.0.1", port, std::chrono::seconds(5));
+	};
 	network->connectToRemote(upgraded, "127.0.0.1", port, std::chrono::milliseconds(30));
 	ASSERT_EQ(network->getContext().poll_one(), 1);
 	std::this_thread::sleep_for(std::chrono::milliseconds(60));
-	network->getContext().run_for(std::chrono::milliseconds(100));
-	ASSERT_EQ(upgraded.failedAttempts, 1);
-	EXPECT_EQ(upgraded.failure, "TCP connection timed out");
-	EXPECT_FALSE(upgraded.connection);
-	EXPECT_EQ(host.optInQueries, 0);
-	upgraded.failure.clear();
-
-	network->getContext().restart();
 	network->connectToRemote(legacy, "127.0.0.1", port);
-	network->connectToRemote(upgraded, "127.0.0.1", port, std::chrono::seconds(5));
-	network->getContext().run_for(std::chrono::milliseconds(1500));
+	network->getContext().run_for(std::chrono::milliseconds(1600));
 
 	EXPECT_TRUE(legacy.failure.empty()) << legacy.failure;
 	EXPECT_TRUE(upgraded.failure.empty()) << upgraded.failure;
@@ -856,6 +861,7 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 
 	EXPECT_TRUE(LanModSessionState::restore(guestPreset));
 	EXPECT_EQ(guestPreset.toCompactString(), originalPreset);
+	RecordProperty("boundedConnectImmediateRetry", "passed");
 
 	network->stop();
 }

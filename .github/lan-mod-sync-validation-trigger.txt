@@ -1,2 +1,2 @@
-185844fdf847d37ffd66b780383c088606f35022
-Validate guest preview/registration payload timeout and transition to idle lobby heartbeat policy; real TCP regression plus existing LAN suite. Previous Linux #47981998813 passed.
+ee3477cd7b7def3c5a59104874d985ef70727e06
+Validate bounded guest DNS/TCP connect, immediate retry from timeout callback, legacy and opt-in preview and restored preset. Prior Linux #48006497274 passed.
