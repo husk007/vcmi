@@ -20,6 +20,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round, begin_desktop_round,
                                       capture_desktop_result, desktop_round_logs,
+                                      capture_desktop_guest_restoration,
                                       verify_captured_desktop_rounds,
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
@@ -453,6 +454,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertNotIn("lan-ci-fixture", original["presets"]["personal"]["mods"])
         self.assertIn("lan-ci-fixture", original["presets"]["alternate"]["mods"])
         self.assertIn("lan-guest-private", original["presets"]["personal"]["mods"])
+        self.assertTrue(original["presets"]["personal"]["settings"]["lan-guest-private"]["units"])
+        self.assertFalse(original["presets"]["alternate"]["settings"]["lan-guest-private"]["units"])
+        self.assertTrue((guest_data / "Mods/lan-guest-private/Mods/units/mod.json").is_file())
         self.assertNotIn("lanSession", original)
         self.assertNotEqual(host_config, guest_config)
         self.assertEqual(manual_session(self.owned, guest, "guest"),
@@ -519,6 +523,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(first["sha256"], digest)
         self.assertEqual(first["bytes"], len(payload))
         self.assertEqual(verify_manual_guest(data, config, baseline, digest), first)
+        private = data / "Mods/lan-guest-private/Mods/units/mod.json"
+        original_private = private.read_bytes()
+        private.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "original content"):
+            verify_manual_guest(data, config, baseline, digest)
+        private.write_bytes(original_private)
         archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             verify_manual_guest(data, config, baseline, digest)
@@ -638,8 +648,19 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertFalse((workspace / "desktop-evidence" / "first" / "result").exists())
             color = "red" if role == "host" else "blue"
             result = "victory" if role == "host" else "defeat"
-            logs["client"].write_text(f"First launch\nPlayer {color} will be lead by human\n"
-                                      f"Scenario result screen opened: {result}\n")
+            game_loads = ("Loading mod: OK (lan-ci-fixture)\n"
+                          "Loading mod: OK (lan-ci-extra)\n"
+                          "Loading mod: OK (lan-ci-extra.units)\n")
+            personal_loads = ("Loading mod: OK (lan-guest-private)\n"
+                              "Loading mod: OK (lan-guest-private.units)\n"
+                              "Initialization of VCMI (together):\n")
+            first_match = (f"First launch\nPlayer {color} will be lead by human\n"
+                           f"Scenario result screen opened: {result}\n")
+            logs["client"].write_text(first_match)
+            if role == "guest":
+                with self.assertRaisesRegex(ValueError, "runtime mod load mismatch"):
+                    capture_desktop_result(workspace, role, "first")
+                logs["client"].write_text(game_loads + first_match)
             if role == "host":
                 logs["server"].write_text(offer + payload)
             capture = capture_desktop_result(workspace, role, "first")
@@ -648,20 +669,35 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture_desktop_result(workspace, role, "first")
             # A normal restore relaunch can overwrite the original client log.
             logs["client"].write_text("Personal resources reloaded\n")
+            if role == "guest":
+                with self.assertRaisesRegex(ValueError, "runtime mod load mismatch"):
+                    capture_desktop_guest_restoration(workspace, "first")
+                self.assertFalse((workspace / "desktop-evidence/first/restored.log").exists())
+                logs["client"].write_text(personal_loads)
+                capture_desktop_guest_restoration(workspace, "first")
             begin_desktop_round(workspace, role, "repeat")
             with self.assertRaises(ValueError):
                 capture_desktop_result(workspace, role, "repeat")
-            logs["client"].write_text(f"Repeat launch\nPlayer {color} will be lead by human\n"
+            logs["client"].write_text((game_loads if role == "guest" else "") +
+                                      f"Repeat launch\nPlayer {color} will be lead by human\n"
                                       f"Scenario result screen opened: {result}\n")
             if role == "host":
                 logs["server"].write_text(offer)
             capture_desktop_result(workspace, role, "repeat")
             logs["client"].write_text("Personal resources reloaded again\n")
+            if role == "guest":
+                logs["client"].write_text(personal_loads)
+                capture_desktop_guest_restoration(workspace, "repeat")
         evidence = verify_captured_desktop_rounds(host / "desktop-evidence",
                                                  guest / "desktop-evidence", digest, 7)
         self.assertEqual(evidence["first_host_payload_bytes"], 7)
         self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
         self.assertEqual(evidence["client_match_results"]["repeat"]["guest"]["result"], "defeat")
+        self.assertTrue(evidence["guest_host_and_personal_mods_loaded_after_both_rounds"])
+        (guest / "desktop-evidence/repeat/restored.log").write_text("Initialization of VCMI (together):")
+        with self.assertRaisesRegex(ValueError, "runtime mod load mismatch"):
+            verify_captured_desktop_rounds(host / "desktop-evidence",
+                                           guest / "desktop-evidence", digest, 7)
 
     def test_android_fixture_publishes_only_missing_root_and_isolates_profiles(self):
         workspace = self.base / "android-fixture"

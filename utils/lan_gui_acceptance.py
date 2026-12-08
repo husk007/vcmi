@@ -452,6 +452,15 @@ def write_guest_fixture(data: Path, settings: Path, *, installed_only=False):
             }
         }
     }
+    private_submod = private / "Mods/units/mod.json"
+    private_submod.parent.mkdir(parents=True)
+    private_submod.write_text(json.dumps({
+        "name": "LAN guest personal units", "version": "1.0",
+        "author": "VCMI LAN integration tests", "modType": "Mechanics",
+        "keepDisabled": True, "settings": {}
+    }), encoding="utf-8")
+    original["presets"]["personal"]["settings"]["lan-guest-private"] = {"units": True}
+    original["presets"]["alternate"]["settings"]["lan-guest-private"] = {"units": False}
     settings.write_text(json.dumps(original), encoding="utf-8")
 
 
@@ -485,7 +494,7 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
     data, config = stage_fixture(assets, workspace, copy_game_assets=os.name == "nt")
     if role == "guest":
         write_guest_fixture(data, settings, installed_only=installed_only)
-    if installed_only:
+    if role == "guest":
         (workspace / "original-installed-mods.json").write_text(
             json.dumps(installed_mod_hashes(data), indent=2), encoding="utf-8")
     baseline.write_bytes(settings.read_bytes())
@@ -560,6 +569,11 @@ def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_diges
     if len(expected_digest) != 64 or any(c not in "0123456789abcdef" for c in expected_digest):
         raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
     verify_restored_guest_preset(config, baseline)
+    inventory = baseline.parent / "original-installed-mods.json"
+    if not inventory.is_file():
+        raise ValueError("use a new manual guest profile with an original installed-mod inventory")
+    if installed_mod_hashes(data) != json.loads(inventory.read_text(encoding="utf-8")):
+        raise ValueError("guest installed mods differ from their original content")
     if (data / "Mods" / "lan-ci-extra").exists():
         raise ValueError("host-only mod appeared in the guest's private installed Mods")
     for mod in ("lan-ci-fixture", "lan-guest-private"):
@@ -704,6 +718,11 @@ def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
             raise ValueError(f"desktop log is unchanged since round launch: {path}")
         snapshots[name] = content
     match = read_client_match(snapshots["client"].decode("utf-8", errors="replace"), logs["client"])
+    if role == "guest":
+        # The result screen alone does not prove that the host's required
+        # gameplay mods and submod were actually loaded by the guest.
+        verify_guest_runtime_mod_loads(logs["client"], personal=False,
+                                       content=snapshots["client"].decode("utf-8", errors="replace"))
     if role == "host" and b"LAN archive offer:" not in snapshots["server"]:
         raise ValueError("host log does not contain a LAN archive offer")
     # Validate all snapshots before publishing any result files.
@@ -716,17 +735,42 @@ def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
     return {"round": round_name, "role": role, **match, "evidence": str(destination)}
 
 
+def capture_desktop_guest_restoration(workspace: Path, round_name: str):
+    """Preserve native personal initialization after a captured real match."""
+    folder = workspace / "desktop-evidence" / round_name
+    match_log = folder / "result" / "client.log"
+    verify_guest_runtime_mod_loads(match_log, personal=False)
+    destination = folder / "restored.log"
+    if destination.exists():
+        verify_guest_runtime_mod_loads(destination, personal=True)
+        return
+    live = desktop_round_logs(workspace, "guest")["client"]
+    # Read once so the evidence is the same bytes that were validated.
+    content = live.read_bytes()
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=folder) as temp:
+        staging = Path(temp) / "restored.log"
+        staging.write_bytes(content)
+        verify_guest_runtime_mod_loads(staging, personal=True)
+        # Exclusive publication: never replace evidence from an earlier match.
+        with destination.open("xb") as output:
+            output.write(content)
+
+
 def verify_captured_desktop_rounds(host_evidence: Path, guest_evidence: Path,
                                    digest: str, archive_bytes: int) -> dict:
     def captured(root, round_name, name):
         return root / round_name / "result" / (name + ".log")
 
+    for round_name in ("first", "repeat"):
+        verify_guest_runtime_mod_loads(captured(guest_evidence, round_name, "client"), personal=False)
+        verify_guest_runtime_mod_loads(guest_evidence / round_name / "restored.log", personal=True)
     evidence = verify_manual_host_transfers(
         captured(host_evidence, "first", "server"), captured(host_evidence, "repeat", "server"),
         digest, archive_bytes)
     evidence.update(verify_manual_client_matches(
         captured(host_evidence, "first", "client"), captured(guest_evidence, "first", "client"),
         captured(host_evidence, "repeat", "client"), captured(guest_evidence, "repeat", "client")))
+    evidence["guest_host_and_personal_mods_loaded_after_both_rounds"] = True
     return evidence
 
 
@@ -749,17 +793,6 @@ def prepare_android_fixture(workspace: Path) -> dict:
     }), encoding="utf-8")
     guest_settings = guest / "config" / "modSettings.json"
     write_guest_fixture(guest, guest_settings)
-    private_submod = guest / "Mods/lan-guest-private/Mods/units/mod.json"
-    private_submod.parent.mkdir(parents=True)
-    private_submod.write_text(json.dumps({
-        "name": "LAN guest personal units", "version": "1.0",
-        "author": "VCMI LAN integration tests", "modType": "Mechanics",
-        "keepDisabled": True, "settings": {}
-    }), encoding="utf-8")
-    personal = json.loads(guest_settings.read_text(encoding="utf-8"))
-    personal["presets"]["personal"]["settings"]["lan-guest-private"] = {"units": True}
-    personal["presets"]["alternate"]["settings"]["lan-guest-private"] = {"units": False}
-    guest_settings.write_text(json.dumps(personal), encoding="utf-8")
 
     # Publish only the missing root. The other root must be activated locally,
     # and the guest must begin without any cache or pre-staged archive.
@@ -884,8 +917,9 @@ def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
 ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/vcmi-data"
 
 
-def verify_android_guest_mod_loads(log: Path, *, personal: bool):
-    content = log.read_text(encoding="utf-8", errors="replace")
+def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
+    if content is None:
+        content = log.read_text(encoding="utf-8", errors="replace")
     host_mods = {"lan-ci-fixture", "lan-ci-extra", "lan-ci-extra.units"}
     private_mods = {"lan-guest-private", "lan-guest-private.units"}
     loaded = set(re.findall(r"Loading mod: OK \(([^)]+)\)", content))
@@ -1018,7 +1052,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             required_bytes = size if round_name == "first" else 0
             if transferred != required_bytes:
                 raise ValueError(f"{phase} requires {required_bytes} host payload bytes; log shows {transferred}")
-            verify_android_guest_mod_loads(stage / "guest.log", personal=False)
+            verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
             evidence = {"phase": phase, "client_match_results": match,
                         "host_payload_bytes": transferred, "guest_host_mods_loaded": True}
             (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
@@ -1104,7 +1138,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     colors.append(humans[0])
                 if colors[0] == colors[1]:
                     raise ValueError("connection-loss match requires distinct human colors")
-                verify_android_guest_mod_loads(stage / "guest.log", personal=False)
+                verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
                 if read_host_payload_bytes(stage / "host.log", digest, root) != 0:
                     raise ValueError("connection-loss match must reuse the verified archive")
                 guest_pid = guest_process()
@@ -1140,7 +1174,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     raise ValueError("missing fresh Android personal-preset relaunch event for the old game PID")
                 (stage / "guest-relaunch.log").write_text(after, encoding="utf-8")
                 pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
-                verify_android_guest_mod_loads(stage / "guest.log", personal=True)
+                verify_guest_runtime_mod_loads(stage / "guest.log", personal=True)
                 if guest_process() != new_pid:
                     raise ValueError("guest game process changed during evidence capture")
                 evidence = {"phase": phase, "preset_restored": True,
@@ -1176,7 +1210,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 match = None
                 pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
             pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
-            verify_android_guest_mod_loads(stage / "guest.log", personal=True)
+            verify_guest_runtime_mod_loads(stage / "guest.log", personal=True)
             evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size,
                         "result_screens_captured": match is not None, "guest_personal_mods_loaded": True}
             if phase == "repeat":
@@ -1317,10 +1351,18 @@ def run_manual(args: argparse.Namespace) -> int:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
         return 0
     if args.verify_only and installed_only:
-        print(json.dumps(verify_installed_only_guest(
-            data, config, baseline, args.desktop_host_evidence, args.expected_sha256), indent=2))
+        evidence = verify_installed_only_guest(
+            data, config, baseline, args.desktop_host_evidence, args.expected_sha256)
+        capture_desktop_guest_restoration(baseline.parent, "first")
+        evidence["guest_host_and_personal_mods_loaded"] = True
+        print(json.dumps(evidence, indent=2))
         return 0
     if args.verify_only:
+        round_name = "first" if args.record_first else "repeat"
+        round_dir = baseline.parent / "desktop-evidence" / round_name
+        if round_dir.exists() or getattr(args, "desktop_host_evidence", None):
+            verify_manual_guest(data, config, baseline, args.expected_sha256)
+            capture_desktop_guest_restoration(baseline.parent, round_name)
         evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
                                               record_first=args.record_first)
         if args.first_host_log:
