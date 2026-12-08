@@ -325,7 +325,10 @@ void CServerHandler::connectToServer(const std::string & addr, const ui16 port)
 		Settings remotePort = settings.write["server"]["remotePort"];
 		remotePort->Integer() = port;
 
-		networkHandler->connectToRemote(*this, addr, port);
+		const bool remoteLanGuest = serverMode == EServerMode::LOCAL && loadMode == ELoadMode::MULTI && !hotseatMode;
+		// Bound the connection attempt before the established socket's receive deadline applies.
+		networkHandler->connectToRemote(*this, addr, port,
+			remoteLanGuest ? std::chrono::seconds(30) : std::chrono::seconds::zero());
 	}
 	else
 	{

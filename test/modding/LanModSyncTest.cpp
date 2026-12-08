@@ -719,6 +719,7 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	struct Guest final : INetworkClientListener
 	{
 		bool optIn = false;
+		int failedAttempts = 0;
 		std::string failure;
 		NetworkConnectionPtr connection;
 		std::unique_ptr<GameConnection> peer;
@@ -726,7 +727,7 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 
 		explicit Guest(bool upgraded) : optIn(upgraded) {}
 
-		void onConnectionFailed(const std::string & error) override { failure = error; }
+		void onConnectionFailed(const std::string & error) override { ++failedAttempts; failure = error; }
 		void onConnectionEstablished(const NetworkConnectionPtr & connected) override
 		{
 			connection = connected;
@@ -753,12 +754,26 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	auto server = network->createServerTCP(host);
 	const auto port = server->start(0);
 	ASSERT_NE(port, 0);
+	// Expire a pending connection before the network loop can finish it.
+	// Retrying with the same listener must not receive an obsolete completion.
+	network->connectToRemote(upgraded, "127.0.0.1", port, std::chrono::milliseconds(30));
+	ASSERT_EQ(network->getContext().poll_one(), 1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(60));
+	network->getContext().run_for(std::chrono::milliseconds(100));
+	ASSERT_EQ(upgraded.failedAttempts, 1);
+	EXPECT_EQ(upgraded.failure, "TCP connection timed out");
+	EXPECT_FALSE(upgraded.connection);
+	EXPECT_EQ(host.optInQueries, 0);
+	upgraded.failure.clear();
+
+	network->getContext().restart();
 	network->connectToRemote(legacy, "127.0.0.1", port);
-	network->connectToRemote(upgraded, "127.0.0.1", port);
+	network->connectToRemote(upgraded, "127.0.0.1", port, std::chrono::seconds(5));
 	network->getContext().run_for(std::chrono::milliseconds(1500));
 
 	EXPECT_TRUE(legacy.failure.empty()) << legacy.failure;
 	EXPECT_TRUE(upgraded.failure.empty()) << upgraded.failure;
+	EXPECT_EQ(upgraded.failedAttempts, 1);
 	EXPECT_EQ(host.legacyQueries, 1);
 	EXPECT_EQ(host.optInQueries, 1);
 	const auto * legacyPreview = dynamic_cast<LobbyModsCheck *>(legacy.response.get());
@@ -825,7 +840,7 @@ TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopbac
 	host.acceptingPlayers = false;
 	Guest resumedGuest(true);
 	network->getContext().restart();
-	network->connectToRemote(resumedGuest, rejoin->hostname, rejoin->port);
+	network->connectToRemote(resumedGuest, rejoin->hostname, rejoin->port, std::chrono::seconds(5));
 	network->getContext().run_for(std::chrono::milliseconds(1500));
 
 	EXPECT_TRUE(resumedGuest.failure.empty()) << resumedGuest.failure;
