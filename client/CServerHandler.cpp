@@ -895,8 +895,9 @@ void CServerHandler::setLanPeerReceiveTimeout(std::chrono::minutes timeout)
 	if(networkConnection && !isServerLocal() && serverMode == EServerMode::LOCAL
 		&& loadMode == ELoadMode::MULTI && !hotseatMode)
 	{
-		// Archive-only connections must receive actual replies, not just heartbeats.
-		networkConnection->setReceiveTimeout(timeout, !lanArchiveDownloading);
+		// Preview, registration and archive transfers require a payload response.
+		// Once registered in the lobby, normal idle heartbeats keep the connection alive.
+		networkConnection->setReceiveTimeout(timeout, getState() != EClientState::CONNECTING && !lanArchiveDownloading);
 	}
 }
 

@@ -576,8 +576,18 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	struct Guest final : INetworkConnectionListener
 	{
 		int disconnects = 0;
+		bool waitingForRegistration = false;
+		bool registrationReceived = false;
 		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
-		void onPacketReceived(const NetworkConnectionPtr &, const std::vector<std::byte> &) override {}
+		void onPacketReceived(const NetworkConnectionPtr & connection, const std::vector<std::byte> &) override
+		{
+			if(waitingForRegistration)
+			{
+				waitingForRegistration = false;
+				registrationReceived = true;
+				connection->setReceiveTimeout(std::chrono::seconds(6), true);
+			}
+		}
 	} silentGuest, activeGuest, legacyGuest, stalledArchiveGuest, activeArchiveGuest;
 
 	NetworkSocket silentHost(context);
@@ -601,7 +611,13 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	auto stalledArchive = connectGuest(stalledArchiveGuest, stalledArchiveHost);
 	auto activeArchive = connectGuest(activeArchiveGuest, activeArchiveHost);
 	silent->setReceiveTimeout(std::chrono::seconds(6));
-	active->setReceiveTimeout(std::chrono::seconds(6));
+	activeGuest.waitingForRegistration = true;
+	active->setReceiveTimeout(std::chrono::seconds(6), false);
+	// Receiving the registration payload changes the guest to the idle lobby policy.
+	const uint32_t registration[] = {sizeof(uint32_t), 1};
+	boost::system::error_code registrationError;
+	boost::asio::write(activeHost, boost::asio::buffer(registration), registrationError);
+	ASSERT_FALSE(registrationError);
 	stalledArchive->setReceiveTimeout(std::chrono::seconds(6), false);
 	activeArchive->setReceiveTimeout(std::chrono::seconds(6), false);
 
@@ -631,10 +647,11 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	EXPECT_TRUE(heartbeatSent);
 	EXPECT_TRUE(archiveHeartbeatSent);
 	EXPECT_TRUE(archivePayloadSent);
-	EXPECT_EQ(stalledArchiveGuest.disconnects, 1) << "Heartbeat-only archive socket must not stall download indefinitely";
+	EXPECT_EQ(stalledArchiveGuest.disconnects, 1) << "Heartbeat-only socket must not stall a pending preview, registration or download indefinitely";
 	EXPECT_EQ(activeArchiveGuest.disconnects, 0) << "An actual archive response must renew the payload deadline";
 	EXPECT_EQ(silentGuest.disconnects, 1) << "Silent host must reach the guest's disconnect/rollback path";
-	EXPECT_EQ(activeGuest.disconnects, 0) << "A valid heartbeat must prevent a false disconnect";
+	EXPECT_TRUE(activeGuest.registrationReceived);
+	EXPECT_EQ(activeGuest.disconnects, 0) << "A registered lobby guest must survive idle heartbeats";
 	EXPECT_EQ(legacyGuest.disconnects, 0) << "Default TCP behavior must remain unchanged";
 
 	silent->close();
