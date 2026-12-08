@@ -46,6 +46,7 @@
 #include "../../lib/modding/LanModArchiveCache.h"
 #include "../../lib/modding/LanModPackageStage.h"
 #include "../../lib/modding/LanHostArchiveTransfer.h"
+#include "../../lib/modding/LanHostModPublisher.h"
 #include "../../lib/filesystem/MinizipExtensions.h"
 #include "../../lib/filesystem/AdapterLoaders.h"
 #include "../../lib/filesystem/CFilesystemLoader.h"
@@ -1451,6 +1452,58 @@ TEST(LanModSyncTest, HostPreflightReportsUnpublishedGameplayRootsBeforeGuestsJoi
 	EXPECT_FALSE(after.contains("empty"));
 
 	fs::remove_all(directory);
+}
+
+TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
+{
+	namespace fs = std::filesystem;
+	const auto directory = fs::temp_directory_path() / ("vcmi-native-lan-share-" + LanRelaunchToken::generate());
+	const auto host = directory / "host";
+	const auto guest = directory / "guest";
+	const auto cleanup = vstd::makeScopeGuard([&]()
+	{
+		std::error_code error;
+		fs::remove_all(directory, error);
+	});
+	const auto createRoot = [&](const std::string & root)
+	{
+		fs::create_directories(host / "Mods" / root);
+		std::ofstream(host / "Mods" / root / "mod.json") << R"({"name":"LAN native fixture","version":"1.0"})";
+	};
+	createRoot("native-share");
+	createRoot("native-private");
+	createRoot("native-forbidden");
+	fs::create_directories(host / "Mods" / "native-share" / "Mods" / "units");
+	std::ofstream(host / "Mods" / "native-share" / "Mods" / "units" / "mod.json")
+		<< R"({"name":"Units","version":"1.0"})";
+	std::ofstream(host / "Mods" / "native-forbidden" / "H3sprite.lod") << "synthetic forbidden fixture";
+	fs::create_directories(guest);
+
+	ModVerificationInfo gameplay;
+	gameplay.impactsGameplay = true;
+	const ModCompatibilityInfo mods = {
+		{"native-share.units", gameplay}, {"native-private", gameplay}, {"native-forbidden", gameplay}
+	};
+	const std::atomic<bool> cancelled{false};
+	EXPECT_TRUE(ModVerificationInfo::buildHostArchiveManifest(mods, host).empty());
+	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-forbidden"}, host, cancelled),
+		(std::set<TModID>{"native-share"}));
+	const auto manifest = ModVerificationInfo::buildHostArchiveManifest(mods, host);
+	ASSERT_EQ(manifest.size(), 1);
+	ASSERT_TRUE(manifest.contains("native-share"));
+	const auto digest = manifest.at("native-share").sha256;
+	const auto archive = host / "lan-mod-shares" / "native-share.zip";
+	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-private.zip"));
+	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-forbidden.zip"));
+
+	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guest, "native-share", digest, archive));
+	const auto staged = LanModPackageStage::stageVerifiedArchive(guest, "native-share", digest);
+	ASSERT_TRUE(staged);
+	EXPECT_TRUE(fs::is_regular_file(*staged / "Mods" / "units" / "mod.json"));
+	EXPECT_FALSE(fs::exists(guest / "Mods" / "native-share"));
+	EXPECT_TRUE(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share"}, host, cancelled).empty());
+	EXPECT_EQ(ModVerificationInfo::buildHostArchiveManifest(mods, host).at("native-share").sha256, digest);
+	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
 }
 
 TEST(LanModSyncTest, HostStagedArchiveManifestFeedsGuestVerifiedCachePreflight)

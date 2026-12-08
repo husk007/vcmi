@@ -29,6 +29,9 @@
 #include "../lib/modding/CModHandler.h"
 #include "../lib/modding/ModDescription.h"
 #include "../lib/modding/ModIncompatibility.h"
+#include "../lib/modding/LanHostModPublisher.h"
+#include "../lib/CConfigHandler.h"
+#include "../lib/VCMIDirs.h"
 #include "../lib/rmg/CMapGenOptions.h"
 #include "../lib/serializer/CMemorySerializer.h"
 #include "../lib/serializer/GameConnection.h"
@@ -90,6 +93,9 @@ CVCMIServer::CVCMIServer(uint16_t port, bool runByClient)
 
 CVCMIServer::~CVCMIServer()
 {
+	cancelLanPublication = true;
+	if(lanPublicationThread.joinable())
+		lanPublicationThread.join();
 	stopDiscoveryListener();
 }
 
@@ -119,6 +125,28 @@ uint16_t CVCMIServer::startAcceptingIncomingConnections(bool listenForConnection
 		if(state == EServerState::LOBBY)
 			startDiscoveryListener();
 		logNetwork->info("Listening for connections at port %d", port);
+		// Native publication is opt-in per installed root, including on Android hosts.
+		// Existing explicit ZIP shares remain untouched, and guests can refresh while packing runs.
+		const auto configured = settings["server"]["lanShareApprovedRoots"].convertTo<std::vector<std::string>>();
+		if(!configured.empty() && LIBRARY && LIBRARY->modh && !lanPublicationThread.joinable())
+		{
+			ModCompatibilityInfo activeMods;
+			for(const auto & id : LIBRARY->modh->getActiveMods())
+				activeMods.emplace(id, LIBRARY->modh->getModInfo(id).getVerificationInfo());
+			const std::set<TModID> approved(configured.begin(), configured.end());
+			const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
+			lanPublicationThread = std::thread([this, activeMods = std::move(activeMods), approved, userData]()
+			{
+				try
+				{
+					LanHostModPublisher::publishApprovedMissingRoots(activeMods, approved, userData, cancelLanPublication);
+				}
+				catch(const std::exception & e)
+				{
+					logNetwork->warn("LAN native publication failed: %s", e.what());
+				}
+			});
+		}
 		return port;
 	}
 	else

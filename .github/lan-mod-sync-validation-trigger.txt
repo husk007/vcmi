@@ -1,2 +1,2 @@
-Checkpoint after fa42aa582e0ad7659642920bdc044343bffa1941: validate installed-only lobby resolver preflight before offering Join or writing a temporary preset; exercise against a real host manifest and preserve personal settings on rejection.
+Checkpoint after 7e1cfb424acd5483020136629c3eb6e6a8a868fa: validate production installed-only repeat join and native host publication of explicitly approved missing gameplay root ZIPs, including verified guest staging and persistent digest reuse.
 Full-CTest: no

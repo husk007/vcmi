@@ -15,7 +15,9 @@
 #include "../lib/StartInfo.h"
 #include "../lib/modding/LanHostArchiveTransfer.h"
 
+#include <atomic>
 #include <map>
+#include <thread>
 
 class CMapInfo;
 
@@ -55,6 +57,8 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 	uint16_t port;
 	bool runByClient;
 	bool listeningForConnections = false;
+	std::atomic<bool> cancelLanPublication{false};
+	std::thread lanPublicationThread;
 
 	std::shared_ptr<IServerDiscoveryListener> discoveryListener;
 	std::shared_ptr<IServerDiscoveryListener> directDiscoveryListener;
