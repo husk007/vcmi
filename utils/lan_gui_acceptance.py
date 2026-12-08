@@ -827,7 +827,12 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "with loss-active. Drop LAN traffic between the test peers externally while keeping both apps\n"
         "running and ADB reachable; do not force-stop the host. Allow over three minutes, then use\n"
         "loss-restored normally. It requires a new native timeout log from the old guest PID,\n"
-        "in addition to the automatic relaunch, exact preset and cache checks.\n",
+        "in addition to the automatic relaunch, exact preset and cache checks.\n"
+        "For a separate guest crash test, start another fresh match with the same cache, then\n"
+        "use --capture-android crash-active --interrupt-android-guest. This force-stops only\n"
+        "the isolated guest package. Open that game normally (do not change mod settings),\n"
+        "wait for native initialization, and capture crash-restored. It verifies the new PID,\n"
+        "exact original preset, loaded personal mods, unchanged private files and cached ZIP.\n",
         encoding="utf-8")
     return evidence
 
@@ -901,8 +906,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if require_receive_timeout and phase != "loss-active":
         raise ValueError("receive-timeout requirement must be selected at loss-active")
     if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat",
-                     "loss-active", "loss-restored"):
+                     "loss-active", "loss-restored", "crash-active", "crash-restored"):
         raise ValueError("invalid Android capture phase")
+    active_phase = phase in ("loss-active", "crash-active")
+    restored_phase = phase in ("loss-restored", "crash-restored")
     result_phase = phase.endswith("-result")
     round_name = phase.removesuffix("-result")
     if not host_serial or not guest_serial or host_serial == guest_serial:
@@ -925,10 +932,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if phase != "baseline":
         if json.loads((baseline / "devices.json").read_text(encoding="utf-8")) != identity:
             raise ValueError("use the same devices and fixture for every capture")
-        if phase.startswith("loss-") and not (workspace / "repeat").is_dir():
-            raise ValueError("complete both normal rounds before the connection-loss scenario")
-        if phase == "loss-restored" and not (workspace / "loss-active").is_dir():
-            raise ValueError("capture the active LAN match before interrupting the host")
+        if (active_phase or restored_phase) and not (workspace / "repeat").is_dir():
+            raise ValueError("complete both normal rounds before the interruption scenario")
+        if restored_phase and not (workspace / phase.replace("-restored", "-active")).is_dir():
+            raise ValueError("capture the active LAN match before interrupting a peer")
+        if phase.startswith("crash-"):
+            if not json.loads((workspace / "repeat/evidence.json").read_text(
+                    encoding="utf-8")).get("both_rounds_result_screens_verified"):
+                raise ValueError("guest crash requires both completed match result captures")
         if round_name == "repeat" and not first.is_dir():
             raise ValueError("capture the first match before the repeat match")
         if result_phase and (workspace / round_name).exists():
@@ -1007,7 +1018,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         settings_path = guest / "config/modSettings.json"
         pull(guest_serial, "config/modSettings.json", settings_path)
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        if phase == "loss-active":
+        if active_phase:
             session = settings.get("lanSession")
             original = json.loads((baseline / "guest/config/modSettings.json").read_text(encoding="utf-8"))
             active = settings["presets"][settings["activePreset"]]
@@ -1049,7 +1060,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             evidence = {"phase": phase, "fresh_cache": True}
         else:
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
-            if phase != "loss-active" and any(settings[key] != original[key] for key in ("activePreset", "presets")):
+            if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):
                 raise ValueError("guest personal preset was not fully restored")
             archive = guest / cache_relative
             pull(guest_serial, cache_relative, archive)
@@ -1057,7 +1068,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 actual = hashlib.file_digest(source, "sha256").hexdigest()
             if actual != digest or archive.stat().st_size != size:
                 raise ValueError("guest cache does not match the fixture SHA-256 and size")
-            if phase == "loss-active":
+            if active_phase:
                 colors = []
                 for serial, role in ((host_serial, "host"), (guest_serial, "guest")):
                     log = stage / (role + ".log")
@@ -1085,8 +1096,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     if guest_process() != guest_pid:
                         raise ValueError("guest game process changed during active-match capture")
                     evidence["require_receive_timeout"] = True
-            elif phase == "loss-restored":
-                active = workspace / "loss-active"
+            elif restored_phase:
+                active = workspace / phase.replace("-restored", "-active")
                 previous = json.loads((active / "evidence.json").read_text(encoding="utf-8"))
                 old_pid = previous["guest_game_pid"]
                 new_pid = guest_process()
@@ -1094,7 +1105,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     raise ValueError("guest game process has not restarted")
                 before = (active / "guest-relaunch.log").read_text(encoding="utf-8")
                 after = relaunch_log()
-                if relaunch_events(after, old_pid) <= relaunch_events(before, old_pid):
+                if phase == "crash-restored":
+                    receipt = json.loads((workspace / "controlled-guest-crash.json").read_text(encoding="utf-8"))
+                    if (receipt.get("guest_game_pid_before_force_stop") != old_pid
+                            or receipt.get("isolated_guest_force_stopped") is not True):
+                        raise ValueError("missing controlled guest force-stop evidence")
+                    if relaunch_events(after, old_pid) > relaunch_events(before, old_pid):
+                        raise ValueError("guest performed a graceful relaunch instead of crash recovery")
+                elif relaunch_events(after, old_pid) <= relaunch_events(before, old_pid):
                     raise ValueError("missing fresh Android personal-preset relaunch event for the old game PID")
                 (stage / "guest-relaunch.log").write_text(after, encoding="utf-8")
                 pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
@@ -1105,8 +1123,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                             "sha256": actual, "bytes": size,
                             "prior_active_match_captured": True,
                             "old_guest_game_pid": old_pid, "guest_game_pid": new_pid,
-                            "personal_relaunch_helper_observed": True,
+                            "personal_relaunch_helper_observed": phase == "loss-restored",
                             "personal_client_initialized": True}
+                if phase == "crash-restored":
+                    evidence["controlled_guest_crash_recovered"] = True
                 if previous.get("require_receive_timeout"):
                     before_network = (active / "guest-network.log").read_text(encoding="utf-8")
                     after_network = network_log(old_pid)
@@ -1191,6 +1211,30 @@ def interrupt_android_host(workspace: Path, expected_file: Path,
         return evidence
     raise ValueError(f"guest did not demonstrate automatic recovery within {timeout}s: {last_error}; "
                      "preserve logs and use loss-restored to capture a late recovery")
+
+
+def interrupt_android_guest(workspace: Path, expected_file: Path,
+                            host_serial: str, guest_serial: str) -> dict:
+    """Force-stop only the isolated guest during a live match; restart it manually."""
+    package = "is.xyz.vcmi.lanacceptance"
+
+    def adb(serial, *args):
+        return subprocess.run(["adb", "-s", serial, *args], check=True,
+                              capture_output=True, text=True, timeout=30).stdout.strip()
+
+    active = capture_android_evidence("crash-active", workspace, expected_file,
+                                      host_serial, guest_serial)
+    guest_pid = adb(guest_serial, "shell", "pidof", package)
+    if guest_pid != str(active["guest_game_pid"]):
+        raise ValueError("guest process changed before the force-stop")
+    adb(guest_serial, "shell", "am", "force-stop", package)
+    if adb(guest_serial, "shell", f"if pidof {package} >/dev/null; then echo running; else echo stopped; fi") != "stopped":
+        raise ValueError("isolated Android guest did not stop")
+    evidence = {"guest_game_pid_before_force_stop": int(guest_pid),
+                "isolated_guest_force_stopped": True}
+    (workspace.expanduser().resolve() / "controlled-guest-crash.json").write_text(
+        json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+    return evidence
 
 
 def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, workspace: Path) -> Path:
@@ -1423,10 +1467,12 @@ def main() -> int:
                         help="generate new host/guest test overlays without original game assets")
     parser.add_argument("--capture-android",
                         choices=("baseline", "first-result", "first", "repeat-result", "repeat",
-                                 "loss-active", "loss-restored"),
+                                 "loss-active", "loss-restored", "crash-active", "crash-restored"),
                         help="collect fixture evidence and optional live result screens from two ADB devices")
     parser.add_argument("--interrupt-android-host", action="store_true",
                         help="with loss-active, explicitly force-stop the isolated host and verify automatic guest recovery")
+    parser.add_argument("--interrupt-android-guest", action="store_true",
+                        help="with crash-active, explicitly force-stop only the isolated guest during gameplay")
     parser.add_argument("--require-android-receive-timeout", action="store_true",
                         help="with loss-active, require a fresh native receive timeout at loss-restored")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
@@ -1472,6 +1518,10 @@ def main() -> int:
                 or args.first_join_host is not None or args.first_join_port is not None
                 or args.manual_round == "first"):
             parser.error("--repeat-join-host and --repeat-join-port require a restored desktop guest launch")
+    if args.interrupt_android_guest and args.capture_android != "crash-active":
+        parser.error("--interrupt-android-guest requires --capture-android crash-active")
+    if args.capture_android == "crash-active" and not args.interrupt_android_guest:
+        parser.error("crash-active requires explicit --interrupt-android-guest")
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
     if args.require_android_receive_timeout and (args.capture_android != "loss-active"
@@ -1508,7 +1558,10 @@ def main() -> int:
                 args.first_host_log, args.repeat_host_log, args.prepare_android_fixture)):
             parser.error("--capture-android is a separate read-only device mode")
         try:
-            if args.interrupt_android_host:
+            if args.interrupt_android_guest:
+                evidence = interrupt_android_guest(args.workspace, args.fixture_expected,
+                                                   args.host_serial, args.guest_serial)
+            elif args.interrupt_android_host:
                 evidence = interrupt_android_host(args.workspace, args.fixture_expected,
                                                   args.host_serial, args.guest_serial, args.timeout)
             else:
@@ -1517,7 +1570,11 @@ def main() -> int:
                                                     args.guest_serial,
                                                     require_receive_timeout=args.require_android_receive_timeout)
             print(json.dumps(evidence, indent=2))
-            if args.interrupt_android_host:
+            if args.interrupt_android_guest:
+                print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
+            elif args.capture_android == "crash-restored":
+                print("Guest crash recovery, personal runtime mods and persistent cache verified.")
+            elif args.interrupt_android_host:
                 print("Controlled host interruption and automatic guest recovery verified.")
             elif args.capture_android == "loss-active":
                 print("Active LAN preset and unfinished third match recorded. Interrupt the host now.")

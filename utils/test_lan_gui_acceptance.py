@@ -24,7 +24,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence,
-                                      interrupt_android_host, ANDROID_ACCEPTANCE_DATA,
+                                      interrupt_android_host, interrupt_android_guest, ANDROID_ACCEPTANCE_DATA,
                                       run_manual, verify_installed_only_guest)
 
 PUBLISHER = Path(__file__).with_name("lan_mod_share.py")
@@ -940,6 +940,25 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(restored["personal_relaunch_helper_observed"])
             self.assertTrue(restored["personal_client_initialized"])
             self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (101, 102))
+            # A separate match with the same cached archive is interrupted by a guest crash.
+            settings_path.write_text(json.dumps(temporary))
+            host_log.write_text(offer + "Player red will be lead by human\n")
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+            self.assertEqual(capture("crash-active")["guest_game_pid"], 102)
+            settings_path.write_text(original)
+            guest_pid = "103"
+            guest_log.write_text(guest_personal_log)
+            receipt = workspace / "controlled-guest-crash.json"
+            receipt.write_text(json.dumps({"guest_game_pid_before_force_stop": 999,
+                                           "isolated_guest_force_stopped": True}))
+            with self.assertRaisesRegex(ValueError, "missing controlled guest"):
+                capture("crash-restored")
+            receipt.write_text(json.dumps({"guest_game_pid_before_force_stop": 102,
+                                           "isolated_guest_force_stopped": True}))
+            restored = capture("crash-restored")
+            self.assertTrue(restored["controlled_guest_crash_recovered"])
+            self.assertFalse(restored["personal_relaunch_helper_observed"])
+            self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (102, 103))
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
         self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
                             for path in pulled))
@@ -973,6 +992,23 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertEqual([call.args[0] for call in capture.call_args_list],
                              ["loss-active", "loss-restored", "loss-restored"])
             self.assertEqual(json.loads((workspace / "controlled-host-loss.json").read_text()), evidence)
+
+    def test_controlled_android_guest_crash_stops_only_guest(self):
+        workspace = self.base / "guest-crash"
+        workspace.mkdir()
+        expected = self.base / "expected.json"
+        package = "is.xyz.vcmi.lanacceptance"
+        with patch("utils.lan_gui_acceptance.capture_android_evidence",
+                   return_value={"guest_game_pid": 101}) as capture, \
+                patch("utils.lan_gui_acceptance.subprocess.run") as adb:
+            adb.side_effect = [subprocess.CompletedProcess([], 0, stdout=value)
+                               for value in ("101", "", "stopped")]
+            evidence = interrupt_android_guest(workspace, expected, "host", "guest")
+            capture.assert_called_once_with("crash-active", workspace, expected, "host", "guest")
+            self.assertEqual(adb.call_args_list[1].args[0],
+                             ["adb", "-s", "guest", "shell", "am", "force-stop", package])
+            self.assertTrue(all(call.args[0][2] == "guest" for call in adb.call_args_list))
+            self.assertEqual(json.loads((workspace / "controlled-guest-crash.json").read_text()), evidence)
 
     def test_controlled_android_loss_rejects_changed_guest_before_stopping_host(self):
         with patch("utils.lan_gui_acceptance.capture_android_evidence",
