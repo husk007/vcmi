@@ -1,2 +1,2 @@
-Checkpoint after 2eb1729d84343702edb91b9f82a2ea19d7a1f9e2: validate production cancellation before preset restore and same-profile explicit rejoin regression; run broader CTest release gate for M0.
-Full-CTest: yes
+Checkpoint after 6afd2d5866ab90a2c190d1211baf60b5a37940cc: compile host lobby preflight and execute LanModSyncTest.HostPreflightReportsUnpublishedGameplayRootsBeforeGuestsJoin plus the existing LAN regression suite.
+Full-CTest: no
