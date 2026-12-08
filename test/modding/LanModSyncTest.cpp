@@ -5579,6 +5579,48 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_FALSE(error) << "Could not restore CI host's original mod ZIP: " << error.message();
 					fs::remove(replacement, error);
 				});
+				// Withdrawing a share must appear in a fresh guest preview even
+				// when the guest has already cached the previously offered bytes.
+				fs::rename(share, replacement);
+				PreviewGuest withdrawnPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(withdrawnPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(withdrawnPreview.error.empty()) << withdrawnPreview.error;
+				const auto * withdrawnLobby = dynamic_cast<LobbyModSyncPreview *>(withdrawnPreview.response.get());
+				ASSERT_NE(withdrawnLobby, nullptr);
+				ASSERT_TRUE(withdrawnLobby->mods.contains(requiredMod));
+				EXPECT_FALSE(withdrawnLobby->archives.contains(requiredMod));
+				ASSERT_TRUE(withdrawnLobby->archives.contains(secondMod));
+				const auto withdrawnAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+					bothMissing, withdrawnLobby->archives, guestDataPaths.front());
+				EXPECT_EQ(withdrawnAvailability.at(requiredMod), LanArchivePreviewState::UNAVAILABLE);
+				EXPECT_EQ(withdrawnAvailability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				EXPECT_FALSE(ModVerificationInfo::canPrepareMissingHostArchives(bothMissing, withdrawnAvailability, {}));
+				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guestDataPaths.front(), requiredMod, archive.sha256));
+				withdrawnPreview.connection->close();
+
+				// Republishing the identical package needs only a fresh preview;
+				// neither cached archive should require another download.
+				fs::rename(replacement, share);
+				PreviewGuest republishedPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(republishedPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(republishedPreview.error.empty()) << republishedPreview.error;
+				const auto * republishedLobby = dynamic_cast<LobbyModSyncPreview *>(republishedPreview.response.get());
+				ASSERT_NE(republishedLobby, nullptr);
+				EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(republishedLobby->mods, republishedLobby->archives),
+					approvedJoinFingerprint);
+				const auto republishedAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+					bothMissing, republishedLobby->archives, guestDataPaths.front());
+				EXPECT_EQ(republishedAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				EXPECT_EQ(republishedAvailability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				EXPECT_TRUE(ModVerificationInfo::canPrepareMissingHostArchives(bothMissing, republishedAvailability, {}));
+				EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(republishedAvailability, republishedLobby->archives), 0U);
+				republishedPreview.connection->close();
+				RecordProperty("withdrawnAndRepublishedHostShare", "passed");
+
 				ASSERT_TRUE(fs::copy_file(share, replacement));
 				zipFile zip = zipOpen(replacement.string().c_str(), APPEND_STATUS_ADDINZIP);
 				ASSERT_NE(zip, nullptr);

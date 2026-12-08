@@ -150,7 +150,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	const auto localPlan = lanPreview ? ModVerificationInfo::buildInstalledOnlyPlan(modStatuses) : std::nullopt;
 	// Rehash each required root at most once, even when several missing submods
 	// refer to the same host package. Reuse this result for cards and totals.
-	const LanArchivePreview archiveAvailability = lanPreview && !hostArchives.empty()
+	const LanArchivePreview archiveAvailability = lanPreview
 		? ModVerificationInfo::inspectHostArchiveAvailability(modStatuses, hostArchives,
 			std::filesystem::path(VCMIDirs::get().userDataPath().native()))
 		: LanArchivePreview{};
@@ -216,6 +216,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 					modInfo.archiveStatusTextId = "vcmi.lobby.preview.lanArchiveCached";
 				else if(found->second == LanArchivePreviewState::OFFERED_BY_HOST)
 					modInfo.archiveStatusTextId = "vcmi.lobby.preview.lanArchiveOffered";
+				else if(modEntry.second == ModVerificationStatus::NOT_INSTALLED)
+					modInfo.archiveStatusTextId = "vcmi.lobby.preview.lanArchiveUnavailable";
 			}
 		}
 		if (modEntry.second == ModVerificationStatus::EXCESSIVE)

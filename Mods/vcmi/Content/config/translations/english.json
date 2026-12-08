@@ -937,6 +937,7 @@
 	"vcmi.lobby.preview.lanConnectionRefreshOffer": "Could not connect to the LAN host. Refresh the lobby and try again?",
 	"vcmi.lobby.preview.lanArchiveCached": "cached",
 	"vcmi.lobby.preview.lanArchiveOffered": "on host",
+	"vcmi.lobby.preview.lanArchiveUnavailable": "not offered",
 	"vcmi.lobby.preview.lanActionDisable": "disable for LAN",
 	"vcmi.lobby.preview.lanActionEnable": "enable for LAN",
 	"vcmi.lobby.preview.lanActionUseCache": "activate from verified cache",
