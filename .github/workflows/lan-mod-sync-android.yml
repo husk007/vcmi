@@ -226,6 +226,17 @@ jobs:
           because Android logs its in-process server to cache/VCMI_Client_log.txt.
           The collector reads only fixture files, settings, the expected cache ZIP
           and the host log. It never pulls Data/ or changes either phone.
+          For a separate first-download interruption scenario, start a new baseline
+          with an empty guest cache. During the first unfinished game capture
+          first-loss-active (the full initial archive payload must be recorded).
+          To test a silent connection loss, add --require-android-receive-timeout
+          to that capture, then disconnect the host network without force-stopping
+          either app. Wait for the guest to restore and restart, then capture
+          first-loss-restored. Restart the host, rejoin the same map with the same
+          guest profile and cached ZIP, and play to the result screens. Capture
+          first-loss-rejoin-result, then first-loss-rejoin after restoration.
+          The same ADB arguments apply to all phases. This separate scenario does
+          not replace the two normal completed rounds or the guest crash test.
           Do not reset the guest cache between matches. A successful evidence
           check with all five phases verifies recorded match results, preset restoration
           and archive byte totals; process restarts must still be observed separately.

@@ -927,6 +927,68 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first", "guest-device", "host-device")
             cached.parent.mkdir(parents=True)
             shutil.copyfile(host / "lan-mod-shares" / (root + ".zip"), cached)
+            # Independently exercise a first-download loss before either normal result screen.
+            early = self.base / "android-first-loss"
+            shutil.copytree(workspace / "baseline", early / "baseline")
+
+            def capture_early(phase, **kwargs):
+                return capture_android_evidence(phase, early, expected_file,
+                                                "host-device", "guest-device", **kwargs)
+
+            settings_path = guest / "config/modSettings.json"
+            original = settings_path.read_text()
+            temporary = json.loads(original)
+            temporary["activePreset"] = "__vcmi_lan_session"
+            temporary["presets"]["__vcmi_lan_session"] = {
+                "mods": ["vcmi", "lan-ci-fixture", root],
+                "settings": {root: {"units": True}}}
+            temporary["lanSession"] = {"originalPresetName": json.loads(original)["activePreset"]}
+            settings_path.write_text(json.dumps(temporary))
+            host_log.write_text(offer + "Player red will be lead by human\n")
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+            with self.assertRaisesRegex(ValueError, "full initial archive payload"):
+                capture_early("first-loss-active")
+            host_log.write_text(first_payload + "Player red will be lead by human\n")
+            with self.assertRaisesRegex(ValueError, "before rejoining"):
+                capture_early("first-loss-rejoin-result")
+            active = capture_early("first-loss-active", require_receive_timeout=True)
+            self.assertEqual(active["host_payload_bytes"], expected["bytes"])
+            self.assertTrue(active["temporary_preset_active"])
+            with self.assertRaisesRegex(ValueError, "temporary LAN session"):
+                capture_early("first-loss-restored")
+            settings_path.write_text(original)
+            guest_log.write_text(guest_personal_log)
+            guest_pid = "102"
+            helper_log = "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
+            with self.assertRaisesRegex(ValueError, "missing fresh TCP receive inactivity"):
+                capture_early("first-loss-restored")
+            network_log = "12-05 08:05:00.000 101 103 W VCMI-network: " + timeout_marker + "\n"
+            restored = capture_early("first-loss-restored")
+            self.assertTrue(restored["receive_timeout_observed"])
+            self.assertTrue(restored["personal_relaunch_helper_observed"])
+            self.assertTrue(restored["preset_restored"])
+            with self.assertRaisesRegex(ValueError, "match result before restoration"):
+                capture_early("first-loss-rejoin")
+            host_log.write_text(first_payload + host_result)
+            guest_log.write_text(guest_result)
+            with self.assertRaisesRegex(ValueError, "requires 0 host payload bytes"):
+                capture_early("first-loss-rejoin-result")
+            host_log.write_text(offer + host_result)
+            self.assertEqual(capture_early("first-loss-rejoin-result")["host_payload_bytes"], 0)
+            guest_log.write_text(guest_personal_log)
+            rejoined = capture_early("first-loss-rejoin")
+            self.assertTrue(rejoined["first_download_loss_rejoin_verified"])
+            self.assertEqual(rejoined["first_host_payload_bytes"], expected["bytes"])
+            self.assertEqual(rejoined["repeat_host_payload_bytes"], 0)
+            self.assertTrue(rejoined["guest_personal_mods_loaded"])
+            self.assertTrue(rejoined["preset_restored"])
+            self.assertEqual(rejoined["client_match_results"]["guest"]["result"], "defeat")
+            self.assertNotIn("both_rounds_result_screens_verified", rejoined)
+            with self.assertRaisesRegex(ValueError, "continue the first-download loss scenario"):
+                capture_early("first")
+            guest_pid = "101"
+            helper_log = network_log = ""
+
             host_log.write_text(first_payload + host_result)
             guest_log.write_text(guest_result.replace("defeat", "victory"))
             with self.assertRaisesRegex(ValueError, "complementary results"):

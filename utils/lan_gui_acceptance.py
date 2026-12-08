@@ -937,13 +937,17 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str,
                              require_receive_timeout: bool = False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
-    if require_receive_timeout and phase != "loss-active":
-        raise ValueError("receive-timeout requirement must be selected at loss-active")
+    if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
+        raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
     if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat",
-                     "loss-active", "loss-restored", "crash-active", "crash-restored"):
+                     "loss-active", "loss-restored", "crash-active", "crash-restored",
+                     "first-loss-active", "first-loss-restored",
+                     "first-loss-rejoin-result", "first-loss-rejoin"):
         raise ValueError("invalid Android capture phase")
-    active_phase = phase in ("loss-active", "crash-active")
-    restored_phase = phase in ("loss-restored", "crash-restored")
+    initial_path = phase.startswith("first-loss-")
+    initial_loss = phase in ("first-loss-active", "first-loss-restored")
+    active_phase = phase in ("loss-active", "crash-active", "first-loss-active")
+    restored_phase = phase in ("loss-restored", "crash-restored", "first-loss-restored")
     result_phase = phase.endswith("-result")
     round_name = phase.removesuffix("-result")
     if not host_serial or not guest_serial or host_serial == guest_serial:
@@ -968,7 +972,16 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         baseline_identity = json.loads((baseline / "devices.json").read_text(encoding="utf-8"))
         if any(baseline_identity.get(key) != value for key, value in identity.items()):
             raise ValueError("use the same devices and fixture for every capture")
-        if (active_phase or restored_phase) and not (workspace / "repeat").is_dir():
+        if initial_path:
+            if any((workspace / name).exists() for name in ("first-result", "first", "repeat-result", "repeat")):
+                raise ValueError("first-download loss requires a separate baseline before any completed match")
+            if not initial_loss and not (workspace / "first-loss-restored").is_dir():
+                raise ValueError("record the first-download loss restoration before rejoining")
+            if phase == "first-loss-rejoin" and not (workspace / "first-loss-rejoin-result").is_dir():
+                raise ValueError("capture the recovered guest's match result before restoration")
+        elif (workspace / "first-loss-active").exists():
+            raise ValueError("continue the first-download loss scenario or start a new baseline")
+        if (active_phase or restored_phase) and not initial_loss and not (workspace / "repeat").is_dir():
             raise ValueError("complete both normal rounds before the interruption scenario")
         if restored_phase and not (workspace / phase.replace("-restored", "-active")).is_dir():
             raise ValueError("capture the active LAN match before interrupting a peer")
@@ -1134,19 +1147,25 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     content = log.read_text(encoding="utf-8", errors="replace")
                     humans = re.findall(r"Player ([^\r\n]+?) will be lead by human\b", content)
                     if len(humans) != 1 or "Scenario result screen opened:" in content:
+                        if initial_loss:
+                            raise ValueError("capture an unfinished first match before the interruption")
                         raise ValueError("capture an unfinished third match after restarting the host and guest")
                     colors.append(humans[0])
                 if colors[0] == colors[1]:
                     raise ValueError("connection-loss match requires distinct human colors")
                 verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
-                if read_host_payload_bytes(stage / "host.log", digest, root) != 0:
+                transferred = read_host_payload_bytes(stage / "host.log", digest, root)
+                if initial_loss:
+                    if transferred != size:
+                        raise ValueError("first-download loss requires the full initial archive payload")
+                elif transferred != 0:
                     raise ValueError("connection-loss match must reuse the verified archive")
                 guest_pid = guest_process()
                 before = relaunch_log()
                 (stage / "guest-relaunch.log").write_text(before, encoding="utf-8")
                 evidence = {"phase": phase, "temporary_preset_active": True,
                             "host_color": colors[0], "guest_color": colors[1],
-                            "host_payload_bytes": 0, "sha256": actual, "bytes": size,
+                            "host_payload_bytes": transferred, "sha256": actual, "bytes": size,
                             "guest_game_pid": guest_pid}
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
@@ -1181,7 +1200,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                             "sha256": actual, "bytes": size,
                             "prior_active_match_captured": True,
                             "old_guest_game_pid": old_pid, "guest_game_pid": new_pid,
-                            "personal_relaunch_helper_observed": phase == "loss-restored",
+                            "personal_relaunch_helper_observed": phase != "crash-restored",
                             "personal_client_initialized": True}
                 if phase == "crash-restored":
                     evidence["controlled_guest_crash_recovered"] = True
@@ -1213,6 +1232,15 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=True)
             evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size,
                         "result_screens_captured": match is not None, "guest_personal_mods_loaded": True}
+            if phase == "first-loss-rejoin":
+                initial = json.loads((workspace / "first-loss-active/evidence.json").read_text(encoding="utf-8"))
+                repeat_bytes = read_host_payload_bytes(stage / "host.log", digest, root)
+                if initial.get("host_payload_bytes") != size or repeat_bytes != 0:
+                    raise ValueError("recovery rejoin requires one full download followed by zero payload")
+                evidence.update({"first_download_loss_rejoin_verified": True,
+                                 "first_host_payload_bytes": size,
+                                 "repeat_host_payload_bytes": repeat_bytes,
+                                 "client_match_results": match})
             if phase == "repeat":
                 evidence.update(verify_android_evidence(
                     guest, baseline_settings, first / "guest/config/modSettings.json",
@@ -1533,14 +1561,16 @@ def main() -> int:
                         help="generate new host/guest test overlays without original game assets")
     parser.add_argument("--capture-android",
                         choices=("baseline", "first-result", "first", "repeat-result", "repeat",
-                                 "loss-active", "loss-restored", "crash-active", "crash-restored"),
+                                 "loss-active", "loss-restored", "crash-active", "crash-restored",
+                                 "first-loss-active", "first-loss-restored",
+                                 "first-loss-rejoin-result", "first-loss-rejoin"),
                         help="collect fixture evidence and optional live result screens from two ADB devices")
     parser.add_argument("--interrupt-android-host", action="store_true",
                         help="with loss-active, explicitly force-stop the isolated host and verify automatic guest recovery")
     parser.add_argument("--interrupt-android-guest", action="store_true",
                         help="with crash-active, explicitly force-stop only the isolated guest during gameplay")
     parser.add_argument("--require-android-receive-timeout", action="store_true",
-                        help="with loss-active, require a fresh native receive timeout at loss-restored")
+                        help="with loss-active or first-loss-active, require a fresh native receive timeout at restoration")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
@@ -1590,9 +1620,9 @@ def main() -> int:
         parser.error("crash-active requires explicit --interrupt-android-guest")
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
-    if args.require_android_receive_timeout and (args.capture_android != "loss-active"
+    if args.require_android_receive_timeout and (args.capture_android not in ("loss-active", "first-loss-active")
                                                  or args.interrupt_android_host):
-        parser.error("--require-android-receive-timeout requires loss-active without force-stop")
+        parser.error("--require-android-receive-timeout requires loss-active or first-loss-active without force-stop")
     if (args.fresh_match or args.drop_host) and args.silent_host:
         parser.error("--fresh-match and --drop-host cannot be combined with --silent-host")
     if args.silent_host and args.start_map:
@@ -1644,8 +1674,12 @@ def main() -> int:
                 print("Controlled host interruption and automatic guest recovery verified.")
             elif args.capture_android == "loss-active":
                 print("Active LAN preset and unfinished third match recorded. Interrupt the host now.")
-            elif args.capture_android == "loss-restored":
+            elif args.capture_android == "first-loss-active":
+                print("First-download match and full host payload recorded. Interrupt the host now.")
+            elif args.capture_android in ("loss-restored", "first-loss-restored"):
                 print("Original guest preset and cached archive verified after the active-match capture.")
+            elif args.capture_android == "first-loss-rejoin" and evidence.get("first_download_loss_rejoin_verified"):
+                print("First-download loss recovery, completed rejoin match, zero repeat payload and restored guest verified.")
             elif evidence.get("both_rounds_result_screens_verified"):
                 print("Both rounds' client result screens, restoration and archive byte totals verified.")
             else:

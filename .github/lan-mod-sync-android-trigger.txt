@@ -1,1 +1,1 @@
-Checkpoint after 3954ad24d66b7a8147c623940e25ca35c6cb5912: Linux CI #48023546602 passed 113 LAN tests; build updated ARM64 APK with bounded DNS/TCP connect, immediate retry, pending preview/registration timeout and device-side APK identity verification.
+Checkpoint after ae4ec822c4828803e384f24e2abd4ef4996a57cd: Windows CI #48098086955 passed actual host/guest integration. Build current Android engine including immediate TCP cancellation and rollback-before-relaunch; include first-download interruption, restored profile and zero-payload completed rejoin evidence.
