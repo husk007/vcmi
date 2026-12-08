@@ -127,6 +127,8 @@ public:
 
 	/// Returns list of all mods active in current preset. Mod order is unspecified
 	TModList getActiveMods() const;
+	/// Apply the same LAN preset changes to a copy, without writing settings.
+	TModList previewInstalledOnlyLanMods(const ModSyncPlan & plan) const;
 
 	/// Returns list of currently active root mods (non-submod)
 	TModList getActiveRootMods() const;
@@ -215,6 +217,7 @@ public:
 	void deletePreset(const std::string & presetName);
 	void activatePreset(const std::string & presetName);
 	void beginLanSession();
+	bool canPrepareInstalledOnlyLanSession(const ModSyncPlan & plan, const ModCompatibilityInfo & hostMods) const;
 	void prepareInstalledOnlyLanSession(const ModSyncPlan & plan, const LanRejoinTarget & target, const ModCompatibilityInfo & hostMods);
 	void prepareLanSessionWithStagedMods(const ModSyncPlan & plan, const LanRejoinTarget & target, const ModArchiveHashes & staged);
 	std::optional<LanRejoinTarget> consumeLanRejoinTarget();

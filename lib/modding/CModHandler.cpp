@@ -74,6 +74,11 @@ ModListVerificationStatus CModHandler::verifyLanModList(const ModCompatibilityIn
 	return statuses;
 }
 
+bool CModHandler::canPrepareInstalledOnlyLanSession(const ModSyncPlan & plan, const ModCompatibilityInfo & hostMods) const
+{
+	return modManager->canPrepareInstalledOnlyLanSession(plan, hostMods);
+}
+
 bool CModHandler::prepareInstalledOnlyLanSession(const ModCompatibilityInfo & hostMods, const LanRejoinTarget & target)
 {
 	const auto statuses = verifyLanModList(hostMods);

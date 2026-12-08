@@ -6167,6 +6167,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		localOnly.activate.insert(stagedModId);
 	ASSERT_TRUE(localOnly.downloadOrUpdate.empty());
 	ASSERT_EQ(localOnly.activate.count(stagedModId), 1);
+	if(requiredMod)
+	{
+		// The real lobby now preflights its installed-only plan before offering Join.
+		EXPECT_TRUE(LIBRARY->modh->canPrepareInstalledOnlyLanSession(localOnly, syncedMods->mods));
+		auto impossibleHostMods = syncedMods->mods;
+		ModVerificationInfo missingDependency;
+		missingDependency.impactsGameplay = true;
+		impossibleHostMods.emplace("lan-ci-uninstalled-dependency", missingDependency);
+		EXPECT_FALSE(LIBRARY->modh->canPrepareInstalledOnlyLanSession(localOnly, impossibleHostMods));
+		ModsPresetState afterPreflight(true);
+		EXPECT_EQ(afterPreflight.getActivePreset(), personalName);
+		EXPECT_EQ(afterPreflight.exportCurrentPreset().toCompactString(), personalPreset);
+		EXPECT_EQ(afterPreflight.getAllPresets(), personalPresets);
+		EXPECT_EQ(afterPreflight.getActiveMods(), personalMods);
+	}
 	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};

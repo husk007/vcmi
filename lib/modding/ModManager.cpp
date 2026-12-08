@@ -828,9 +828,11 @@ void ModsPresetState::eraseModSetting(const TModID & modName, const TModID & set
 	currentPreset["settings"][modName].Struct().erase(settingName);
 }
 
-std::vector<TModID> ModsPresetState::getActiveMods() const
+static TModList activeModsFromPreset(const JsonNode & preset)
 {
-	TModList activeRootMods = getActiveRootMods();
+	auto activeRootMods = preset["mods"].convertTo<TModList>();
+	if(!vstd::contains(activeRootMods, ModScope::scopeBuiltin()))
+		activeRootMods.push_back(ModScope::scopeBuiltin());
 	TModList allActiveMods;
 
 	for(const auto & activeMod : activeRootMods)
@@ -838,7 +840,7 @@ std::vector<TModID> ModsPresetState::getActiveMods() const
 		assert(!vstd::contains(allActiveMods, activeMod));
 		allActiveMods.push_back(activeMod);
 
-		for(const auto & submod : getModSettings(activeMod))
+		for(const auto & submod : preset["settings"][activeMod].convertTo<std::map<TModID, bool>>())
 		{
 			if(submod.second)
 			{
@@ -848,6 +850,20 @@ std::vector<TModID> ModsPresetState::getActiveMods() const
 		}
 	}
 	return allActiveMods;
+}
+
+std::vector<TModID> ModsPresetState::getActiveMods() const
+{
+	return activeModsFromPreset(getActivePresetConfig());
+}
+
+TModList ModsPresetState::previewInstalledOnlyLanMods(const ModSyncPlan & plan) const
+{
+	JsonNode pending = modConfig;
+	LanModSessionState::begin(pending);
+	LanModSessionState::applyInstalledOnlyPlan(pending, plan);
+	const JsonNode & preview = pending;
+	return activeModsFromPreset(preview["presets"][LanModSessionState::temporaryPresetName()]);
 }
 
 void ModsPresetState::setValidatedChecksum(const TModID & modName, std::optional<uint32_t> value)
@@ -1460,22 +1476,25 @@ void ModManager::beginLanSession()
 	modsPreset->beginLanSession();
 }
 
-void ModManager::prepareInstalledOnlyLanSession(const ModSyncPlan & plan, const LanRejoinTarget & target, const ModCompatibilityInfo & hostMods)
+bool ModManager::canPrepareInstalledOnlyLanSession(const ModSyncPlan & plan, const ModCompatibilityInfo & hostMods) const
 {
-	modsPreset->prepareInstalledOnlyLanSession(plan, target);
 	try
 	{
-		// The startup resolver can drop mods with missing dependencies or conflicts.
-		// Check the staged preset before requesting a restart, while rollback is possible.
-		ModDependenciesResolver resolved(modsPreset->getActiveMods(), *modsStorage);
-		if(!plan.matchesResolvedHostMods(hostMods, resolved.getActiveMods()))
-			throw std::runtime_error("LAN temporary preset cannot resolve the host's gameplay mods");
+		ModDependenciesResolver resolved(modsPreset->previewInstalledOnlyLanMods(plan), *modsStorage);
+		return plan.matchesResolvedHostMods(hostMods, resolved.getActiveMods());
 	}
-	catch(...)
+	catch(const std::exception & e)
 	{
-		modsPreset->restoreLanSession();
-		throw;
+		logGlobal->warn("LAN installed-only preset preflight failed: %s", e.what());
+		return false;
 	}
+}
+
+void ModManager::prepareInstalledOnlyLanSession(const ModSyncPlan & plan, const LanRejoinTarget & target, const ModCompatibilityInfo & hostMods)
+{
+	if(!canPrepareInstalledOnlyLanSession(plan, hostMods))
+		throw std::runtime_error("LAN temporary preset cannot resolve the host's gameplay mods");
+	modsPreset->prepareInstalledOnlyLanSession(plan, target);
 }
 
 

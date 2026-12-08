@@ -89,6 +89,8 @@ public:
 	ModSyncPlan planLanModSync(const ModListVerificationStatus & statuses, const ModArchiveHashes & expectedSha256) const;
 	/// Start a recoverable temporary mod preset before applying LAN gameplay changes.
 	void beginLanSession();
+	/// Check the installed-only plan with the real resolver without changing the preset.
+	bool canPrepareInstalledOnlyLanSession(const ModSyncPlan & plan, const ModCompatibilityInfo & hostMods) const;
 	/// Persist an installed-only LAN preset and signal a controlled client restart.
 	bool prepareInstalledOnlyLanSession(const ModCompatibilityInfo & hostMods, const LanRejoinTarget & target);
 	/// Use previously approved, verified ZIP roots not yet installed; relaunch to mount them.

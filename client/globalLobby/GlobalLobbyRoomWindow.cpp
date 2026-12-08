@@ -156,6 +156,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		: LanArchivePreview{};
 	const auto installedMods = lanPreview ? LIBRARY->modh->getAllMods() : std::vector<TModID>{};
 	bool completeHostOffer = false;
+	bool installedOnlyResolutionFailed = false;
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
 	const auto roomError = getJoinRoomErrorMessage(roomDescription, {});
 	bool canPrepareArchives = roomError.empty();
@@ -170,7 +171,11 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	}
 	if(lanPreview)
 	{
-		installedOnlyLanJoinAllowed = roomError.empty() && localPlan && localPlan->requiresChanges();
+		if(roomError.empty() && localPlan && localPlan->requiresChanges())
+		{
+			installedOnlyLanJoinAllowed = LIBRARY->modh->canPrepareInstalledOnlyLanSession(*localPlan, roomDescription.modList);
+			installedOnlyResolutionFailed = !installedOnlyLanJoinAllowed;
+		}
 		if(canPrepareArchives && onDownloadCallback)
 			completeHostOffer = ModVerificationInfo::canPrepareMissingHostArchives(
 				modStatuses, archiveAvailability, installedMods);
@@ -330,6 +335,10 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			joinStatusText.appendTextID("vcmi.lobby.preview.lanLocalPlan");
 			joinStatusText.appendRawString("\n+" + std::to_string(localPlan->activate.size())
 				+ " / -" + std::to_string(localPlan->deactivate.size()));
+		}
+		else if(installedOnlyResolutionFailed)
+		{
+			joinStatusText.appendTextID("vcmi.lobby.preview.lanLocalResolutionFailed");
 		}
 		else if(allowCachedPreparation && cachedLanJoinAllowed)
 		{
