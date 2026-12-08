@@ -1,2 +1,2 @@
-84fd685507627bd8c0c5dbbe0c498fb777269b1f
-Validate live LAN group admission classification and archive preparation availability; mixed recovery gate remains mandatory.
+e15195bcc295d289592cd80f315caa88f990ed13
+Validate full-room preparation consent separation and GUI mixed guest private root/submod restoration; previous full Linux run #47937461549 passed.
