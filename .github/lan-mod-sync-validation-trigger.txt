@@ -1,2 +1,2 @@
-e15195bcc295d289592cd80f315caa88f990ed13
-Validate full-room preparation consent separation and GUI mixed guest private root/submod restoration; previous full Linux run #47937461549 passed.
+124c3a655a3c275afc81ea9e86123af008af1688
+Validate heartbeat-aware direct LAN host inactivity handling and host admission coverage; previous Linux run #47957043248 passed.
