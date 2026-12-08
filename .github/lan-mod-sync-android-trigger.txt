@@ -1,1 +1,1 @@
-Checkpoint after 5797b2d51df712b6933f11dcd0659bfc44932e41: build Android with Linux-tested direct LAN receive timeout (51fb15c), and validate the silent-peer device acceptance evidence.
+Checkpoint after c6ad0eead5ca240b4164659161356931041f7f89: build ARM64 acceptance APK with Linux/Android stalled TCP write timeout and verify actual guest host/personal mod loading in two device rounds.

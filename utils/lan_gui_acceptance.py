@@ -747,7 +747,19 @@ def prepare_android_fixture(workspace: Path) -> dict:
             "settings": {"lan-ci-extra": {"units": True}}
         }}
     }), encoding="utf-8")
-    write_guest_fixture(guest, guest / "config" / "modSettings.json")
+    guest_settings = guest / "config" / "modSettings.json"
+    write_guest_fixture(guest, guest_settings)
+    private_submod = guest / "Mods/lan-guest-private/Mods/units/mod.json"
+    private_submod.parent.mkdir(parents=True)
+    private_submod.write_text(json.dumps({
+        "name": "LAN guest personal units", "version": "1.0",
+        "author": "VCMI LAN integration tests", "modType": "Mechanics",
+        "keepDisabled": True, "settings": {}
+    }), encoding="utf-8")
+    personal = json.loads(guest_settings.read_text(encoding="utf-8"))
+    personal["presets"]["personal"]["settings"]["lan-guest-private"] = {"units": True}
+    personal["presets"]["alternate"]["settings"]["lan-guest-private"] = {"units": False}
+    guest_settings.write_text(json.dumps(personal), encoding="utf-8")
 
     # Publish only the missing root. The other root must be activated locally,
     # and the guest must begin without any cache or pre-staged archive.
@@ -783,6 +795,9 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "For full evidence use --capture-android baseline, first-result, first, repeat-result,\n"
         "repeat from a computer connected to both phones. Capture each -result while both\n"
         "result screens are open, before leaving the game and restoring the guest preset.\n"
+        "Wait for the guest's personal client initialization to finish before first/repeat.\n"
+        "The ADB collector checks actual loading of both host roots and the required submod,\n"
+        "then checks the personal root and its enabled submod load after each restart.\n"
         "The original three checkpoints or --android-data still check restoration and transfer\n"
         "but do not establish that both clients reached the end of both matches.\n"
         "After preserving both rounds' evidence, start another join. Interrupt the host\n"
@@ -862,6 +877,21 @@ def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
 
 
 ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/vcmi-data"
+
+
+def verify_android_guest_mod_loads(log: Path, *, personal: bool):
+    content = log.read_text(encoding="utf-8", errors="replace")
+    host_mods = {"lan-ci-fixture", "lan-ci-extra", "lan-ci-extra.units"}
+    private_mods = {"lan-guest-private", "lan-guest-private.units"}
+    loaded = set(re.findall(r"Loading mod: OK \(([^)]+)\)", content))
+    required, excluded = (private_mods, host_mods) if personal else (host_mods, private_mods)
+    if not required <= loaded or excluded & loaded:
+        raise ValueError(f"guest {'personal' if personal else 'host'} runtime mod load mismatch: "
+                         f"missing {sorted(required - loaded)}, unexpected {sorted(excluded & loaded)}")
+    if personal and ("Initialization of VCMI (together):" not in content
+                     or "Rejoining selected LAN host after mod preset relaunch" in content
+                     or re.search(r"Player [^\r\n]+? will be lead by human\b", content)):
+        raise ValueError("wait for a fresh personal-preset client initialization")
 
 
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
@@ -954,8 +984,9 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             required_bytes = size if round_name == "first" else 0
             if transferred != required_bytes:
                 raise ValueError(f"{phase} requires {required_bytes} host payload bytes; log shows {transferred}")
+            verify_android_guest_mod_loads(stage / "guest.log", personal=False)
             evidence = {"phase": phase, "client_match_results": match,
-                        "host_payload_bytes": transferred}
+                        "host_payload_bytes": transferred, "guest_host_mods_loaded": True}
             (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                                  encoding="utf-8")
             stage.rename(target)
@@ -996,7 +1027,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         (stage / "mods-inventory.txt").write_text(inventory, encoding="utf-8")
 
         fixture_files = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
-                         "Mods/lan-guest-private/mod.json")
+                         "Mods/lan-guest-private/mod.json",
+                         "Mods/lan-guest-private/Mods/units/mod.json")
         for relative in fixture_files:
             pull(guest_serial, relative, guest / relative)
             if phase != "baseline" and (guest / relative).read_bytes() != (baseline / "guest" / relative).read_bytes():
@@ -1005,8 +1037,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         baseline_settings = baseline / "guest/config/modSettings.json"
         if phase == "baseline":
             active = settings["presets"][settings["activePreset"]]["mods"]
-            if "lan-ci-fixture" in active or root in active or "lan-guest-private" not in active:
-                raise ValueError("baseline must activate the personal mod and disable both host roots")
+            presets = settings["presets"]
+            if ("lan-ci-fixture" in active or root in active or "lan-guest-private" not in active
+                    or presets[settings["activePreset"]].get("settings", {}).get(
+                        "lan-guest-private", {}).get("units") is not True
+                    or presets.get("alternate", {}).get("settings", {}).get(
+                        "lan-guest-private", {}).get("units") is not False):
+                raise ValueError("baseline must activate the personal mod and submod, disable both host roots, "
+                                 "and retain the alternate disabled submod setting")
             (stage / "devices.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
             evidence = {"phase": phase, "fresh_cache": True}
         else:
@@ -1031,6 +1069,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     colors.append(humans[0])
                 if colors[0] == colors[1]:
                     raise ValueError("connection-loss match requires distinct human colors")
+                verify_android_guest_mod_loads(stage / "guest.log", personal=False)
                 if read_host_payload_bytes(stage / "host.log", digest, root) != 0:
                     raise ValueError("connection-loss match must reuse the verified archive")
                 guest_pid = guest_process()
@@ -1059,11 +1098,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     raise ValueError("missing fresh Android personal-preset relaunch event for the old game PID")
                 (stage / "guest-relaunch.log").write_text(after, encoding="utf-8")
                 pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
-                log = (stage / "guest.log").read_text(encoding="utf-8", errors="replace")
-                if ("Initialization of VCMI (together):" not in log
-                        or "Rejoining selected LAN host after mod preset relaunch" in log
-                        or re.search(r"Player [^\r\n]+? will be lead by human\b", log)):
-                    raise ValueError("wait for a fresh personal-preset client initialization")
+                verify_android_guest_mod_loads(stage / "guest.log", personal=True)
                 if guest_process() != new_pid:
                     raise ValueError("guest game process changed during evidence capture")
                 evidence = {"phase": phase, "preset_restored": True,
@@ -1096,8 +1131,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             else:
                 match = None
                 pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
+            pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
+            verify_android_guest_mod_loads(stage / "guest.log", personal=True)
             evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size,
-                        "result_screens_captured": match is not None}
+                        "result_screens_captured": match is not None, "guest_personal_mods_loaded": True}
             if phase == "repeat":
                 evidence.update(verify_android_evidence(
                     guest, baseline_settings, first / "guest/config/modSettings.json",

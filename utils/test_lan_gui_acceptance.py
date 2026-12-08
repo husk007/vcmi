@@ -692,6 +692,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertNotIn("lan-ci-fixture", guest_settings["presets"]["personal"]["mods"])
         self.assertIn("lan-ci-fixture", guest_settings["presets"]["alternate"]["mods"])
         self.assertTrue((guest / "Mods/lan-guest-private/mod.json").is_file())
+        self.assertTrue((guest / "Mods/lan-guest-private/Mods/units/mod.json").is_file())
+        self.assertTrue(guest_settings["presets"]["personal"]["settings"]["lan-guest-private"]["units"])
+        self.assertFalse(guest_settings["presets"]["alternate"]["settings"]["lan-guest-private"]["units"])
         self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
                              or p.is_symlink() for p in workspace.rglob("*")))
         with self.assertRaises(FileExistsError):
@@ -770,7 +773,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         guest_log = guest / "cache/VCMI_Client_log.txt"
         guest_log.parent.mkdir()
         host_result = "Player red will be lead by human\nScenario result screen opened: victory\n"
-        guest_result = "Player blue will be lead by human\nScenario result screen opened: defeat\n"
+        guest_host_loads = "".join(f"Loading mod: OK ({mod})\n" for mod in
+                                   ("lan-ci-fixture", root, root + ".units"))
+        guest_personal_loads = ("Loading mod: OK (lan-guest-private)\n"
+                                "Loading mod: OK (lan-guest-private.units)\n")
+        guest_personal_log = guest_personal_loads + "Initialization of VCMI (together): 1234 ms\n"
+        guest_result = guest_host_loads + "Player blue will be lead by human\nScenario result screen opened: defeat\n"
         offer = f"LAN archive offer: root={root} sha256={digest}\n"
         first_payload = offer
         remaining = expected["bytes"]
@@ -839,13 +847,21 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first-result")
             self.assertFalse((workspace / "first-result").exists())
             host_log.write_text(first_payload + host_result)
+            guest_log.write_text(guest_result.replace(guest_host_loads, guest_personal_loads))
+            with self.assertRaisesRegex(ValueError, "host runtime mod load mismatch"):
+                capture("first-result")
+            guest_log.write_text(guest_result)
             result = capture("first-result")
+            self.assertTrue(result["guest_host_mods_loaded"])
             self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")
             self.assertEqual(result["host_payload_bytes"], expected["bytes"])
             # A guest relaunch can replace both current log files; use the saved result.
             host_log.write_text("restarted host")
             guest_log.write_text("restarted guest")
-            self.assertTrue(capture("first")["preset_restored"])
+            with self.assertRaisesRegex(ValueError, "personal runtime mod load mismatch"):
+                capture("first")
+            guest_log.write_text(guest_personal_log)
+            self.assertTrue(capture("first")["guest_personal_mods_loaded"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 capture("first-result")
             host_log.write_text(first_payload)
@@ -860,8 +876,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             host_log.write_text(offer + host_result)
             self.assertEqual(capture("repeat-result")["host_payload_bytes"], 0)
             host_log.write_text("restarted host")
-            guest_log.write_text("restarted guest")
+            guest_log.write_text(guest_personal_log)
             evidence = capture("repeat")
+            self.assertTrue(evidence["guest_personal_mods_loaded"])
             self.assertEqual(evidence["first_host_payload_bytes"], expected["bytes"])
             self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
             self.assertTrue(evidence["preset_restored_after_both_rounds"])
@@ -885,7 +902,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unfinished third match"):
                 capture("loss-active")
             host_log.write_text(offer + "Player red will be lead by human\n")
-            guest_log.write_text("Player blue will be lead by human\n")
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
             helper_log = "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
             network_log = "12-05 08:00:00.000 101 103 W VCMI-network: " + timeout_marker + "\n"
             active = capture("loss-active", require_receive_timeout=True)
@@ -906,9 +923,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing fresh Android"):
                 capture("loss-restored")
             helper_log += "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
+            with self.assertRaisesRegex(ValueError, "personal runtime mod load mismatch"):
+                capture("loss-restored")
+            guest_log.write_text(guest_personal_loads)
             with self.assertRaisesRegex(ValueError, "fresh personal-preset client"):
                 capture("loss-restored")
-            guest_log.write_text("Initialization of VCMI (together): 1234 ms\n")
+            guest_log.write_text(guest_personal_log)
             with self.assertRaisesRegex(ValueError, "missing fresh TCP receive inactivity"):
                 capture("loss-restored")
             self.assertFalse((workspace / "loss-restored").exists())
