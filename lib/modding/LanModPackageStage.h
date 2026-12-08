@@ -192,14 +192,12 @@ inline std::optional<CachedHostPreparation> prepareCachedHostPlan(
 	ModArchiveHashes staged;
 	for(auto & [modId, status] : statuses)
 	{
-		if(status == ModVerificationStatus::VERSION_MISMATCH)
+		if(ModVerificationInfo::hasPrivateLanModConflict(modId, status, installed))
 			return std::nullopt;
 		if(status != ModVerificationStatus::NOT_INSTALLED)
 			continue;
 
 		const auto rootId = modId.substr(0, modId.find('.'));
-		if(std::find(installed.begin(), installed.end(), rootId) != installed.end())
-			return std::nullopt; // Never overlay an installed private root.
 		const auto offered = archives.find(rootId);
 		if(offered == archives.end() || !ModArchiveDigest::isSha256(offered->second.sha256)
 			|| offered->second.bytes <= 0

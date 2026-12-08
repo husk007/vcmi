@@ -5627,6 +5627,45 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(republishedAvailability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
 				EXPECT_TRUE(ModVerificationInfo::canPrepareMissingHostArchives(bothMissing, republishedAvailability, {}));
 				EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(republishedAvailability, republishedLobby->archives), 0U);
+
+				// Exercise the real cached-join preparation with the received
+				// manifest, including the host's active child when configured.
+				auto cachedStatuses = bothMissing;
+				if(secondSubmod)
+				{
+					ASSERT_TRUE(republishedLobby->mods.contains(secondSubmod));
+					cachedStatuses.emplace(secondSubmod, ModVerificationStatus::NOT_INSTALLED);
+				}
+				const auto prepared = LanModPackageStage::prepareCachedHostPlan(
+					cachedStatuses, republishedLobby->archives, {}, guestDataPaths.front());
+				ASSERT_TRUE(prepared);
+				EXPECT_EQ(prepared->staged, bothExpected);
+				EXPECT_TRUE(prepared->plan.activate.contains(requiredMod));
+				EXPECT_TRUE(prepared->plan.activate.contains(secondMod));
+				EXPECT_TRUE(prepared->plan.downloadOrUpdate.empty());
+				if(secondSubmod)
+				{
+					EXPECT_TRUE(prepared->plan.activate.contains(secondSubmod));
+					// A guest with the private root but without its required
+					// child cannot use the cached host ZIP to fill the gap.
+					auto privateStatuses = cachedStatuses;
+					privateStatuses.at(secondMod) = ModVerificationStatus::FULL_MATCH;
+					const std::vector<TModID> privateInstalled{secondMod};
+					const auto privateAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+						privateStatuses, republishedLobby->archives, guestDataPaths.front());
+					ASSERT_EQ(privateAvailability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+					EXPECT_FALSE(ModVerificationInfo::canPrepareMissingHostArchives(
+						privateStatuses, privateAvailability, privateInstalled));
+					EXPECT_EQ(ModVerificationInfo::getLanPreviewAction(
+						privateStatuses.at(secondSubmod), privateAvailability.at(secondMod), false, false,
+						ModVerificationInfo::hasPrivateLanModConflict(secondSubmod, privateStatuses.at(secondSubmod), privateInstalled)),
+						LanModPreviewAction::PRIVATE_CONFLICT);
+					EXPECT_FALSE(LanModPackageStage::prepareCachedHostPlan(
+						privateStatuses, republishedLobby->archives, privateInstalled, guestDataPaths.front()));
+					EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(
+						guestDataPaths.front(), secondMod, nextArchive.sha256));
+					RecordProperty("liveCachedPrivateSubmodConflict", "passed");
+				}
 				republishedPreview.connection->close();
 				RecordProperty("withdrawnAndRepublishedHostShare", "passed");
 

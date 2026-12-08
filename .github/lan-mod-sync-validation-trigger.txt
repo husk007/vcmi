@@ -1,2 +1,2 @@
-Checkpoint after 1493c8bfafff697b367c2acf0a707a8698d347ae: compile guest unavailable-package preview and validate live share withdrawal/republication with unchanged verified cache in the existing independent VCMI host test.
+Checkpoint after 75a58732de8ddf057e9e7e60b485658dd5913cfb: validate private root/submod conflict preview and cached-join preparation against the actual host's republished manifest; require live withdrawal/republication and conflict evidence.
 Full-CTest: no
