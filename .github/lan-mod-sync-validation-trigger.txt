@@ -1,1 +1,2 @@
-Checkpoint after b595d03ef5de82d9801fc22c18e49be4383a0b3a: cancel a pending LAN preview/archive TCP connection immediately and retry against the real host; verify full Linux client/server/vcmitest.
+Checkpoint after 2eb1729d84343702edb91b9f82a2ea19d7a1f9e2: validate production cancellation before preset restore and same-profile explicit rejoin regression; run broader CTest release gate for M0.
+Full-CTest: yes
