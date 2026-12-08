@@ -1,2 +1,2 @@
-Checkpoint after 6afd2d5866ab90a2c190d1211baf60b5a37940cc: compile host lobby preflight and execute LanModSyncTest.HostPreflightReportsUnpublishedGameplayRootsBeforeGuestsJoin plus the existing LAN regression suite.
+Checkpoint after 1493c8bfafff697b367c2acf0a707a8698d347ae: compile guest unavailable-package preview and validate live share withdrawal/republication with unchanged verified cache in the existing independent VCMI host test.
 Full-CTest: no
