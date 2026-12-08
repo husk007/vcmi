@@ -178,6 +178,18 @@ jobs:
             sha256sum VCMI-LAN-acceptance-arm64.apk > SHA256SUMS
             printf 'Corresponding source: https://github.com/husk007/vcmi/tree/%s\n' "$GITHUB_SHA" > SOURCE.txt
           )
+          python3 - "$RUNNER_TEMP/lan-android-kit" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          kit = pathlib.Path(sys.argv[1])
+          expected_file = kit / "fixture/expected.json"
+          expected = json.loads(expected_file.read_text(encoding="utf-8"))
+          with (kit / "VCMI-LAN-acceptance-arm64.apk").open("rb") as apk:
+              expected["apk_sha256"] = hashlib.file_digest(apk, "sha256").hexdigest()
+          expected_file.write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+          PY
           git submodule status --recursive >> "$RUNNER_TEMP/lan-android-kit/SOURCE.txt"
           cat > "$RUNNER_TEMP/lan-android-kit/README.txt" <<'TXT'
           ARM64 Android LAN acceptance build; not a production release.
@@ -192,7 +204,9 @@ jobs:
           Both profiles include the same original LanTwoHumanAcceptanceMap.h3m.
           Select that map on the host for both rounds. See fixture/MAP_SOURCE.txt
           for the successful Linux generator run and verified map SHA-256.
-          Use fixture/expected.json for the expected root and digest.
+          Use fixture/expected.json for the expected root, archive digest and APK SHA-256.
+          The ADB collector checks both installed APKs against this digest at every
+          capture. Do not update either APK midway through an acceptance run.
           Save the guest's initialized modSettings.json as baseline.json, then
           save first-restored.json after the first match. Preserve the complete
           host server logs separately as first.log and repeat.log. After the

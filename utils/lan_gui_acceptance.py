@@ -929,8 +929,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         raise ValueError(f"capture already exists: {target}")
     baseline = workspace / "baseline"
     first = workspace / "first"
+    baseline_identity = None
     if phase != "baseline":
-        if json.loads((baseline / "devices.json").read_text(encoding="utf-8")) != identity:
+        baseline_identity = json.loads((baseline / "devices.json").read_text(encoding="utf-8"))
+        if any(baseline_identity.get(key) != value for key, value in identity.items()):
             raise ValueError("use the same devices and fixture for every capture")
         if (active_phase or restored_phase) and not (workspace / "repeat").is_dir():
             raise ValueError("complete both normal rounds before the interruption scenario")
@@ -960,6 +962,27 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     for serial in (host_serial, guest_serial):
         if adb(serial, "get-state").strip() != "device":
             raise ValueError(f"ADB device not ready: {serial}")
+
+    def installed_apk_digest(serial):
+        paths = adb(serial, "shell", "pm", "path", "is.xyz.vcmi.lanacceptance").splitlines()
+        if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[A-Za-z0-9._~=/+-]+/base\.apk", paths[0]):
+            raise ValueError("expected the isolated single-APK acceptance installation")
+        apk_path = paths[0].removeprefix("package:")
+        fields = adb(serial, "shell", "sha256sum", apk_path).split()
+        if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or fields[1] != apk_path:
+            raise ValueError("unable to identify installed acceptance APK")
+        return fields[0]
+
+    host_apk = installed_apk_digest(host_serial)
+    guest_apk = installed_apk_digest(guest_serial)
+    if host_apk != guest_apk:
+        raise ValueError("host and guest must use the same acceptance APK")
+    expected_apk = expected.get("apk_sha256")
+    if expected_apk is not None and host_apk != expected_apk:
+        raise ValueError("installed APK does not match the acceptance kit SHA-256")
+    identity["apk_sha256"] = host_apk
+    if baseline_identity is not None and baseline_identity.get("apk_sha256") != host_apk:
+        raise ValueError("installed APK changed since baseline; start a new acceptance run")
 
     def guest_process():
         pid = adb(guest_serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip()
@@ -1057,7 +1080,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 raise ValueError("baseline must activate the personal mod and submod, disable both host roots, "
                                  "and retain the alternate disabled submod setting")
             (stage / "devices.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
-            evidence = {"phase": phase, "fresh_cache": True}
+            evidence = {"phase": phase, "fresh_cache": True, "apk_sha256": host_apk,
+                        "apk_matches_kit": expected_apk is not None}
         else:
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
             if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):

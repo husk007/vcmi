@@ -1,1 +1,1 @@
-Checkpoint after c6ad0eead5ca240b4164659161356931041f7f89: build ARM64 acceptance APK with Linux/Android stalled TCP write timeout and verify actual guest host/personal mod loading in two device rounds.
+Checkpoint after 3954ad24d66b7a8147c623940e25ca35c6cb5912: Linux CI #48023546602 passed 113 LAN tests; build updated ARM64 APK with bounded DNS/TCP connect, immediate retry, pending preview/registration timeout and device-side APK identity verification.

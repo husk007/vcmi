@@ -788,6 +788,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             remaining -= chunk
         pulled = []
         guest_pid = "101"
+        apk_digest = {"host-device": "a" * 64, "guest-device": "a" * 64}
         helper_log = ""
         network_log = ""
         timeout_marker = "TCP receive inactivity timeout; closing connection"
@@ -799,6 +800,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             output = ""
             if args == ["get-state"]:
                 output = "device\n"
+            elif args == ["shell", "pm", "path", "is.xyz.vcmi.lanacceptance"]:
+                output = "package:/data/app/~~fixture/is.xyz.vcmi.lanacceptance-test/base.apk\n"
+            elif args == ["shell", "sha256sum", "/data/app/~~fixture/is.xyz.vcmi.lanacceptance-test/base.apk"]:
+                output = apk_digest[command[2]] + "  " + args[2] + "\n"
             elif args[:1] == ["pull"]:
                 path = args[1].removeprefix(ANDROID_ACCEPTANCE_DATA + "/")
                 pulled.append(path)
@@ -829,7 +834,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with patch("utils.lan_gui_acceptance.subprocess.run", side_effect=fake_adb):
             with self.assertRaisesRegex(ValueError, "different ADB"):
                 capture("baseline", "guest-device", "guest-device")
-            self.assertTrue(capture("baseline")["fresh_cache"])
+            expected["apk_sha256"] = "a" * 64
+            expected_file.write_text(json.dumps(expected))
+            apk_digest["guest-device"] = "b" * 64
+            with self.assertRaisesRegex(ValueError, "same acceptance APK"):
+                capture("baseline")
+            apk_digest["host-device"] = "b" * 64
+            with self.assertRaisesRegex(ValueError, "kit SHA-256"):
+                capture("baseline")
+            apk_digest.update({"host-device": "a" * 64, "guest-device": "a" * 64})
+            baseline = capture("baseline")
+            self.assertTrue(baseline["fresh_cache"])
+            self.assertTrue(baseline["apk_matches_kit"])
+            self.assertEqual(baseline["apk_sha256"], "a" * 64)
+            # Even a matched pair of upgraded devices cannot reuse old match evidence.
+            apk_digest.update({"host-device": "b" * 64, "guest-device": "b" * 64})
+            expected["apk_sha256"] = "b" * 64
+            expected_file.write_text(json.dumps(expected))
+            with self.assertRaisesRegex(ValueError, "changed since baseline"):
+                capture("first")
+            apk_digest.update({"host-device": "a" * 64, "guest-device": "a" * 64})
+            expected["apk_sha256"] = "a" * 64
+            expected_file.write_text(json.dumps(expected))
             with self.assertRaisesRegex(ValueError, "first match"):
                 capture("repeat")
             with self.assertRaisesRegex(ValueError, "same devices"):
