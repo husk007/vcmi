@@ -6914,7 +6914,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		JsonNode secondOriginal = original;
 		secondOriginal["activePreset"].String() = "second-personal";
 		secondOriginal["presets"]["second-personal"] = secondOriginal["presets"]["personal"];
-		const std::string secondOriginalBytes = secondOriginal.toCompactString();
 
 		// Exercise the real post-relaunch compatibility gate before the two
 		// successful joins. A suspended host would also time out any already joined
@@ -7318,6 +7317,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(seatReleased);
 			RecordProperty("guiRegistrationRefreshRejoin", "passed");
 		}
+
+		// The mixed GUI guest has an unrelated personal gameplay root and submod.
+		// They must be disabled for the match and reloaded after the personal restart.
+		const std::string guiPrivateRoot = "lan-ci-private";
+		const std::string guiPrivateSubmod = guiPrivateRoot + ".units";
+		const auto guiPrivatePath = secondUserData / "Mods" / guiPrivateRoot;
+		ASSERT_NO_THROW(fs::copy(sharedUserData / "Mods" / cachedRootId, guiPrivatePath, fs::copy_options::recursive));
+		const auto privateDefinition = guiPrivatePath / "mod.json";
+		const auto privateSubmodDefinition = guiPrivatePath / "Mods" / "units" / "mod.json";
+		const auto privateDefinitionHash = ModArchiveDigest::sha256File(privateDefinition);
+		const auto privateSubmodHash = ModArchiveDigest::sha256File(privateSubmodDefinition);
+		ASSERT_TRUE(privateDefinitionHash);
+		ASSERT_TRUE(privateSubmodHash);
+		secondOriginal["presets"]["second-personal"]["mods"].Vector().emplace_back(guiPrivateRoot);
+		secondOriginal["presets"]["second-personal"]["settings"][guiPrivateRoot]["units"].Bool() = true;
+		secondOriginal["presets"]["personal"]["mods"].Vector().emplace_back(guiPrivateRoot);
+		secondOriginal["presets"]["personal"]["settings"][guiPrivateRoot]["units"].Bool() = false;
+		const std::string secondOriginalBytes = secondOriginal.toCompactString();
 
 		// The default run recovers after a crash and rejoins with the same cache.
 		// Fresh-match mode joins directly, without withdrawing the host offer or crashing the guest.
@@ -7869,7 +7886,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					const std::string preparedOutput((std::istreambuf_iterator<char>(preparedLog)), std::istreambuf_iterator<char>());
 					const auto ready = preparedOutput.find("LAN verified archives ready for fresh preview");
 					ASSERT_NE(ready, std::string::npos) << "Verified archives must leave the preview ready for manual Join";
-					const auto requested = preparedOutput.find("LAN archive preparation requesting fresh lobby preview", ready);
+					const auto requested = preparedOutput.find(freshDownloadMatch
+						? "LAN approved cached join requesting fresh lobby preview"
+						: "LAN archive preparation requesting fresh lobby preview", ready);
 					ASSERT_NE(requested, std::string::npos);
 					ASSERT_NE(preparedOutput.find("LAN prepared archives confirmed by fresh lobby preview", requested), std::string::npos)
 						<< "Downloaded archives must be rechecked against the live lobby before relaunch";
@@ -7918,6 +7937,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(joinedBytes.empty());
 				const JsonNode joinedState(joinedBytes.data(), joinedBytes.size(), "Fresh GUI joined settings");
 				EXPECT_EQ(joinedState["activePreset"].String(), LanModSessionState::temporaryPresetName());
+				const auto & joinedMods = joinedState["presets"][LanModSessionState::temporaryPresetName()]["mods"].Vector();
+				EXPECT_NE(std::find(joinedMods.begin(), joinedMods.end(), JsonNode(requiredMod)), joinedMods.end());
+				EXPECT_EQ(std::find(joinedMods.begin(), joinedMods.end(), JsonNode(guiPrivateRoot)), joinedMods.end());
 				EXPECT_TRUE(joinedState["presets"][LanModSessionState::temporaryPresetName()]["settings"][cachedRootId][cachedSubmodSetting].Bool());
 				EXPECT_TRUE(joinedState["lanSession"]["relaunchToken"].isNull());
 
@@ -8417,6 +8439,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						std::string::npos) << "Second GUI did not load the host-required cached submod";
 					EXPECT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId))
 						<< "Cached host mod must not be installed over a private version";
+					EXPECT_NE(output.find("Loading mod: OK (" + std::string(requiredMod) + ")"), std::string::npos);
+					EXPECT_EQ(output.find("Loading mod: OK (" + guiPrivateRoot + ")"), std::string::npos);
+					EXPECT_EQ(output.find("Loading mod: OK (" + guiPrivateSubmod + ")"), std::string::npos);
 				}
 				// Both GUI guests must remain connected while the production server
 				// processes gameplay packets from its registered human host.
@@ -8676,6 +8701,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							<< "First GUI did not restore its personal preset on match completion";
 						ASSERT_TRUE(restored(secondModSettings, secondOriginal))
 							<< "Cached GUI did not restore its personal preset on match completion";
+						ASSERT_NE(secondPersonalOutput.find("Loading mod: OK (" + guiPrivateRoot + ")"), std::string::npos);
+						ASSERT_NE(secondPersonalOutput.find("Loading mod: OK (" + guiPrivateSubmod + ")"), std::string::npos);
+						ASSERT_EQ(ModArchiveDigest::sha256File(privateDefinition), privateDefinitionHash);
+						ASSERT_EQ(ModArchiveDigest::sha256File(privateSubmodDefinition), privateSubmodHash);
 						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(secondUserData, cachedRootId,
 							cachedOffer->second.sha256));
 						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
