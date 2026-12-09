@@ -335,6 +335,34 @@ std::set<TModID> ModVerificationInfo::findUnpublishedHostGameplayRoots(
 	return missing;
 }
 
+std::set<TModID> ModVerificationInfo::findNativeHostPublicationCandidates(
+	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
+{
+	namespace fs = std::filesystem;
+	const auto mods = userDataPath / "Mods";
+	const auto shares = userDataPath / "lan-mod-shares";
+	if(!isHostShareDirectory(mods))
+		return {};
+	std::error_code error;
+	const auto sharesStatus = fs::symlink_status(shares, error);
+	if(!fs::is_directory(sharesStatus) && sharesStatus.type() != fs::file_type::not_found)
+		return {};
+
+	auto missing = findUnpublishedHostGameplayRoots(activeMods, userDataPath);
+	std::erase_if(missing, [&](const auto & rootId)
+	{
+		if(rootId.empty() || rootId == "core" || rootId == "vcmi"
+			|| rootId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != rootId.npos)
+			return true;
+		const auto root = mods / rootId;
+		std::error_code ec;
+		if(!isHostShareDirectory(root) || !fs::is_regular_file(fs::symlink_status(root / "mod.json", ec)) || ec)
+			return true;
+		return fs::symlink_status(shares / (rootId + ".zip"), ec).type() != fs::file_type::not_found;
+	});
+	return missing;
+}
+
 ModArchiveManifest ModVerificationInfo::buildHostArchiveManifest(
 	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
 {

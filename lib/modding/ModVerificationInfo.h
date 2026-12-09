@@ -121,6 +121,9 @@ struct DLL_LINKAGE ModVerificationInfo
 	/// Host-side preflight: gameplay roots without an eligible share file, before hashing or transfer.
 	static std::set<TModID> findUnpublishedHostGameplayRoots(const ModCompatibilityInfo & activeMods,
 		const std::filesystem::path & userDataPath);
+	/// Missing gameplay roots eligible for native publication from the user's installed Mods directory.
+	static std::set<TModID> findNativeHostPublicationCandidates(const ModCompatibilityInfo & activeMods,
+		const std::filesystem::path & userDataPath);
 	/// Advertise only active root mods with archives deliberately placed in userData/lan-mod-shares.
 	static ModArchiveManifest buildHostArchiveManifest(const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath);
 	/// Classify each missing/mismatched root once, using the negotiated host manifest

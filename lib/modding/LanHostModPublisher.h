@@ -165,7 +165,7 @@ inline std::set<TModID> publishApprovedMissingRoots(const ModCompatibilityInfo &
 	const std::set<TModID> & approved, const std::filesystem::path & userData, const std::atomic<bool> & cancelled)
 {
 	std::set<TModID> published;
-	for(const auto & root : ModVerificationInfo::findUnpublishedHostGameplayRoots(activeMods, userData))
+	for(const auto & root : ModVerificationInfo::findNativeHostPublicationCandidates(activeMods, userData))
 	{
 		if(cancelled)
 			break;

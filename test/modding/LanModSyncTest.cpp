@@ -1473,6 +1473,9 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	createRoot("native-share");
 	createRoot("native-private");
 	createRoot("native-forbidden");
+	createRoot("native-existing");
+	fs::create_directories(host / "lan-mod-shares");
+	std::ofstream(host / "lan-mod-shares" / "native-existing.zip");
 	fs::create_directories(host / "Mods" / "native-share" / "Mods" / "units");
 	std::ofstream(host / "Mods" / "native-share" / "Mods" / "units" / "mod.json")
 		<< R"({"name":"Units","version":"1.0"})";
@@ -1482,11 +1485,14 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	ModVerificationInfo gameplay;
 	gameplay.impactsGameplay = true;
 	const ModCompatibilityInfo mods = {
-		{"native-share.units", gameplay}, {"native-private", gameplay}, {"native-forbidden", gameplay}
+		{"native-share.units", gameplay}, {"native-private", gameplay}, {"native-forbidden", gameplay},
+		{"native-existing", gameplay}, {"native-not-installed", gameplay}
 	};
 	const std::atomic<bool> cancelled{false};
 	EXPECT_TRUE(ModVerificationInfo::buildHostArchiveManifest(mods, host).empty());
-	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-forbidden"}, host, cancelled),
+	EXPECT_EQ(ModVerificationInfo::findNativeHostPublicationCandidates(mods, host),
+		(std::set<TModID>{"native-share", "native-private", "native-forbidden"}));
+	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-forbidden", "native-existing", "native-not-installed"}, host, cancelled),
 		(std::set<TModID>{"native-share"}));
 	const auto manifest = ModVerificationInfo::buildHostArchiveManifest(mods, host);
 	ASSERT_EQ(manifest.size(), 1);
@@ -1495,6 +1501,9 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	const auto archive = host / "lan-mod-shares" / "native-share.zip";
 	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-private.zip"));
 	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-forbidden.zip"));
+	EXPECT_EQ(fs::file_size(host / "lan-mod-shares" / "native-existing.zip"), 0);
+	EXPECT_EQ(ModVerificationInfo::findNativeHostPublicationCandidates(mods, host),
+		(std::set<TModID>{"native-private", "native-forbidden"}));
 
 	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guest, "native-share", digest, archive));
 	const auto staged = LanModPackageStage::stageVerifiedArchive(guest, "native-share", digest);

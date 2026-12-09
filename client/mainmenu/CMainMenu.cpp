@@ -54,6 +54,8 @@
 #include "../../lib/filesystem/CCompressedStream.h"
 #include "../../lib/mapping/CMapInfo.h"
 #include "../../lib/modding/CModHandler.h"
+#include "../../lib/modding/ModDescription.h"
+#include "../../lib/modding/ModVerificationInfo.h"
 #include "../../lib/VCMIDirs.h"
 #include "../../lib/CStopWatch.h"
 #include "../../lib/CThreadHelper.h"
@@ -758,7 +760,41 @@ void CMultiPlayers::enterSelectionScreen()
 		ENGINE->windows().createAndPushWindow<JoinScreen>(savedScreenType, savedPlayerNames);
 		return;
 	}
-	CMainMenu::openLobby(screenType, host, playerNames, loadMode, false, hotseat);
+	const auto startHost = [screen = screenType, playerNames, mode = loadMode, isHotseat = hotseat]()
+	{
+		CMainMenu::openLobby(screen, true, playerNames, mode, false, isHotseat);
+	};
+	if(loadMode == ELoadMode::MULTI && !hotseat && !settings["session"]["donotstartserver"].Bool()
+		&& LIBRARY && LIBRARY->modh)
+	{
+		ModCompatibilityInfo activeMods;
+		for(const auto & id : LIBRARY->modh->getActiveMods())
+			activeMods.emplace(id, LIBRARY->modh->getModInfo(id).getVerificationInfo());
+		auto candidates = ModVerificationInfo::findNativeHostPublicationCandidates(activeMods,
+			std::filesystem::path(VCMIDirs::get().userDataPath().native()));
+		const auto configured = settings["server"]["lanShareApprovedRoots"].convertTo<std::vector<std::string>>();
+		std::erase_if(candidates, [&](const auto & id)
+		{
+			return std::find(configured.begin(), configured.end(), id) != configured.end();
+		});
+		if(!candidates.empty())
+		{
+			std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.system.lanApproveNativePublication");
+			for(const auto & id : candidates)
+				question += "\n" + id;
+			CInfoWindow::showYesNoDialog(question, {}, [candidates, startHost]()
+			{
+				{
+					Settings approved = settings.write["server"]["lanShareApprovedRoots"];
+					for(const auto & id : candidates)
+						approved->Vector().push_back(JsonNode(id));
+				}
+				startHost();
+			}, startHost);
+			return;
+		}
+	}
+	startHost();
 }
 
 CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16 port, bool advertised, bool autoJoin, std::string approvedMods)
