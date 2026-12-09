@@ -118,6 +118,13 @@ struct DLL_LINKAGE ModVerificationInfo
 	/// Bind a previously approved automatic LAN rejoin to the host's gameplay mods
 	/// AND the exact advertised archive digests/sizes, not just mod versions.
 	static std::string fingerprintLanHostOffer(const ModCompatibilityInfo & mods, const ModArchiveManifest & archives);
+
+	/// Installed-only relaunches approve gameplay mods, never archive bytes.
+	static bool matchesLanRejoinApproval(const ModCompatibilityInfo & mods, const ModArchiveManifest & archives,
+		const std::string & approvedDigest, bool installedOnly)
+	{
+		return !approvedDigest.empty() && approvedDigest == (installedOnly ? fingerprintHostMods(mods) : fingerprintLanHostOffer(mods, archives));
+	}
 	/// Host-side preflight: gameplay roots without an eligible share file, before hashing or transfer.
 	static std::set<TModID> findUnpublishedHostGameplayRoots(const ModCompatibilityInfo & activeMods,
 		const std::filesystem::path & userDataPath);

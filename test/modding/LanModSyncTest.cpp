@@ -1531,9 +1531,12 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
 	EXPECT_EQ(installedOnlyApproval, ModVerificationInfo::fingerprintHostMods(mods));
 	EXPECT_NE(archiveApproval, ModVerificationInfo::fingerprintLanHostOffer(mods, updatedManifest));
+	EXPECT_TRUE(ModVerificationInfo::matchesLanRejoinApproval(mods, updatedManifest, installedOnlyApproval, true));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanRejoinApproval(mods, updatedManifest, archiveApproval, false));
 	auto changedMods = mods;
 	changedMods.at("native-share.units").version = CModVersion::fromString("2.0");
 	EXPECT_NE(installedOnlyApproval, ModVerificationInfo::fingerprintHostMods(changedMods));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanRejoinApproval(changedMods, updatedManifest, installedOnlyApproval, true));
 }
 
 TEST(LanModSyncTest, HostStagedArchiveManifestFeedsGuestVerifiedCachePreflight)
@@ -1759,6 +1762,29 @@ TEST(LanModSyncTest, LanRejoinRestoresSelectedEndpointAndPreservesPersonalPreset
 
 	EXPECT_TRUE(LanModSessionState::restore(config));
 	EXPECT_FALSE(LanModSessionState::getRejoinTarget(config).has_value());
+	EXPECT_EQ(config.toCompactString(), original);
+}
+
+TEST(LanModSyncTest, InstalledOnlyApprovalSurvivesControlledRelaunchWithoutAuthorizingArchives)
+{
+	JsonNode config;
+	config["activePreset"].String() = "personal";
+	config["presets"]["personal"]["mods"].Vector().emplace_back("vcmi");
+	const auto original = config.toCompactString();
+	LanModSessionState::begin(config);
+	const LanRejoinTarget selected{"192.168.1.42", 3030, true, {"Guest"}, false, std::string(64, 'b'), true};
+	LanModSessionState::setRejoinTarget(config, selected);
+	const std::string token(64, 'a');
+	LanModSessionState::prepareControlledRelaunch(config, token);
+	ASSERT_EQ(LanModSessionState::recoverOnStartup(config, token), LanSessionStartupAction::RESUMED);
+	const auto resumed = LanModSessionState::getRejoinTarget(config);
+	ASSERT_TRUE(resumed.has_value());
+	EXPECT_TRUE(resumed->installedOnlyApproval);
+	EXPECT_EQ(resumed->approvedHostModsSha256, selected.approvedHostModsSha256);
+	JsonNode staged = config;
+	staged["lanSession"]["stagedMods"]["hostmod"].String() = std::string(64, 'c');
+	EXPECT_FALSE(LanModSessionState::getRejoinTarget(staged).has_value());
+	EXPECT_TRUE(LanModSessionState::restore(config));
 	EXPECT_EQ(config.toCompactString(), original);
 }
 

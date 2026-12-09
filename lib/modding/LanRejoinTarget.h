@@ -18,7 +18,9 @@ struct LanRejoinTarget
 	bool previewCapability = false;
 	std::vector<std::string> playerNames{};
 	bool loadGame = false;
+	// Full offer digest by default; only the gameplay mod list for installed-only approval.
 	std::string approvedHostModsSha256{};
+	bool installedOnlyApproval = false;
 
 	std::string displayEndpoint() const
 	{

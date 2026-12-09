@@ -378,6 +378,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			lobbyPreviewAutoJoinAfterRelaunch = false;
 			lobbyPreviewAutoJoinAfterArchives = false;
 			lobbyPreviewAutoJoinAfterInstalledCheck = false;
+			lobbyPreviewInstalledOnlyApproval = false;
 			lobbyPreviewExpectedHostModsSha256.clear();
 			onLobbyPreviewJoin = {};
 			if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
@@ -1354,6 +1355,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		lobbyPreviewAutoJoinAfterRelaunch = false;
 		lobbyPreviewAutoJoinAfterArchives = false;
 		lobbyPreviewAutoJoinAfterInstalledCheck = false;
+		lobbyPreviewInstalledOnlyApproval = false;
 		lobbyPreviewExpectedHostModsSha256.clear();
 		onLobbyPreviewJoin = {};
 		logicConnection.reset();
@@ -1556,7 +1558,7 @@ void CServerHandler::sendGamePack(const CPackForServer & pack) const
 	logicConnection->sendPack(pack);
 }
 
-void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, bool autoJoinAfterInstalledCheck)
+void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, bool autoJoinAfterInstalledCheck, bool installedOnlyApproval)
 {
 	lanArchiveApprovedHostOffer.clear(); // A different preview needs fresh content approval.
 	pendingLanJoinFingerprint.clear();
@@ -1566,6 +1568,7 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 	lobbyPreviewAutoJoinAfterRelaunch = autoJoinAfterRelaunch;
 	lobbyPreviewAutoJoinAfterArchives = autoJoinAfterArchives;
 	lobbyPreviewAutoJoinAfterInstalledCheck = autoJoinAfterInstalledCheck;
+	lobbyPreviewInstalledOnlyApproval = installedOnlyApproval;
 	onLobbyPreviewJoin = std::move(onJoin);
 	connectToServer(addr, port);
 }
@@ -1598,6 +1601,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
 	lobbyPreviewAutoJoinAfterInstalledCheck = false;
+	lobbyPreviewInstalledOnlyApproval = false;
 	lobbyPreviewExpectedHostModsSha256.clear();
 	pendingLanJoinFingerprint.clear();
 	onLobbyPreviewJoin = {};
@@ -1910,6 +1914,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	const bool resumeApprovedJoin = lobbyPreviewAutoJoinAfterRelaunch;
 	const bool resumePreparedArchives = lobbyPreviewAutoJoinAfterArchives;
 	const bool resumeInstalledJoin = lobbyPreviewAutoJoinAfterInstalledCheck;
+	const bool installedOnlyApproval = lobbyPreviewInstalledOnlyApproval;
 	const std::string approvedHostModsSha256 = std::move(lobbyPreviewExpectedHostModsSha256);
 	lobbyPreviewExpectedHostModsSha256.clear();
 	lobbyPreviewMode = false;
@@ -1917,6 +1922,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
 	lobbyPreviewAutoJoinAfterInstalledCheck = false;
+	lobbyPreviewInstalledOnlyApproval = false;
 
 	// Close the temporary query connection
 	if(networkConnection)
@@ -1939,7 +1945,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		auto join = onLobbyPreviewJoin;
 		logNetwork->info("LAN approved join renegotiated after legacy preview");
 		startLobbyPreview(address, port, std::move(join), true, resumeApprovedJoin,
-			approvedHostModsSha256, resumePreparedArchives, resumeInstalledJoin);
+			approvedHostModsSha256, resumePreparedArchives, resumeInstalledJoin, installedOnlyApproval);
 		return;
 	}
 
@@ -2008,7 +2014,12 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			try
 			{
 				if(plan && plan->requiresChanges())
-					relaunchPrepared = LIBRARY->modh->prepareInstalledOnlyLanSession(hostMods, selectedHost);
+				{
+					auto installedTarget = selectedHost;
+					installedTarget.approvedHostModsSha256 = ModVerificationInfo::fingerprintHostMods(hostMods);
+					installedTarget.installedOnlyApproval = true;
+					relaunchPrepared = LIBRARY->modh->prepareInstalledOnlyLanSession(hostMods, installedTarget);
+				}
 				else if(!plan)
 				{
 					// A cached ZIP is not an authorization to execute unknown scripts.
@@ -2147,8 +2158,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	if(resumeInstalledJoin)
 	{
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
-		// Only the pre-activation check ignores archive publication. performJoin
-		// persists the fresh full offer for registration after controlled relaunch.
+		// Installed-only approval follows the gameplay mod list through relaunch.
+		// Registration still binds to the fresh full offer from the resumed preview.
 		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
 			&& ModVerificationInfo::fingerprintHostMods(hostMods) == approvedHostModsSha256
 			&& room && room->allowsInstalledOnlyLanJoin())
@@ -2203,9 +2214,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	{
 		if(auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
 		{
-			const bool unchangedHostMods = approvedHostModsSha256.empty()
-				|| (canPreviewLocalPreparation
-					&& ModVerificationInfo::fingerprintLanHostOffer(hostMods, hostArchives) == approvedHostModsSha256);
+			const bool unchangedHostMods = (!installedOnlyApproval && approvedHostModsSha256.empty())
+				|| (canPreviewLocalPreparation && ModVerificationInfo::matchesLanRejoinApproval(
+					hostMods, hostArchives, approvedHostModsSha256, installedOnlyApproval));
 			if(!unchangedHostMods || !room->joinIfCompatible())
 			{
 				// The approved host may have changed while the client was restarting.

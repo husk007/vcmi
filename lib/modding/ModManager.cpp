@@ -269,6 +269,7 @@ bool LanModSessionState::allowAutomaticSubmod(const JsonNode & config, const TMo
 static bool validLanRejoinTarget(const LanRejoinTarget & target)
 {
 	return !target.hostname.empty() && target.hostname.size() <= 255 && target.port != 0
+		&& (!target.installedOnlyApproval || (target.previewCapability && ModArchiveDigest::isSha256(target.approvedHostModsSha256)))
 		&& std::none_of(target.hostname.begin(), target.hostname.end(), [](unsigned char ch)
 		{
 			return ch <= 32 || ch == 127;
@@ -284,6 +285,12 @@ void LanModSessionState::setRejoinTarget(JsonNode & config, const LanRejoinTarge
 	config["lanSession"]["rejoin"]["port"].Integer() = target.port;
 	config["lanSession"]["rejoin"]["previewCapability"].Bool() = target.previewCapability;
 	config["lanSession"]["rejoin"]["loadGame"].Bool() = target.loadGame;
+	if(target.installedOnlyApproval)
+	{
+		if(!static_cast<const JsonNode &>(config)["lanSession"]["stagedMods"].isNull())
+			throw std::invalid_argument("Installed-only LAN approval cannot include staged mods");
+		config["lanSession"]["rejoin"]["installedOnlyApproval"].Bool() = true;
+	}
 	if(!target.approvedHostModsSha256.empty())
 		config["lanSession"]["rejoin"]["approvedHostModsSha256"].String() = target.approvedHostModsSha256;
 	auto & playerNames = config["lanSession"]["rejoin"]["playerNames"].Vector();
@@ -370,6 +377,15 @@ std::optional<LanRejoinTarget> LanModSessionState::getRejoinTarget(const JsonNod
 		if(!fingerprint.isString() || !ModArchiveDigest::isSha256(fingerprint.String()))
 			return std::nullopt;
 		target.approvedHostModsSha256 = fingerprint.String();
+	}
+	const JsonNode & installedOnly = rejoin["installedOnlyApproval"];
+	if(!installedOnly.isNull())
+	{
+		if(!installedOnly.isBool())
+			return std::nullopt;
+		target.installedOnlyApproval = installedOnly.Bool();
+		if(target.installedOnlyApproval && !config["lanSession"]["stagedMods"].isNull())
+			return std::nullopt;
 	}
 	return validLanRejoinTarget(target) ? std::optional<LanRejoinTarget>{target} : std::nullopt;
 }

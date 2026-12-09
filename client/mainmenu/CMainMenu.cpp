@@ -436,14 +436,14 @@ void CMainMenu::makeActiveInterface()
 	menu->switchToTab(menu->getActiveTab());
 }
 
-void CMainMenu::openLobby(ESelectionScreen screenType, bool host, const std::vector<std::string> & names, ELoadMode loadMode, bool battleMode, bool hotseatMode, std::string server, ui16 port, bool lanModPreviewAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256)
+void CMainMenu::openLobby(ESelectionScreen screenType, bool host, const std::vector<std::string> & names, ELoadMode loadMode, bool battleMode, bool hotseatMode, std::string server, ui16 port, bool lanModPreviewAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool installedOnlyApproval)
 {
 	GAME->server().resetStateForLobby(screenType == ESelectionScreen::newGame ? EStartMode::NEW_GAME : EStartMode::LOAD_GAME, screenType, EServerMode::LOCAL, names);
 	GAME->server().loadMode = loadMode;
 	GAME->server().hotseatMode = hotseatMode;
 	GAME->server().battleMode = battleMode;
 
-	ENGINE->windows().createAndPushWindow<CSimpleJoinScreen>(host, server, port, lanModPreviewAdvertised, autoJoinAfterRelaunch, std::move(approvedHostModsSha256));
+	ENGINE->windows().createAndPushWindow<CSimpleJoinScreen>(host, server, port, lanModPreviewAdvertised, autoJoinAfterRelaunch, std::move(approvedHostModsSha256), installedOnlyApproval);
 }
 
 void CMainMenu::openCampaignLobby(const std::string & campaignFileName, std::string campaignSet)
@@ -814,10 +814,11 @@ void CMultiPlayers::enterSelectionScreen()
 	startHost();
 }
 
-CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16 port, bool advertised, bool autoJoin, std::string approvedMods)
+CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16 port, bool advertised, bool autoJoin, std::string approvedMods, bool installedOnly)
 	: lanModPreviewAdvertised(advertised)
 	, autoJoinAfterRelaunch(autoJoin)
 	, approvedHostModsSha256(std::move(approvedMods))
+	, installedOnlyApproval(installedOnly)
 {
 	OBJECT_CONSTRUCTION;
 	if(!ENGINE->isRoeData())
@@ -935,7 +936,7 @@ void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)
 		GAME->server().startLobbyPreview(addr, port, [addr, port]()
 		{
 			GAME->server().connectToServer(addr, port);
-		}, supportsLanPreview, autoJoinAfterRelaunch, approvedHostModsSha256);
+		}, supportsLanPreview, autoJoinAfterRelaunch, approvedHostModsSha256, false, false, installedOnlyApproval);
 	}
 }
 
