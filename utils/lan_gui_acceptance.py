@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 
 
 def write_fixture_mods(user_data: Path):
@@ -876,7 +877,7 @@ def verify_captured_desktop_rounds(host_evidence: Path, guest_evidence: Path,
     return evidence
 
 
-def prepare_android_fixture(workspace: Path) -> dict:
+def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dict:
     """Generate separate host/guest overlays, without accessing any owned game data."""
     workspace = workspace.expanduser().resolve()
     workspace.mkdir(parents=True, exist_ok=False)
@@ -899,16 +900,26 @@ def prepare_android_fixture(workspace: Path) -> dict:
     # Publish only the missing root. The other root must be activated locally,
     # and the guest must begin without any cache or pre-staged archive.
     root = "lan-ci-extra"
-    subprocess.run([
-        sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
-        root, "--user-data", str(host), "--confirm-redistributable"
-    ], check=True)
-    archive = host / "lan-mod-shares" / (root + ".zip")
-    with archive.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
-    evidence = {"root": root, "sha256": digest, "bytes": archive.stat().st_size,
-                "android_package": "is.xyz.vcmi.lanacceptance",
+    evidence = {"root": root, "android_package": "is.xyz.vcmi.lanacceptance",
                 "android_relative_data": "files/vcmi-data"}
+    if native_publication:
+        source_root = host / "Mods" / root
+        evidence["native_publication"] = True
+        evidence["native_files"] = {
+            root + "/" + path.relative_to(source_root).as_posix(): {
+                "bytes": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for path in sorted(source_root.rglob("*")) if path.is_file()
+        }
+    else:
+        subprocess.run([
+            sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
+            root, "--user-data", str(host), "--confirm-redistributable"
+        ], check=True)
+        archive = host / "lan-mod-shares" / (root + ".zip")
+        with archive.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        evidence.update(sha256=digest, bytes=archive.stat().st_size)
     (workspace / "expected.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                               encoding="utf-8")
     (workspace / "README.txt").write_text(
@@ -919,9 +930,15 @@ def prepare_android_fixture(workspace: Path) -> dict:
         "Use fresh test profiles without existing private mods, cache or LAN sessions.\n"
         "Copy the CONTENTS of host/ to the host data directory, guest/ to the guest.\n"
         "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
-        "The host already has the explicitly redistributable test ZIP; no shell publisher\n"
-        "is required on the phone. Start both apps and capture the guest modSettings.json\n"
-        "after initialization, before joining. Keep this as baseline.json.\n"
+        ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
+         "lobby, approve only lan-ci-extra and decline lan-ci-fixture. Wait for publication.\n"
+         "Capture baseline with ADB before the guest joins. The collector binds the actual\n"
+         "host ZIP digest and verifies its generated contents and publication log.\n"
+         if native_publication else
+         "The host already has the explicitly redistributable test ZIP; no shell publisher\n"
+         "is required on the phone. Start both apps and capture the guest modSettings.json\n"
+         "after initialization, before joining. Keep this as baseline.json.\n")
+        +
         "Play and finish two LAN matches using the same profiles. Preserve the first\n"
         "restored guest preset and both complete host server logs separately.\n"
         "Android's host runs in the client process: its log is cache/VCMI_Client_log.txt.\n"
@@ -1035,6 +1052,25 @@ def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
         raise ValueError("wait for a fresh personal-preset client initialization")
 
 
+def android_native_archive_identity(archive: Path, expected_files: dict) -> tuple[str, int]:
+    size = archive.stat().st_size
+    if not 65536 < size <= 1024 * 1024:
+        raise ValueError("unexpected native Android fixture archive size")
+    try:
+        with zipfile.ZipFile(archive) as package:
+            entries = package.infolist()
+            if len(entries) != len(expected_files) or {e.filename for e in entries} != set(expected_files):
+                raise ValueError("native Android archive does not contain exactly the generated fixture files")
+            for entry in entries:
+                expected = expected_files[entry.filename]
+                if (entry.file_size != expected["bytes"]
+                        or hashlib.sha256(package.read(entry)).hexdigest() != expected["sha256"]):
+                    raise ValueError("native Android archive content differs from the generated fixture")
+    except zipfile.BadZipFile as error:
+        raise ValueError("invalid native Android fixture ZIP") from error
+    return hashlib.sha256(archive.read_bytes()).hexdigest(), size
+
+
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str,
                              require_receive_timeout: bool = False) -> dict:
@@ -1055,14 +1091,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if not host_serial or not guest_serial or host_serial == guest_serial:
         raise ValueError("select two different ADB device serials")
     expected = json.loads(expected_file.read_text(encoding="utf-8"))
-    root, digest = expected["root"], expected["sha256"]
-    if root != "lan-ci-extra" or not re.fullmatch(r"[0-9a-f]{64}", digest):
+    root = expected["root"]
+    native = expected.get("native_publication") is True
+    if root != "lan-ci-extra":
         raise ValueError("capture requires the generated Android LAN fixture")
-    size = expected["bytes"]
-    if not isinstance(size, int) or size <= 0:
-        raise ValueError("invalid fixture archive size")
-    identity = {"host": host_serial, "guest": guest_serial, "root": root,
-                "sha256": digest, "bytes": size}
     workspace = workspace.expanduser().resolve()
     target = workspace / phase
     if target.exists():
@@ -1072,6 +1104,20 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     baseline_identity = None
     if phase != "baseline":
         baseline_identity = json.loads((baseline / "devices.json").read_text(encoding="utf-8"))
+        if bool(baseline_identity.get("native_publication")) != native:
+            raise ValueError("use the same publication mode for every capture")
+    archive_identity = baseline_identity if native and baseline_identity is not None else expected
+    digest, size = archive_identity.get("sha256"), archive_identity.get("bytes")
+    if not native or phase != "baseline":
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("capture requires the generated Android LAN fixture")
+        if not isinstance(size, int) or size <= 0:
+            raise ValueError("invalid fixture archive size")
+    identity = {"host": host_serial, "guest": guest_serial, "root": root,
+                "sha256": digest, "bytes": size}
+    if native:
+        identity["native_publication"] = True
+    if phase != "baseline":
         if any(baseline_identity.get(key) != value for key, value in identity.items()):
             raise ValueError("use the same devices and fixture for every capture")
         if initial_path:
@@ -1132,6 +1178,23 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     identity["apk_sha256"] = host_apk
     if baseline_identity is not None and baseline_identity.get("apk_sha256") != host_apk:
         raise ValueError("installed APK changed since baseline; start a new acceptance run")
+
+    if native:
+        with tempfile.TemporaryDirectory(prefix="lan-android-native-") as temp:
+            folder = Path(temp)
+            archive = folder / (root + ".zip")
+            pull(host_serial, "lan-mod-shares/" + root + ".zip", archive)
+            if phase == "baseline":
+                digest, size = android_native_archive_identity(archive, expected["native_files"])
+                log = folder / "host.log"
+                pull(host_serial, "cache/VCMI_Client_log.txt", log)
+                marker = f"LAN mod '{root}': published approved installed root"
+                if marker not in log.read_text(encoding="utf-8", errors="replace"):
+                    raise ValueError("missing native host publication log; approve the fixture in the host lobby")
+                identity.update(sha256=digest, bytes=size)
+            elif (archive.stat().st_size != size
+                  or hashlib.sha256(archive.read_bytes()).hexdigest() != digest):
+                raise ValueError("native host archive changed since baseline")
 
     def guest_process():
         pid = adb(guest_serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip()
@@ -1231,6 +1294,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             (stage / "devices.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
             evidence = {"phase": phase, "fresh_cache": True, "apk_sha256": host_apk,
                         "apk_matches_kit": expected_apk is not None}
+            if native:
+                evidence.update(native_publication=True, sha256=digest, bytes=size)
         else:
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
             if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):
@@ -1680,6 +1745,8 @@ def main() -> int:
     parser.add_argument("--root-mod-id", help="one initially missing host root mod ID")
     parser.add_argument("--prepare-android-fixture", type=Path,
                         help="generate new host/guest test overlays without original game assets")
+    parser.add_argument("--android-native-publication", action="store_true",
+                        help="generate Android overlays without ZIPs; bind the host-generated archive at baseline")
     parser.add_argument("--capture-android",
                         choices=("baseline", "first-result", "first", "repeat-result", "repeat",
                                  "loss-active", "loss-restored", "crash-active", "crash-restored",
@@ -1771,6 +1838,8 @@ def main() -> int:
                               or args.capture_android or args.android_data
                               or args.prepare_android_fixture):
         parser.error("--record-first requires desktop --manual-role guest --verify-only without host logs")
+    if args.android_native_publication and not args.prepare_android_fixture:
+        parser.error("--android-native-publication requires --prepare-android-fixture")
     if args.capture_android:
         if not all((args.workspace, args.fixture_expected, args.host_serial, args.guest_serial)):
             parser.error("--capture-android requires --workspace, --fixture-expected and both ADB serials")
@@ -1822,7 +1891,8 @@ def main() -> int:
                 args.root_mod_id, args.expected_sha256, args.first_host_log, args.repeat_host_log)):
             parser.error("--prepare-android-fixture is a separate generation mode")
         try:
-            print(json.dumps(prepare_android_fixture(args.prepare_android_fixture), indent=2))
+            print(json.dumps(prepare_android_fixture(args.prepare_android_fixture,
+                                                     native_publication=args.android_native_publication), indent=2))
             return 0
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"Android LAN fixture setup failed: {error}", file=sys.stderr)

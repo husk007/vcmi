@@ -932,14 +932,32 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(verify(), evidence)
 
     def test_android_adb_capture_verifies_two_rounds_and_rejects_repeated_payload(self):
+        self.exercise_android_capture(native=False)
+
+    def test_android_native_adb_capture_binds_host_archive_and_requires_digest_reuse(self):
+        self.exercise_android_capture(native=True)
+
+    def exercise_android_capture(self, *, native):
         fixture = self.base / "android-fixture"
-        expected = prepare_android_fixture(fixture)
+        expected = prepare_android_fixture(fixture, native_publication=native)
         host = fixture / "host"
         guest = fixture / "guest"
         expected_file = fixture / "expected.json"
         workspace = self.base / "android-evidence"
         devices = {"host-device": host, "guest-device": guest}
-        root, digest = expected["root"], expected["sha256"]
+        root = expected["root"]
+        host_archive = host / "lan-mod-shares" / (root + ".zip")
+        if native:
+            self.assertFalse(host_archive.exists())
+            self.assertNotIn("sha256", expected)
+            self.assertEqual(len(expected["native_files"]), 3)
+            # Simulate the output of the native publisher for collector-only regression coverage.
+            subprocess.run([sys.executable, str(PUBLISHER), root, "--user-data", str(host),
+                            "--confirm-redistributable"], check=True)
+            digest = hashlib.sha256(host_archive.read_bytes()).hexdigest()
+            size = host_archive.stat().st_size
+        else:
+            digest, size = expected["sha256"], expected["bytes"]
         relative = "lan-mod-archives/" + hashlib.sha256(root.encode()).hexdigest() + "/" + digest + ".zip"
         cached = guest / relative
         host_log = host / "cache/VCMI_Client_log.txt"
@@ -955,7 +973,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         guest_result = guest_host_loads + "Player blue will be lead by human\nScenario result screen opened: defeat\n"
         offer = f"LAN archive offer: root={root} sha256={digest}\n"
         first_payload = offer
-        remaining = expected["bytes"]
+        remaining = size
         while remaining:
             chunk = min(remaining, 65536)
             first_payload += f"LAN archive payload: root={root} sha256={digest} bytes={chunk}\n"
@@ -1017,7 +1035,20 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "kit SHA-256"):
                 capture("baseline")
             apk_digest.update({"host-device": "a" * 64, "guest-device": "a" * 64})
+            if native:
+                host_log.write_text("host lobby open\n")
+                with self.assertRaisesRegex(ValueError, "missing native host publication log"):
+                    capture("baseline")
+                host_log.write_text(f"LAN mod '{root}': published approved installed root\n")
             baseline = capture("baseline")
+            if native:
+                self.assertTrue(baseline["native_publication"])
+                self.assertEqual((baseline["sha256"], baseline["bytes"]), (digest, size))
+                original_archive = host_archive.read_bytes()
+                host_archive.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "native host archive changed"):
+                    capture("first")
+                host_archive.write_bytes(original_archive)
             self.assertTrue(baseline["fresh_cache"])
             self.assertTrue(baseline["apk_matches_kit"])
             self.assertEqual(baseline["apk_sha256"], "a" * 64)
@@ -1061,7 +1092,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "before rejoining"):
                 capture_early("first-loss-rejoin-result")
             active = capture_early("first-loss-active", require_receive_timeout=True)
-            self.assertEqual(active["host_payload_bytes"], expected["bytes"])
+            self.assertEqual(active["host_payload_bytes"], size)
             self.assertTrue(active["temporary_preset_active"])
             with self.assertRaisesRegex(ValueError, "temporary LAN session"):
                 capture_early("first-loss-restored")
@@ -1087,7 +1118,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             guest_log.write_text(guest_personal_log)
             rejoined = capture_early("first-loss-rejoin")
             self.assertTrue(rejoined["first_download_loss_rejoin_verified"])
-            self.assertEqual(rejoined["first_host_payload_bytes"], expected["bytes"])
+            self.assertEqual(rejoined["first_host_payload_bytes"], size)
             self.assertEqual(rejoined["repeat_host_payload_bytes"], 0)
             self.assertTrue(rejoined["guest_personal_mods_loaded"])
             self.assertTrue(rejoined["preset_restored"])
@@ -1116,7 +1147,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             result = capture("first-result")
             self.assertTrue(result["guest_host_mods_loaded"])
             self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")
-            self.assertEqual(result["host_payload_bytes"], expected["bytes"])
+            self.assertEqual(result["host_payload_bytes"], size)
             # A guest relaunch can replace both current log files; use the saved result.
             host_log.write_text("restarted host")
             guest_log.write_text("restarted guest")
@@ -1141,7 +1172,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             guest_log.write_text(guest_personal_log)
             evidence = capture("repeat")
             self.assertTrue(evidence["guest_personal_mods_loaded"])
-            self.assertEqual(evidence["first_host_payload_bytes"], expected["bytes"])
+            self.assertEqual(evidence["first_host_payload_bytes"], size)
             self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
             self.assertTrue(evidence["preset_restored_after_both_rounds"])
             with self.assertRaisesRegex(ValueError, "already exists"):
@@ -1222,8 +1253,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertFalse(restored["personal_relaunch_helper_observed"])
             self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (102, 103))
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
-        self.assertTrue(all(path.startswith(("config/", "Mods/", "lan-mod-archives/", "cache/"))
-                            for path in pulled))
+        allowed_paths = ("config/", "Mods/", "lan-mod-archives/", "cache/")
+        if native:
+            allowed_paths += ("lan-mod-shares/",)
+            self.assertIn("lan-mod-shares/" + root + ".zip", pulled)
+        self.assertTrue(all(path.startswith(allowed_paths) for path in pulled))
         self.assertTrue(evidence["both_rounds_result_screens_verified"])
         self.assertEqual(evidence["client_match_results"]["repeat"]["host"]["result"], "victory")
         self.assertEqual((workspace / "first/host.log").read_text(), first_payload + host_result)

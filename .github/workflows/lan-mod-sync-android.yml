@@ -39,6 +39,9 @@ jobs:
           kit="$RUNNER_TEMP/lan-android-kit"
           mkdir -p "$kit/utils"
           python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture"
+          python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture-native" --android-native-publication
+          test ! -e "$kit/fixture-native/host/lan-mod-shares"
+          test ! -e "$kit/fixture-native/guest/lan-mod-archives"
           cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
           python3 "$kit/utils/lan_gui_acceptance.py" --help > /dev/null
           test -z "$(find "$kit" -type l -print -quit)"
@@ -69,13 +72,15 @@ jobs:
           [[ "$digest" =~ ^[0-9a-f]{64}$ && "$filename" == "$map" ]]
           (cd "$map_dir" && printf '%s  %s\n' "$digest" "$map" | sha256sum --check --strict -)
           kit="$RUNNER_TEMP/lan-android-kit"
-          for profile in host guest; do
-            mkdir -p "$kit/fixture/$profile/Maps"
-            cp "$map_dir/$map" "$kit/fixture/$profile/Maps/$map"
+          for fixture in fixture fixture-native; do
+            for profile in host guest; do
+              mkdir -p "$kit/$fixture/$profile/Maps"
+              cp "$map_dir/$map" "$kit/$fixture/$profile/Maps/$map"
+            done
+            cmp "$kit/$fixture/host/Maps/$map" "$kit/$fixture/guest/Maps/$map"
+            printf 'Map source: https://github.com/%s/actions/runs/%s\nSource commit: %s\nSHA-256: %s\n' \
+              "$GITHUB_REPOSITORY" "$run_id" "$source_sha" "$digest" > "$kit/$fixture/MAP_SOURCE.txt"
           done
-          cmp "$kit/fixture/host/Maps/$map" "$kit/fixture/guest/Maps/$map"
-          printf 'Map source: https://github.com/%s/actions/runs/%s\nSource commit: %s\nSHA-256: %s\n' \
-            "$GITHUB_REPOSITORY" "$run_id" "$source_sha" "$digest" > "$kit/fixture/MAP_SOURCE.txt"
 
       - name: Set up Java
         id: java
@@ -184,11 +189,13 @@ jobs:
           import pathlib
           import sys
           kit = pathlib.Path(sys.argv[1])
-          expected_file = kit / "fixture/expected.json"
-          expected = json.loads(expected_file.read_text(encoding="utf-8"))
           with (kit / "VCMI-LAN-acceptance-arm64.apk").open("rb") as apk:
-              expected["apk_sha256"] = hashlib.file_digest(apk, "sha256").hexdigest()
-          expected_file.write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+              digest = hashlib.file_digest(apk, "sha256").hexdigest()
+          for fixture in ("fixture", "fixture-native"):
+              expected_file = kit / fixture / "expected.json"
+              expected = json.loads(expected_file.read_text(encoding="utf-8"))
+              expected["apk_sha256"] = digest
+              expected_file.write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
           PY
           git submodule status --recursive >> "$RUNNER_TEMP/lan-android-kit/SOURCE.txt"
           cat > "$RUNNER_TEMP/lan-android-kit/README.txt" <<'TXT'
@@ -200,7 +207,14 @@ jobs:
           Follow fixture/README.txt to copy the separate host/guest overlays
           into fresh acceptance profiles AFTER importing owned game data and
           stopping the apps. Do not copy these profiles into ordinary VCMI.
-          The host archive is already published; no Python is needed on the host.
+          For prepublished archives use fixture/. For native publication use
+          fixture-native/ instead: use clean profiles, approve lan-ci-extra in
+          the host GUI and decline lan-ci-fixture. After the host opens the lobby
+          and publishes its ZIP, capture baseline before the guest joins, using
+          --fixture-expected fixture-native/expected.json for every capture.
+          The collector verifies actual ZIP contents, the host publication log,
+          stable SHA-256 and exact transferred bytes in both rounds. No Python
+          is needed on either phone. Never mix the two fixture variants.
           Both profiles include the same original LanTwoHumanAcceptanceMap.h3m.
           Select that map on the host for both rounds. See fixture/MAP_SOURCE.txt
           for the successful Linux generator run and verified map SHA-256.
@@ -215,7 +229,8 @@ jobs:
           Data/ or other original game assets.
           From the extracted kit on a machine with Python 3.11 or newer:
             python3 utils/lan_gui_acceptance.py --android-data guest-evidence --baseline baseline.json --first-restored first-restored.json --first-host-log first.log --repeat-host-log repeat.log --root-mod-id lan-ci-extra --expected-sha256 HOST_DIGEST
-          Replace HOST_DIGEST with the sha256 in fixture/expected.json.
+          Replace HOST_DIGEST with the sha256 in fixture/expected.json for the
+          prepublished variant, or the native baseline capture's sha256.
           Alternatively connect both phones over ADB, run adb devices, and collect
           full match evidence using this command at each of five checkpoints:
             python3 utils/lan_gui_acceptance.py --capture-android baseline --workspace evidence --fixture-expected fixture/expected.json --host-serial HOST_SERIAL --guest-serial GUEST_SERIAL
