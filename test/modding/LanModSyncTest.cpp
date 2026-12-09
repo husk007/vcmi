@@ -6307,12 +6307,48 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const auto token = LanRelaunchToken::generate();
 	{
 		ModsPresetState firstPreparation(true);
-		firstPreparation.prepareInstalledOnlyLanSession(localOnly, savedHost);
+		auto firstHost = savedHost;
+		firstHost.approvedHostModsSha256 = ModVerificationInfo::fingerprintHostMods(syncedMods->mods);
+		firstHost.installedOnlyApproval = true;
+		firstPreparation.prepareInstalledOnlyLanSession(localOnly, firstHost);
 		const auto firstToken = LanRelaunchToken::generate();
 		firstPreparation.prepareControlledRelaunch(firstToken);
+
+		// Change the actual server's archive offer while the installed-only guest is restarting.
+		// The gameplay list stays unchanged; only the full archive-bound offer must change.
+		std::filesystem::path withdrawnShare;
+		std::filesystem::path parkedShare;
+		bool shareWithdrawn = false;
+		const auto restoreWithdrawnShare = vstd::makeScopeGuard([&]()
+		{
+			if(shareWithdrawn)
+			{
+				std::error_code error;
+				std::filesystem::rename(parkedShare, withdrawnShare, error);
+				EXPECT_FALSE(error) << "Could not restore the real host archive: " << error.message();
+			}
+		});
+		const char * allowShareRefresh = std::getenv("VCMI_LAN_TEST_SHARE_REFRESH");
+		if(requiredMod && std::string(requiredMod) == "lan-ci-fixture"
+			&& allowShareRefresh && std::string(allowShareRefresh) == "1"
+			&& syncedMods->archives.contains(requiredMod))
+		{
+			const char * configuredShareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+			const auto shareDirectory = configuredShareDirectory && *configuredShareDirectory
+				? std::filesystem::path(configuredShareDirectory)
+				: std::filesystem::path(VCMIDirs::get().userDataPath().native()) / "lan-mod-shares";
+			withdrawnShare = shareDirectory / (std::string(requiredMod) + ".zip");
+			parkedShare = shareDirectory / (std::string(requiredMod) + "-relaunch-" + LanRelaunchToken::generate() + ".pending");
+			ASSERT_TRUE(std::filesystem::is_regular_file(withdrawnShare));
+			std::filesystem::rename(withdrawnShare, parkedShare);
+			shareWithdrawn = true;
+		}
+
 		ModManager firstManager(JsonNode(), true, {}, firstToken);
 		const auto firstTarget = firstManager.consumeLanRejoinTarget();
 		ASSERT_TRUE(firstTarget.has_value());
+		ASSERT_TRUE(firstTarget->installedOnlyApproval);
+		EXPECT_EQ(firstTarget->approvedHostModsSha256, firstHost.approvedHostModsSha256);
 		EXPECT_TRUE(localOnly.matchesResolvedHostMods(syncedMods->mods, firstManager.getActiveMods()));
 		EXPECT_TRUE(localOnly.downloadOrUpdate.empty());
 		EXPECT_TRUE(localOnly.reuseCachedArchive.empty());
@@ -6325,13 +6361,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto * firstLobby = dynamic_cast<LobbyModSyncPreview *>(firstPreview.response.get());
 		ASSERT_NE(firstLobby, nullptr);
 		ASSERT_TRUE(firstLobby->acceptingPlayers);
-		EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(firstLobby->mods, firstLobby->archives),
-			firstTarget->approvedHostModsSha256);
+		ASSERT_TRUE(ModVerificationInfo::matchesLanRejoinApproval(firstLobby->mods, firstLobby->archives,
+			firstTarget->approvedHostModsSha256, firstTarget->installedOnlyApproval));
+		const auto firstLiveOffer = ModVerificationInfo::fingerprintLanHostOffer(firstLobby->mods, firstLobby->archives);
+		if(shareWithdrawn)
+		{
+			EXPECT_FALSE(firstLobby->archives.contains(requiredMod));
+			EXPECT_NE(firstLiveOffer, savedHost.approvedHostModsSha256);
+			EXPECT_FALSE(ModVerificationInfo::matchesLanRejoinApproval(firstLobby->mods, firstLobby->archives,
+				savedHost.approvedHostModsSha256, false));
+		}
 		firstPreview.connection->close();
 
 		JoinGuest firstPreparedConnection;
 		firstPreparedConnection.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
-			+ firstTarget->approvedHostModsSha256 + ":" + firstPreparedConnection.uuid;
+			+ firstLiveOffer + ":" + firstPreparedConnection.uuid;
 		network->getContext().restart();
 		network->connectToRemote(firstPreparedConnection, firstTarget->hostname, firstTarget->port);
 		network->getContext().run_for(std::chrono::seconds(4));
@@ -6350,6 +6394,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		if(installedJoinPayload)
 			EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload)
 				<< "First installed-only negotiated join transmitted an archive";
+		EXPECT_EQ(firstRestored.getActivePreset(), personalName);
+		EXPECT_EQ(firstRestored.exportCurrentPreset().toCompactString(), personalPreset);
+		EXPECT_EQ(firstRestored.getAllPresets(), personalPresets);
+		EXPECT_EQ(firstRestored.getActiveMods(), personalMods);
+		if(shareWithdrawn)
+		{
+			std::filesystem::rename(parkedShare, withdrawnShare);
+			shareWithdrawn = false;
+			RecordProperty("installedOnlyLiveOfferChangedDuringRelaunch", "passed");
+		}
 
 		if(requiredMod)
 		{
