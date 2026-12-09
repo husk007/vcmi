@@ -514,6 +514,76 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "original content"):
             verify_installed_only_guest(data, config, baseline, host_evidence, digest)
 
+    def test_installed_only_desktop_repeat_requires_first_restoration_and_zero_payload_again(self):
+        workspace = self.base / "installed-repeat"
+        data, config, baseline = manual_session(self.owned, workspace, "guest", installed_only=True)
+        host_evidence = self.base / "host-evidence"
+        digest = "a" * 64
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        host_loads = "".join(f"Loading mod: OK ({mod})\n" for mod in
+                             ("lan-ci-fixture", "lan-ci-extra", "lan-ci-extra.units"))
+        personal_loads = "".join(f"Loading mod: OK ({mod})\n" for mod in
+                                 ("lan-guest-private", "lan-guest-private.units"))
+        live_log = desktop_round_logs(workspace, "guest")["client"]
+        live_log.parent.mkdir(parents=True, exist_ok=True)
+        live_log.write_text(personal_loads + "Initialization of VCMI (together): 1\n")
+
+        def stage_result(round_name):
+            host_result = host_evidence / round_name / "result"
+            guest_result = workspace / "desktop-evidence" / round_name / "result"
+            host_result.mkdir(parents=True)
+            guest_result.mkdir(parents=True)
+            (host_result / "client.log").write_text(
+                "Player red will be lead by human\nScenario result screen opened: victory\n")
+            (guest_result / "client.log").write_text(
+                host_loads + "Player blue will be lead by human\nScenario result screen opened: defeat\n")
+            (host_result / "server.log").write_text(offer)
+            return host_result / "server.log"
+
+        args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
+                                  manual_role="guest", installed_only=True, verify_only=True,
+                                  first_join_host=None, repeat_join_host=None, record_first=True,
+                                  desktop_host_evidence=host_evidence, expected_sha256=digest)
+        repeat = argparse.Namespace(**vars(args))
+        repeat.verify_only = False
+        repeat.record_first = False
+        repeat.repeat_join_host = "192.0.2.2"
+        repeat.manual_round = "repeat"
+        with self.assertRaisesRegex(ValueError, "record the first installed-only guest restoration"):
+            run_manual(repeat)
+        stage_result("first")
+        with patch("builtins.print"):
+            self.assertEqual(run_manual(args), 0)
+        record = workspace / "first-installed-only-evidence.json"
+        self.assertTrue(record.is_file())
+        self.assertTrue((workspace / "desktop-evidence" / "first" / "restored.log").is_file())
+        settings = config / "vcmi" / "modSettings.json"
+        current = json.loads(settings.read_text())
+        current["presets"]["personal"]["settings"]["lan-ci-extra"]["units"] = True
+        settings.write_text(json.dumps(current))
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            run_manual(repeat)
+        settings.write_bytes(baseline.read_bytes())
+
+        args.record_first = False
+        with self.assertRaises(FileNotFoundError):
+            run_manual(args)
+        repeat_server = stage_result("repeat")
+        repeat_server.write_text(offer + f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=1\n")
+        with self.assertRaisesRegex(ValueError, "transferred 1"):
+            run_manual(args)
+        repeat_server.write_text(offer)
+        with patch("builtins.print") as result:
+            self.assertEqual(run_manual(args), 0)
+        evidence = json.loads(result.call_args.args[0])
+        self.assertEqual(evidence["first_host_payload_bytes"], 0)
+        self.assertEqual(evidence["repeat_host_payload_bytes"], 0)
+        self.assertTrue(evidence["preset_restored_after_both_rounds"])
+        self.assertTrue(evidence["guest_host_and_personal_mods_loaded_after_both_rounds"])
+        self.assertEqual(set(evidence["client_match_results"]), {"first", "repeat"})
+        self.assertTrue((workspace / "desktop-evidence" / "repeat" / "restored.log").is_file())
+        self.assertFalse((data / "lan-mod-archives").exists())
+
     def test_manual_devices_use_separate_profiles_and_guest_starts_without_cache(self):
         host = self.base / "host"
         guest = self.base / "guest"

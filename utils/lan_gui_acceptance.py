@@ -602,17 +602,21 @@ def installed_mod_hashes(data: Path) -> dict:
             for path in sorted(mods.rglob("*")) if path.is_file()}
 
 
-def verify_installed_only_guest(data: Path, config: Path, baseline: Path,
-                                host_evidence: Path, expected_digest: str) -> dict:
-    """Verify a completed installed-only match without an archive download."""
+def verify_installed_only_state(data: Path, config: Path, baseline: Path):
     verify_restored_guest_preset(config, baseline)
     original = json.loads((baseline.parent / "original-installed-mods.json").read_text(encoding="utf-8"))
     if installed_mod_hashes(data) != original:
         raise ValueError("guest installed mods differ from their original content")
     if any((data / "lan-mod-archives").rglob("*.zip")):
         raise ValueError("installed-only guest unexpectedly has cached archives")
-    host_result = host_evidence / "first" / "result"
-    guest_result = baseline.parent / "desktop-evidence" / "first" / "result"
+
+
+def verify_installed_only_guest(data: Path, config: Path, baseline: Path,
+                                host_evidence: Path, expected_digest: str, *, round_name="first") -> dict:
+    """Verify a completed installed-only match without an archive download."""
+    verify_installed_only_state(data, config, baseline)
+    host_result = host_evidence / round_name / "result"
+    guest_result = baseline.parent / "desktop-evidence" / round_name / "result"
     payload = read_host_payload_bytes(host_result / "server.log", expected_digest.lower(), "lan-ci-extra")
     if payload != 0:
         raise ValueError(f"installed-only match transferred {payload} archive bytes")
@@ -1705,7 +1709,14 @@ def run_manual(args: argparse.Namespace) -> int:
         existing_only=args.verify_only or bool(capture_round) or bool(repeat_host),
         fresh_only=bool(args.first_join_host), installed_only=installed_only,
         native_host_publication=native)
-    if repeat_host:
+    installed_record = baseline.parent / "first-installed-only-evidence.json"
+    if installed_only and (repeat_host or getattr(args, "manual_round", None) == "repeat"):
+        if not installed_record.is_file():
+            raise ValueError("record the first installed-only guest restoration before repeat join")
+        verify_installed_only_state(data, config, baseline)
+        verify_guest_runtime_mod_loads(baseline.parent / "desktop-evidence" / "first" / "restored.log",
+                                       personal=True)
+    elif repeat_host:
         record = baseline.parent / "first-round-evidence.json"
         if not record.is_file():
             raise ValueError("record the first guest restoration before a direct repeat join")
@@ -1718,8 +1729,33 @@ def run_manual(args: argparse.Namespace) -> int:
     if args.verify_only and installed_only:
         evidence = verify_installed_only_guest(
             data, config, baseline, args.desktop_host_evidence, args.expected_sha256)
-        capture_desktop_guest_restoration(baseline.parent, "first")
-        evidence["guest_host_and_personal_mods_loaded"] = True
+        if args.record_first or not installed_record.is_file():
+            capture_desktop_guest_restoration(baseline.parent, "first")
+            evidence["guest_host_and_personal_mods_loaded"] = True
+            if args.record_first:
+                with installed_record.open("x", encoding="utf-8") as output:
+                    json.dump({"sha256": args.expected_sha256.lower(), "first": evidence}, output, indent=2)
+                evidence["first_round_recorded"] = True
+        else:
+            evidence["guest_host_and_personal_mods_loaded"] = True
+            first = json.loads(installed_record.read_text(encoding="utf-8"))
+            if first != {"sha256": args.expected_sha256.lower(), "first": evidence}:
+                raise ValueError("first installed-only match evidence differs from the recorded round")
+            first_dir = baseline.parent / "desktop-evidence" / "first"
+            verify_guest_runtime_mod_loads(first_dir / "result" / "client.log", personal=False)
+            verify_guest_runtime_mod_loads(first_dir / "restored.log", personal=True)
+            repeat = verify_installed_only_guest(
+                data, config, baseline, args.desktop_host_evidence, args.expected_sha256, round_name="repeat")
+            capture_desktop_guest_restoration(baseline.parent, "repeat")
+            evidence = {
+                "preset_restored_after_both_rounds": True,
+                "installed_mods_unchanged": True,
+                "guest_host_and_personal_mods_loaded_after_both_rounds": True,
+                "first_host_payload_bytes": first["first"]["host_payload_bytes"],
+                "repeat_host_payload_bytes": repeat["host_payload_bytes"],
+                "client_match_results": {"first": first["first"]["client_match_results"],
+                                         "repeat": repeat["client_match_results"]}
+            }
         print(json.dumps(evidence, indent=2))
         return 0
     if args.verify_only:
@@ -1830,8 +1866,12 @@ def run_manual(args: argparse.Namespace) -> int:
     if repeat_host:
         command.extend(["--lan-preview-host", repeat_host,
                         "--lan-preview-port", str(args.repeat_join_port)])
-        print("Repeat guest: opening the live host preview with the recorded personal profile and cache. "
-              "Use Join on the unchanged offer; host logs must confirm zero archive bytes.", flush=True)
+        if installed_only:
+            print("Repeat installed-only guest: Join must activate the same disabled installed mods. "
+                  "Host logs must confirm zero archive bytes again.", flush=True)
+        else:
+            print("Repeat guest: opening the live host preview with the recorded personal profile and cache. "
+                  "Use Join on the unchanged offer; host logs must confirm zero archive bytes.", flush=True)
     if os.name == "nt":
         print("Wait for the relaunched client to exit before verifying the restored preset.", flush=True)
         return subprocess.run(command, cwd=binaries, env=env).returncode
@@ -1872,7 +1912,7 @@ def main() -> int:
     parser.add_argument("--native-host-publication", action="store_true",
                         help="manual host: approve publication in the GUI, capture native ZIPs and verify digest reuse")
     parser.add_argument("--installed-only", action="store_true",
-                        help="manual guest with both required roots installed but disabled; verify one zero-transfer match")
+                        help="manual guest with both required roots installed but disabled; verify zero-transfer matches")
     parser.add_argument("--workspace", type=Path,
                         help="persistent profile path for manual LAN testing; reuse for the second match")
     parser.add_argument("--first-join-host",
@@ -1894,7 +1934,7 @@ def main() -> int:
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
     parser.add_argument("--record-first", action="store_true",
-                        help="with --verify-only, record the guest restoration and cache after the first match")
+                        help="with --verify-only, record the guest restoration and installed-only or cache evidence after the first match")
     parser.add_argument("--expected-sha256",
                         help="host's printed lan-ci-extra digest for --verify-only")
     parser.add_argument("--first-host-log", type=Path,
@@ -1944,12 +1984,11 @@ def main() -> int:
             or args.capture_android or args.android_data or args.prepare_android_fixture):
         parser.error("--native-host-publication requires a marked manual host round or result capture")
     if args.installed_only:
-        if (args.manual_role != "guest" or args.manual_round == "repeat"
-                or args.capture_desktop_result == "repeat" or args.repeat_join_host is not None
-                or args.repeat_join_port is not None or args.record_first
-                or args.first_host_log or args.repeat_host_log or args.capture_android
-                or args.android_data or args.prepare_android_fixture):
-            parser.error("--installed-only requires a single manual desktop guest match")
+        if (args.manual_role != "guest" or args.first_host_log or args.repeat_host_log
+                or args.capture_android or args.android_data or args.prepare_android_fixture):
+            parser.error("--installed-only requires a manual desktop guest match")
+        if args.repeat_join_host and args.manual_round != "repeat":
+            parser.error("installed-only repeat join requires --manual-round repeat")
         if args.verify_only and not args.desktop_host_evidence:
             parser.error("installed-only verification requires --desktop-host-evidence")
     if args.manual_round or args.capture_desktop_result or args.desktop_host_evidence:
@@ -1962,8 +2001,9 @@ def main() -> int:
                                             or args.repeat_join_host or args.manual_map or args.expected_sha256):
             parser.error("--capture-desktop-result is a separate live result capture")
         if args.desktop_host_evidence and (args.manual_role != "guest" or not args.verify_only
-                                           or args.record_first or args.first_host_log or args.repeat_host_log):
-            parser.error("--desktop-host-evidence requires final guest --verify-only without explicit host logs")
+                                           or (args.record_first and not args.installed_only)
+                                           or args.first_host_log or args.repeat_host_log):
+            parser.error("--desktop-host-evidence requires guest --verify-only without explicit host logs")
     if args.first_join_host is not None or args.first_join_port is not None:
         if (not args.first_join_host or any(c.isspace() for c in args.first_join_host)
                 or args.first_join_port is None or not 1 <= args.first_join_port <= 65535
