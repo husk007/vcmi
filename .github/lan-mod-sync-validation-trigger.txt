@@ -1,2 +1,2 @@
-Checkpoint after 3285643cad76123f10f63c8ea580314085d2fd51: validate installed-only guest confirmation during native host archive publication, preserving full offer binding for archive consent and controlled rejoin.
+Checkpoint after 1889c65bea5d862dbce3eb6ff85c5710c12ef8dd: validate installed-only gameplay approval across controlled relaunch during native host archive publication; retain full-offer binding for staged packages and final registration.
 Full-CTest: no
