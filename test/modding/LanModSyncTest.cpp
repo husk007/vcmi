@@ -598,9 +598,11 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 		int disconnects = 0;
 		bool waitingForRegistration = false;
 		bool registrationReceived = false;
+		std::vector<std::byte> received;
 		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
-		void onPacketReceived(const NetworkConnectionPtr & connection, const std::vector<std::byte> &) override
+		void onPacketReceived(const NetworkConnectionPtr & connection, const std::vector<std::byte> & bytes) override
 		{
+			received = bytes;
 			if(waitingForRegistration)
 			{
 				waitingForRegistration = false;
@@ -608,7 +610,7 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 				connection->setReceiveTimeout(std::chrono::seconds(6), true);
 			}
 		}
-	} silentGuest, activeGuest, legacyGuest, stalledArchiveGuest, activeArchiveGuest;
+	} silentGuest, activeGuest, legacyGuest, stalledArchiveGuest, activeArchiveGuest, startingGuest, startingHost;
 
 	NetworkSocket silentHost(context);
 	NetworkSocket activeHost(context);
@@ -630,6 +632,10 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	auto legacy = connectGuest(legacyGuest, legacyHost);
 	auto stalledArchive = connectGuest(stalledArchiveGuest, stalledArchiveHost);
 	auto activeArchive = connectGuest(activeArchiveGuest, activeArchiveHost);
+	auto startingHostSocket = std::make_shared<NetworkSocket>(context);
+	auto starting = connectGuest(startingGuest, *startingHostSocket);
+	auto startingHostConnection = std::make_shared<NetworkConnection>(startingHost, startingHostSocket, context);
+	starting->setReceiveTimeout(std::chrono::seconds(6));
 	silent->setReceiveTimeout(std::chrono::seconds(6));
 	activeGuest.waitingForRegistration = true;
 	active->setReceiveTimeout(std::chrono::seconds(6), false);
@@ -661,6 +667,26 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 		const uint32_t payload[] = {sizeof(uint32_t), 42};
 		boost::asio::write(activeArchiveHost, boost::asio::buffer(payload), writeError);
 		archivePayloadSent = !writeError;
+
+		// Simulate a registered peer finishing local game initialization after
+		// its old deadline expired. The host has not sent any packet yet.
+		starting->setReceiveTimeout(std::chrono::seconds(6));
+		startingHostConnection->start();
+	});
+
+	// Exchange gameplay-shaped payloads after the original heartbeat deadline.
+	// The host's own first heartbeat is not due until 17 seconds, so it cannot
+	// accidentally keep the guest alive before its first timeout check.
+	const std::vector<std::byte> guestPayload{std::byte{43}};
+	const std::vector<std::byte> hostPayload{std::byte{44}};
+	NetworkTimer gameplay(context);
+	gameplay.expires_after(std::chrono::milliseconds(10500));
+	gameplay.async_wait([&](const boost::system::error_code & ec)
+	{
+		if(ec || startingGuest.disconnects || startingHost.disconnects)
+			return;
+		starting->sendPacket(guestPayload);
+		startingHostConnection->sendPacket(hostPayload);
 	});
 
 	context.run_for(std::chrono::seconds(11));
@@ -673,12 +699,18 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	EXPECT_TRUE(activeGuest.registrationReceived);
 	EXPECT_EQ(activeGuest.disconnects, 0) << "A registered lobby guest must survive idle heartbeats";
 	EXPECT_EQ(legacyGuest.disconnects, 0) << "Default TCP behavior must remain unchanged";
+	EXPECT_EQ(startingGuest.disconnects, 0) << "Local initialization must not consume the renewed peer deadline";
+	EXPECT_EQ(startingHost.disconnects, 0);
+	EXPECT_EQ(startingGuest.received, hostPayload);
+	EXPECT_EQ(startingHost.received, guestPayload);
 
 	silent->close();
 	active->close();
 	legacy->close();
 	stalledArchive->close();
 	activeArchive->close();
+	starting->close();
+	startingHostConnection->close();
 	context.restart();
 	context.poll();
 	EXPECT_EQ(silentGuest.disconnects, 1);
