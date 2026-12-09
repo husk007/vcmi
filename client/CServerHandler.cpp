@@ -2072,8 +2072,10 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					ENGINE->windows().popWindows(1);
 					const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
 					logNetwork->info("LAN installed-only join requesting fresh lobby preview");
+					// No host archive is mounted by this path. Publication may finish
+					// while the fresh preview is in flight.
 					startLobbyPreview(address, port, std::move(join), supportsPreview, false,
-						selectedHost.approvedHostModsSha256, false, true);
+						ModVerificationInfo::fingerprintHostMods(hostMods), false, true);
 					return;
 				}
 				// Reuse the prepared-archive confirmation path for an already
@@ -2145,8 +2147,10 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	if(resumeInstalledJoin)
 	{
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+		// Only the pre-activation check ignores archive publication. performJoin
+		// persists the fresh full offer for registration after controlled relaunch.
 		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
-			&& selectedHost.approvedHostModsSha256 == approvedHostModsSha256
+			&& ModVerificationInfo::fingerprintHostMods(hostMods) == approvedHostModsSha256
 			&& room && room->allowsInstalledOnlyLanJoin())
 		{
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);

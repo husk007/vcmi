@@ -1515,6 +1515,10 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	EXPECT_EQ(ModVerificationInfo::buildHostArchiveManifest(mods, host).at("native-share").sha256, digest);
 	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
 
+	// A locally installed guest can confirm the same mod list while the
+	// host publishes another root. Archive-based consent remains offer-bound.
+	const auto installedOnlyApproval = ModVerificationInfo::fingerprintHostMods(mods);
+	const auto archiveApproval = ModVerificationInfo::fingerprintLanHostOffer(mods, manifest);
 	// A later, separate approval publishes only that root. Declined content stays private.
 	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-later"}, host, cancelled),
 		(std::set<TModID>{"native-later"}));
@@ -1525,6 +1529,11 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-private.zip"));
 	EXPECT_EQ(updatedManifest.at("native-share").sha256, digest);
 	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
+	EXPECT_EQ(installedOnlyApproval, ModVerificationInfo::fingerprintHostMods(mods));
+	EXPECT_NE(archiveApproval, ModVerificationInfo::fingerprintLanHostOffer(mods, updatedManifest));
+	auto changedMods = mods;
+	changedMods.at("native-share.units").version = CModVersion::fromString("2.0");
+	EXPECT_NE(installedOnlyApproval, ModVerificationInfo::fingerprintHostMods(changedMods));
 }
 
 TEST(LanModSyncTest, HostStagedArchiveManifestFeedsGuestVerifiedCachePreflight)
