@@ -280,6 +280,7 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	{
 		std::optional<std::chrono::milliseconds> timeout;
 		bool includesHeartbeats = false;
+		unsigned timeoutUpdates = 0;
 		void sendPacket(const std::vector<std::byte> &) override {}
 		void setAsyncWritesEnabled(bool) override {}
 		void close() override {}
@@ -287,6 +288,7 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 		{
 			timeout = value;
 			includesHeartbeats = includeHeartbeats;
+			++timeoutUpdates;
 		}
 	};
 
@@ -295,9 +297,11 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	auto localConnection = std::make_shared<TimeoutProbe>();
 	localGame.onNewConnection(localConnection);
 	EXPECT_FALSE(localConnection->timeout.has_value());
-	localGame.activeConnections.clear();
+	localGame.activeConnections.back()->connectionID = GameConnectionID::FIRST_CONNECTION;
 	localGame.setState(EServerState::GAMEPLAY);
 	localGame.setState(EServerState::LOBBY);
+	EXPECT_EQ(localConnection->timeoutUpdates, 0u);
+	localGame.activeConnections.clear();
 	reservation.open(Udp::v4());
 	reservation.bind(Udp::endpoint(Udp::v4(), 3030), error);
 	ASSERT_FALSE(error) << "Local-only game reserved LAN discovery: " << error.message();
@@ -315,6 +319,21 @@ TEST(LanModSyncTest, ProductionHostAdvertisesAssignedPortAndResumesDiscoveryOnRe
 	ASSERT_TRUE(lanConnection->timeout.has_value());
 	EXPECT_EQ(*lanConnection->timeout, std::chrono::minutes(3));
 	EXPECT_TRUE(lanConnection->includesHeartbeats);
+	server.activeConnections.back()->connectionID = GameConnectionID::FIRST_CONNECTION;
+	auto previewConnection = std::make_shared<TimeoutProbe>();
+	server.onNewConnection(previewConnection);
+	ASSERT_EQ(lanConnection->timeoutUpdates, 1u);
+	ASSERT_EQ(previewConnection->timeoutUpdates, 1u);
+	// Local game initialization must not consume the registered peer's idle budget.
+	server.setState(EServerState::GAMEPLAY);
+	EXPECT_EQ(lanConnection->timeoutUpdates, 2u);
+	EXPECT_EQ(*lanConnection->timeout, std::chrono::minutes(3));
+	EXPECT_TRUE(lanConnection->includesHeartbeats);
+	server.setState(EServerState::GAMEPLAY);
+	EXPECT_EQ(lanConnection->timeoutUpdates, 2u);
+	server.setState(EServerState::LOBBY);
+	EXPECT_EQ(lanConnection->timeoutUpdates, 3u);
+	EXPECT_EQ(previewConnection->timeoutUpdates, 1u);
 	server.activeConnections.clear();
 
 	auto & context = server.getNetworkHandler().getContext();

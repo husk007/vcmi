@@ -201,11 +201,29 @@ void CVCMIServer::setState(EServerState value)
 	if(state == EServerState::LOBBY && value != EServerState::LOBBY)
 		lanHostArchiveTransfers.clear();
 
+	// The server may have spent the entire previous inactivity interval initializing
+	// the map or the first turn without servicing any incoming socket callbacks.
+	if(state != value && (value == EServerState::GAMEPLAY || value == EServerState::LOBBY))
+		refreshLanPlayerTimeouts();
+
 	state = value;
 
 	if (state == EServerState::SHUTDOWN)
 		networkHandler->stop();
 }
+void CVCMIServer::refreshLanPlayerTimeouts()
+{
+	if(!listeningForConnections)
+		return;
+
+	for(const auto & player : activeConnections)
+	{
+		if(!isTransientLanConnection(player))
+			if(auto connection = player->getConnection())
+				connection->setReceiveTimeout(std::chrono::minutes(3));
+	}
+}
+
 void CVCMIServer::startDiscoveryListener()
 {
 	if(!listeningForConnections)
@@ -415,6 +433,10 @@ bool CVCMIServer::prepareToStartGame()
 	current.finish();
 	progressTrackingThread.join();
 
+	// Map preparation runs on the host network thread. Do not treat time
+	// spent preparing a game (including a failed start) as peer inactivity.
+	refreshLanPlayerTimeouts();
+
 	if (!started)
 		return false;
 
@@ -470,7 +492,7 @@ void CVCMIServer::startGameImmediately()
 
 void CVCMIServer::onDisconnected(const std::shared_ptr<INetworkConnection> & connection, const std::string & errorMessage)
 {
-	logNetwork->error("Network error receiving a pack. Connection has been closed");
+	logNetwork->error("Network connection closed (server state %d): %s", static_cast<int>(getState()), errorMessage);
 
 	std::shared_ptr<GameConnection> c = findConnection(connection);
 

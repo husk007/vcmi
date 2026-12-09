@@ -51,6 +51,7 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 
 	std::shared_ptr<GameConnection> findConnection(const std::shared_ptr<INetworkConnection> &);
 	bool isTransientLanConnection(const std::shared_ptr<GameConnection> & connection) const;
+	void refreshLanPlayerTimeouts();
 
 	GameConnectionID currentClientId;
 	PlayerConnectionID currentPlayerId;
