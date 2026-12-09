@@ -428,13 +428,11 @@ def run(args: argparse.Namespace) -> int:
                     missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match,
                                                          interruption=interruption)
                 host_dropped = not args.drop_host or server.poll() == -signal.SIGKILL
-                silent_host_alive = not args.silent_host or server.poll() is None
-                passed = (completed.returncode == 0 and required_pass and not missing
-                          and host_dropped and silent_host_alive)
+                # The silent-host XML marker checks liveness during recovery.
+                # vcmitest resumes the process afterwards, so it may exit normally.
+                passed = completed.returncode == 0 and required_pass and not missing and host_dropped
                 if not host_dropped:
                     print("Isolated host did not terminate with the expected injected SIGKILL", file=sys.stderr)
-                if not silent_host_alive:
-                    print("Silent host exited before receive-timeout recovery", file=sys.stderr)
                 if passed and not (args.lobby_only or args.start_map):
                     host_log = Path(env["VCMI_LAN_TEST_HOST_LOG"]).read_text(encoding="utf-8", errors="replace")
                     verify_native_host_payload(host_data, host_log, native_digest)
