@@ -776,19 +776,44 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         workspace = self.base / "native-host"
         binaries = self.base / "bin"
         binaries.mkdir()
-        executable = binaries / "vcmiclient"
-        executable.touch()
-        executable.chmod(0o755)
+        windows = sys.platform == "win32"
+        if windows:
+            for name in ("VCMI_client.exe", "VCMI_server.exe", "VCMI_lib.dll"):
+                (binaries / name).write_bytes(b"engine binary placeholder")
+            for name in ("config", "Mods", "scripts"):
+                (binaries / name).mkdir()
+        else:
+            executable = binaries / "vcmiclient"
+            executable.touch()
+            executable.chmod(0o755)
         args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
                                   manual_role="host", manual_round="first",
                                   native_host_publication=True, verify_only=False,
                                   first_join_host=None, manual_map=None, bin_dir=binaries)
-        with patch("utils.lan_gui_acceptance.os.chdir"), \
-                patch("utils.lan_gui_acceptance.os.execve") as launch, \
-                patch("utils.lan_gui_acceptance.subprocess.run") as publisher:
-            self.assertEqual(run_manual(args), 0)
-            launch.assert_called_once()
-            publisher.assert_not_called()
+
+        def launch_native_round():
+            with patch("utils.lan_gui_acceptance.os.chdir"), \
+                    patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                    patch("utils.lan_gui_acceptance.subprocess.run",
+                          return_value=subprocess.CompletedProcess([], 0)) as run:
+                self.assertEqual(run_manual(args), 0)
+                if windows:
+                    launch.assert_not_called()
+                    run.assert_called_once()
+                    runtime = workspace.resolve() / "windows-bin"
+                    self.assertEqual(run.call_args.args[0],
+                                     [str(runtime / "VCMI_client.exe"), "--nointro"])
+                    self.assertEqual(run.call_args.kwargs["cwd"], runtime)
+                    dirs = json.loads((runtime / "config" / "dirs.json").read_text(encoding="utf-8"))
+                    self.assertEqual(Path(dirs["userDataPath"]), workspace.resolve() / "share" / "vcmi")
+                    self.assertEqual(Path(dirs["userLogsPath"]), workspace.resolve() / "logs")
+                    self.assertFalse((runtime / "Data").exists())
+                else:
+                    launch.assert_called_once()
+                    run.assert_not_called()
+                    self.assertEqual(launch.call_args.args[1], [str(executable.resolve()), "--nointro"])
+
+        launch_native_round()
         data = workspace / "share" / "vcmi"
         shares = data / "lan-mod-shares"
         self.assertFalse(shares.exists())
@@ -818,12 +843,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         first = capture_desktop_result(workspace, "host", "first")
         self.assertEqual(first["native_publication"]["lan-ci-extra"]["sha256"], digests["lan-ci-extra"])
         args.manual_round = "repeat"
-        with patch("utils.lan_gui_acceptance.os.chdir"), \
-                patch("utils.lan_gui_acceptance.os.execve") as launch, \
-                patch("utils.lan_gui_acceptance.subprocess.run") as publisher:
-            self.assertEqual(run_manual(args), 0)
-            launch.assert_called_once()
-            publisher.assert_not_called()
+        launch_native_round()
         logs["client"].write_text("Repeat launch\nPlayer red will be lead by human\n"
                                   "Scenario result screen opened: victory\n")
         logs["server"].write_text("Repeat launch\n" + offer)
