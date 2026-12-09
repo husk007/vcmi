@@ -1,2 +1,3 @@
-Checkpoint after 1889c65bea5d862dbce3eb6ff85c5710c12ef8dd: validate installed-only gameplay approval across controlled relaunch during native host archive publication; retain full-offer binding for staged packages and final registration.
+Checkpoint after 89c34182a87598343fbf13d174c4309c77f2cb19: validate registered LAN peer inactivity rearming across game initialization and lobby/gameplay transitions, including unchanged transient preview and local-only connections.
+Previous checkpoint e43381f: CI #48295716619 passed 116 LAN tests, 2 map tests and 2 additional real-server match runs; live archive withdrawal during installed-only relaunch passed. Licensed GUI skipped.
 Full-CTest: no
