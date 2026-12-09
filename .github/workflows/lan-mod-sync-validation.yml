@@ -225,8 +225,9 @@ jobs:
               for index in range(2200):
                   target.write(sha256(f"vcmi-lan-fixture-{index}".encode()).digest())
           PY
-          # The second active root proves a single host preset can publish
-          # several independently selected archives in one invocation.
+          # The second active root includes a nested gameplay submod. The
+          # isolated server will publish this root natively; the first root
+          # retains the existing explicitly generated Python ZIP.
           mkdir -p "$HOME/.local/share/vcmi/Mods/lan-ci-extra/assets"
           cat > "$HOME/.local/share/vcmi/Mods/lan-ci-extra/mod.json" <<'JSON'
           {
@@ -306,6 +307,17 @@ jobs:
           test ! -L "$host_data/lan-mod-shares/lan-ci-fixture.zip"
           test -f "$host_data/lan-mod-shares/lan-ci-extra.zip"
           test ! -L "$host_data/lan-mod-shares/lan-ci-extra.zip"
+          # The Python publisher is still exercised above, but this isolated
+          # host must start without the second ZIP. Give the production server
+          # a real installed directory (native publication rejects symlinks).
+          rm "$host_data/lan-mod-shares/lan-ci-extra.zip"
+          rm "$host_data/Mods/lan-ci-extra"
+          cp -a "$HOME/.local/share/vcmi/Mods/lan-ci-extra" "$host_data/Mods/lan-ci-extra"
+          test ! -L "$host_data/Mods/lan-ci-extra"
+          test ! -e "$host_data/lan-mod-shares/lan-ci-extra.zip"
+          cat > "$RUNNER_TEMP/lan-host-config/vcmi/settings.json" <<'JSON'
+          {"server":{"lanShareApprovedRoots":["lan-ci-extra"]}}
+          JSON
           test -f out/build/linux-gcc-test/bin/test/testdata/vcmi-test/mod.json
           cp -a out/build/linux-gcc-test/bin/test/testdata/vcmi-test "$host_data/Mods/vcmi-test"
           python3 - <<'PY'
@@ -374,6 +386,10 @@ jobs:
           sudo ip -n "$namespace" addr show dev vcmi-lan-h
           # The isolated server namespace has its own TCP port space.
           port=3030
+          share_dir="$RUNNER_TEMP/lan-host-data/vcmi/lan-mod-shares"
+          native_archive="$share_dir/lan-ci-extra.zip"
+          test ! -e "$native_archive"
+          explicit_digest="$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)"
           sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
             HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
             XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$RUNNER_TEMP/lan-host-cache" \
@@ -386,6 +402,21 @@ jobs:
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           fi
+          # Wait for native publication without opening a disposable TCP
+          # connection. A successful transfer must originate from this ZIP.
+          for attempt in $(seq 1 60); do
+            if [ -s "$native_archive" ]; then break; fi
+            if ! kill -0 "$host_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ ! -s "$native_archive" ]; then
+            tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
+            exit 1
+          fi
+          test ! -L "$native_archive"
+          test "$(stat -c %s "$native_archive")" -gt 65536
+          native_digest="$(sha256sum "$native_archive" | cut -d ' ' -f 1)"
+          test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
           export VCMI_LAN_TEST_SERVER_PORT="$port"
           export VCMI_LAN_TEST_HOST_LOG="$RUNNER_TEMP/lan-host-cache/vcmi/VCMI_Server_log.txt"
           export VCMI_LAN_TEST_REQUIRED_MOD="lan-ci-fixture"
@@ -407,6 +438,12 @@ jobs:
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           }
+
+          # Native publication must have occurred in the actual server process,
+          # and the full guest transfer/rejoin suite must preserve its digest.
+          grep -Fq "LAN mod 'lan-ci-extra': published approved installed root" "$VCMI_LAN_TEST_HOST_LOG"
+          test "$(sha256sum "$native_archive" | cut -d ' ' -f 1)" = "$native_digest"
+          test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
 
           # A second independent host preserves the original legacy gameplay gate
           # while the cache-backed guest takes the released seat into a full match.
@@ -468,6 +505,10 @@ jobs:
             wait "$host_pid" 2>/dev/null || true
             host_pid=
             kill -0 "$discovery_pid"
+            # A new host process with the same approval must not republish or
+            # replace the archive already used by the guest's digest cache.
+            test "$(sha256sum "$native_archive" | cut -d ' ' -f 1)" = "$native_digest"
+            test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
             port=$((port + 1))
           done
           unset VCMI_LAN_TEST_MIXED_MATCH
