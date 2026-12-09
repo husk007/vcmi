@@ -5388,6 +5388,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// Keep the downloaded profile alive until the optional cache-backed match ends.
 	const bool cacheMatchRequested = std::getenv("VCMI_LAN_TEST_CACHE_MATCH") != nullptr;
 	const bool mixedMatchRequested = cacheMatchRequested && std::getenv("VCMI_LAN_TEST_MIXED_MATCH") != nullptr;
+	const bool interruptActiveMatch = std::getenv("VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH") != nullptr;
+	if(interruptActiveMatch)
+	{
+#if defined(__linux__) && !defined(VCMI_MOBILE)
+		ASSERT_TRUE(mixedMatchRequested);
+		ASSERT_NE(std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"), nullptr);
+#else
+		FAIL() << "Active-turn host-loss fixture requires a disposable Linux host";
+#endif
+	}
 	std::function<void()> recoverMixedMatch;
 	std::optional<LanRejoinTarget> recoveredCacheMatchTarget;
 	std::filesystem::path recoveredCacheMatchData;
@@ -7113,49 +7123,59 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(secondHostTurn()) << "Host never received its second gameplay turn";
-				const CGHeroInstance * hero = nullptr;
-				ASSERT_NE(host.activeGameState, nullptr);
-				for(int index = 0; index < 3; ++index)
+				if(interruptActiveMatch)
 				{
-					const auto * candidate = host.activeGameState->getMap().getHero(HeroTypeID(index));
-					if(candidate && candidate->getOwner() == winner)
-						hero = candidate;
+					ASSERT_TRUE(resumedConnection.observedGameplayDays.contains(2U));
+					ASSERT_TRUE(playingConcurrentPlayer.observedGameplayDays.contains(2U));
+					ASSERT_TRUE(resumedConnection.gameplayOutcomes.empty());
+					ASSERT_TRUE(playingConcurrentPlayer.gameplayOutcomes.empty());
 				}
-				ASSERT_NE(hero, nullptr);
-				const auto origin = hero->anchorPos();
-				std::optional<int3> objective;
-				for(const auto & object : host.activeGameState->getMap().getObjects())
+				else
 				{
-					if(!object || object->ID != Obj::RESOURCE)
-						continue;
-					const auto target = hero->convertFromVisitablePos(object->visitablePos());
-					if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
-						&& std::abs(target.y - origin.y) <= 1 && target != origin)
+					const CGHeroInstance * hero = nullptr;
+					ASSERT_NE(host.activeGameState, nullptr);
+					for(int index = 0; index < 3; ++index)
 					{
-						ASSERT_FALSE(objective.has_value());
-						objective = target;
+						const auto * candidate = host.activeGameState->getMap().getHero(HeroTypeID(index));
+						if(candidate && candidate->getOwner() == winner)
+							hero = candidate;
 					}
+					ASSERT_NE(hero, nullptr);
+					const auto origin = hero->anchorPos();
+					std::optional<int3> objective;
+					for(const auto & object : host.activeGameState->getMap().getObjects())
+					{
+						if(!object || object->ID != Obj::RESOURCE)
+							continue;
+						const auto target = hero->convertFromVisitablePos(object->visitablePos());
+						if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
+							&& std::abs(target.y - origin.y) <= 1 && target != origin)
+						{
+							ASSERT_FALSE(objective.has_value());
+							objective = target;
+						}
+					}
+					ASSERT_TRUE(objective.has_value()) << "The LAN map has no reachable victory resource";
+					MoveHero collect({*objective}, EPathfindingLayer::LAND, hero->id, false);
+					collect.player = winner;
+					collect.requestID = 3;
+					host.peer->sendPack(collect);
+					std::map<PlayerColor, bool> expectedOutcomes;
+					for(const auto color : ownedPlayers)
+						expectedOutcomes.emplace(color, color == winner);
+					network->getContext().restart();
+					const auto victoryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+					while((host.gameplayOutcomes.size() < expectedOutcomes.size()
+						|| resumedConnection.gameplayOutcomes.size() < expectedOutcomes.size()
+						|| playingConcurrentPlayer.gameplayOutcomes.size() < expectedOutcomes.size())
+						&& std::chrono::steady_clock::now() < victoryDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes) << "Host did not receive the complete match result";
+					EXPECT_EQ(resumedConnection.gameplayOutcomes, expectedOutcomes)
+						<< "Prepared guest did not receive the authoritative victory/defeat results";
+					EXPECT_EQ(playingConcurrentPlayer.gameplayOutcomes, expectedOutcomes)
+						<< "Second guest did not receive the authoritative victory/defeat results";
 				}
-				ASSERT_TRUE(objective.has_value()) << "The LAN map has no reachable victory resource";
-				MoveHero collect({*objective}, EPathfindingLayer::LAND, hero->id, false);
-				collect.player = winner;
-				collect.requestID = 3;
-				host.peer->sendPack(collect);
-				std::map<PlayerColor, bool> expectedOutcomes;
-				for(const auto color : ownedPlayers)
-					expectedOutcomes.emplace(color, color == winner);
-				network->getContext().restart();
-				const auto victoryDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-				while((host.gameplayOutcomes.size() < expectedOutcomes.size()
-					|| resumedConnection.gameplayOutcomes.size() < expectedOutcomes.size()
-					|| playingConcurrentPlayer.gameplayOutcomes.size() < expectedOutcomes.size())
-					&& std::chrono::steady_clock::now() < victoryDeadline)
-					network->getContext().run_one_for(std::chrono::milliseconds(50));
-				EXPECT_EQ(host.gameplayOutcomes, expectedOutcomes) << "Host did not receive the complete match result";
-				EXPECT_EQ(resumedConnection.gameplayOutcomes, expectedOutcomes)
-					<< "Prepared guest did not receive the authoritative victory/defeat results";
-				EXPECT_EQ(playingConcurrentPlayer.gameplayOutcomes, expectedOutcomes)
-					<< "Second guest did not receive the authoritative victory/defeat results";
 			}
 
 			const std::set<std::string> expectedHumans = {
@@ -7172,8 +7192,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			bool lostHostAfterMatch = false;
 #if defined(__linux__) && !defined(VCMI_MOBILE)
 			// The cache-match CI owns a second independent server in its own
-			// network namespace. Drop it only after authoritative results arrived,
-			// then wait for both real TCP disconnect callbacks before restoration.
+			// network namespace. Normally drop it after authoritative results;
+			// the interruption fixture instead stops it during day two, before victory.
+			// Wait for both real TCP disconnect callbacks before restoration.
 			if(const char * fixtureHostPid = std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"))
 			{
 				ASSERT_TRUE(cacheMatchRequested);
@@ -7258,10 +7279,19 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				}
 				if(!HasFailure())
 				{
-					RecordProperty(mixedMatchRequested ? "linuxMixedInstalledCachedCompleteMatchZeroPayload"
-						: "linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
-					if(lostHostAfterMatch)
-						RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
+					if(interruptActiveMatch)
+					{
+						ASSERT_TRUE(lostHostAfterMatch);
+						RecordProperty("linuxMixedInstalledCachedInterruptedMatchZeroPayload", "passed");
+						RecordProperty("linuxCacheMatchHostLossDuringTurn", "passed");
+					}
+					else
+					{
+						RecordProperty(mixedMatchRequested ? "linuxMixedInstalledCachedCompleteMatchZeroPayload"
+							: "linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
+						if(lostHostAfterMatch)
+							RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
+					}
 				}
 			}
 			if(generatedThreeHumanMap && !HasFailure())

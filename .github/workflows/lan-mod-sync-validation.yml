@@ -464,13 +464,17 @@ jobs:
           unset VCMI_LAN_TEST_SHARE_REFRESH
           export VCMI_LAN_TEST_CACHE_MATCH=1
           port=3031
-          # Each match kills its own server after the authoritative result.
-          # Keep the all-cache regression and run the mixed profile on a fresh host.
-          for match_kind in cache mixed; do
-            if [ "$match_kind" = mixed ]; then
-              export VCMI_LAN_TEST_MIXED_MATCH=1
-            else
+          # Preserve both complete matches; a third disposable server is killed
+          # during an active turn with the mixed installed/cached profile.
+          for match_kind in cache mixed interrupted; do
+            unset VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH
+            if [ "$match_kind" = cache ]; then
               unset VCMI_LAN_TEST_MIXED_MATCH
+            else
+              export VCMI_LAN_TEST_MIXED_MATCH=1
+            fi
+            if [ "$match_kind" = interrupted ]; then
+              export VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH=1
             fi
             match_prefix="$RUNNER_TEMP/lan-$match_kind-match"
             sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
@@ -511,7 +515,7 @@ jobs:
             test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
             port=$((port + 1))
           done
-          unset VCMI_LAN_TEST_MIXED_MATCH
+          unset VCMI_LAN_TEST_MIXED_MATCH VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH
 
       - name: Require Linux repeat-session real client evidence
         shell: bash
@@ -564,15 +568,20 @@ jobs:
               raise SystemExit("Missing silent TCP host and live heartbeat regression")
           print("Silent TCP host disconnect and heartbeat compatibility: passed")
           PY
-          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" "$RUNNER_TEMP/lan-mixed-match-tests.xml" <<'PY'
+          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" "$RUNNER_TEMP/lan-mixed-match-tests.xml" "$RUNNER_TEMP/lan-interrupted-match-tests.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
-                    "linuxRecoveredCacheJoinZeroPayload", "linuxCacheMatchHostLossAfterResult")
+                    "linuxRecoveredCacheJoinZeroPayload")
           for path, required in (
-              (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",)),
+              (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
+                             "linuxCacheMatchHostLossAfterResult")),
               (sys.argv[2], ("linuxMixedInstalledCachedJoinZeroPayload",
-                             "linuxMixedInstalledCachedCompleteMatchZeroPayload")),
+                             "linuxMixedInstalledCachedCompleteMatchZeroPayload",
+                             "linuxCacheMatchHostLossAfterResult")),
+              (sys.argv[3], ("linuxMixedInstalledCachedJoinZeroPayload",
+                             "linuxMixedInstalledCachedInterruptedMatchZeroPayload",
+                             "linuxCacheMatchHostLossDuringTurn")),
           ):
               case = next(c for c in ET.parse(path).iter("testcase")
                           if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
@@ -599,6 +608,9 @@ jobs:
             ${{ runner.temp }}/lan-mixed-match-tests.xml
             ${{ runner.temp }}/lan-mixed-match-host.log
             ${{ runner.temp }}/lan-mixed-match-host-cache/vcmi/VCMI_Server_log.txt
+            ${{ runner.temp }}/lan-interrupted-match-tests.xml
+            ${{ runner.temp }}/lan-interrupted-match-host.log
+            ${{ runner.temp }}/lan-interrupted-match-host-cache/vcmi/VCMI_Server_log.txt
           if-no-files-found: warn
           retention-days: 7
 
