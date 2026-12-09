@@ -294,8 +294,16 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         output = self.base / "evidence.json"
         log = "\n".join(f"[       OK ] {name} (1 ms)" for name in REQUIRED_GUI_TESTS)
         log += "\nprivate /home/owner/Heroes3/Data/H3sprite.lod"
-        for fresh, required in ((False, REQUIRED_GUI_MATCH_PROPERTIES),
-                                (True, FRESH_GUI_MATCH_PROPERTIES)):
+        interruption_common = REQUIRED_GUI_MATCH_PROPERTIES - {
+            "guiDownloadedGuestCompletedMatch", "guiBothGuestsReloadedPersonalResourcesAfterMatch",
+            "guiNoArchivePayloadDuringMatch"}
+        for fresh, interruption, mode, required in (
+                (False, None, "repeat-cache", REQUIRED_GUI_MATCH_PROPERTIES),
+                (True, None, "fresh-match", FRESH_GUI_MATCH_PROPERTIES),
+                (False, "silent", "silent-host-loss",
+                 interruption_common | {"guiSilentHostLossPersonalReload"}),
+                (False, "abrupt", "abrupt-host-loss",
+                 interruption_common | {"guiAbruptHostLossPersonalReload"})):
             properties = "".join(f'<property name="{name}" value="passed"/>' for name in required)
             report.write_text(
                 '<testsuites><testsuite><testcase classname="LanModSyncTest" '
@@ -303,24 +311,32 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 '<properties>' + properties +
                 '<property name="privatePath" value="/home/owner/Heroes3/Data/H3sprite.lod"/>'
                 '</properties></testcase></testsuite></testsuites>', encoding="utf-8")
-            write_gui_match_evidence(report, log, output, fresh_match=fresh, native_host_digest="a" * 64)
+            write_gui_match_evidence(report, log, output, fresh_match=fresh,
+                                     interruption=interruption, native_host_digest="a" * 64)
             evidence = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(evidence["native_host_archive_sha256"], "a" * 64)
-            self.assertEqual(evidence["mode"], "fresh-match" if fresh else "repeat-cache")
+            self.assertEqual(evidence["mode"], mode)
             self.assertEqual(evidence["passed_properties"], sorted(required))
             self.assertEqual(evidence["passed_tests"], sorted(REQUIRED_GUI_TESTS))
             self.assertFalse(evidence["separate_device_lan_verified"])
             self.assertNotIn("owner", output.read_text(encoding="utf-8"))
             self.assertNotIn("privatePath", output.read_text(encoding="utf-8"))
             with self.assertRaises(FileExistsError):
-                write_gui_match_evidence(report, log, output, fresh_match=fresh)
+                write_gui_match_evidence(report, log, output, fresh_match=fresh, interruption=interruption)
             output.unlink()
+            if interruption is not None:
+                # A genuine host-loss result cannot be relabelled as a completed match,
+                # nor can the other interruption mode satisfy this proof.
+                for wrong in (None, "abrupt" if interruption == "silent" else "silent"):
+                    with self.assertRaisesRegex(ValueError, "incomplete GUI match evidence"):
+                        write_gui_match_evidence(report, log, output, interruption=wrong)
+                self.assertFalse(output.exists())
             with self.assertRaisesRegex(ValueError, "incomplete GUI match evidence"):
-                write_gui_match_evidence(report, "", output, fresh_match=fresh)
+                write_gui_match_evidence(report, "", output, fresh_match=fresh, interruption=interruption)
             self.assertFalse(output.exists())
             report.write_text("<truncated", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "incomplete GUI match evidence"):
-                write_gui_match_evidence(report, log, output, fresh_match=fresh)
+                write_gui_match_evidence(report, log, output, fresh_match=fresh, interruption=interruption)
             self.assertFalse(output.exists())
 
     def test_windows_manual_profiles_copy_owned_assets_and_isolate_executable_configuration(self):

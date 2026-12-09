@@ -741,7 +741,7 @@ jobs:
     needs: compile-and-lan-tests
     if: needs.compile-and-lan-tests.outputs.licensed_gui == 'true'
     runs-on: [self-hosted, linux, x64, vcmi-licensed-lan]
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: read
       actions: read
@@ -752,7 +752,7 @@ jobs:
           name: lan-gui-acceptance-linux-x64
           path: ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Execute fresh download and repeat-cache GUI matches
+      - name: Execute fresh download, repeat-cache and host-loss GUI scenarios
         shell: bash
         env:
           KIT_DIR: ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}
@@ -771,10 +771,14 @@ jobs:
             --match-evidence "$evidence/fresh-match.json"
           "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" \
             --match-evidence "$evidence/repeat-cache.json"
-          echo "Both same-machine SDL match modes passed their mandatory GUI XML evidence gates."
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" --silent-host \
+            --match-evidence "$evidence/silent-host-loss.json"
+          "$kit/run-acceptance.sh" --assets-dir "$VCMI_LAN_ASSETS_DIR" --drop-host \
+            --match-evidence "$evidence/abrupt-host-loss.json"
+          echo "All four same-machine SDL scenarios passed their mandatory GUI XML evidence gates."
           echo "Separate-device LAN acceptance remains required."
 
-      # Upload only the two allowlisted summaries, not workspaces, XML or raw logs.
+      # Upload only the four allowlisted summaries, not workspaces, XML or raw logs.
       - name: Publish asset-free licensed GUI match evidence
         uses: actions/upload-artifact@v4
         with:
@@ -782,5 +786,7 @@ jobs:
           path: |
             ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/fresh-match.json
             ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/repeat-cache.json
+            ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/silent-host-loss.json
+            ${{ runner.temp }}/lan-gui-kit-${{ github.run_id }}-${{ github.run_attempt }}/match-evidence/abrupt-host-loss.json
           if-no-files-found: error
           retention-days: 7

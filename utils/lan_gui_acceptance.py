@@ -242,7 +242,9 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin"})
 
 
-def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=None) -> set[str]:
+def required_gui_match_properties(*, fresh_match=False, interruption=None):
+    if interruption is not None and fresh_match:
+        raise ValueError("fresh match and host interruption are distinct scenarios")
     required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
     if interruption is not None:
         marker = {"silent": "guiSilentHostLossPersonalReload",
@@ -250,6 +252,11 @@ def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=
         required = (required - {"guiDownloadedGuestCompletedMatch",
                                 "guiBothGuestsReloadedPersonalResourcesAfterMatch",
                                 "guiNoArchivePayloadDuringMatch"}) | {marker}
+    return required
+
+
+def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=None) -> set[str]:
+    required = required_gui_match_properties(fresh_match=fresh_match, interruption=interruption)
     try:
         root = ET.parse(report).getroot()
     except (OSError, ET.ParseError):
@@ -267,14 +274,17 @@ def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=
     return required - passed
 
 
-def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_match=False, native_host_digest=None):
+def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_match=False,
+                             interruption=None, native_host_digest=None):
     """Export only fixed test identifiers and verified properties, never raw logs or assets."""
-    if not required_gui_tests_passed(log) or missing_gui_match_evidence(report, fresh_match=fresh_match):
+    required = required_gui_match_properties(fresh_match=fresh_match, interruption=interruption)
+    if not required_gui_tests_passed(log) or missing_gui_match_evidence(
+            report, fresh_match=fresh_match, interruption=interruption):
         raise ValueError("cannot export incomplete GUI match evidence")
-    required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
+    mode = {"silent": "silent-host-loss", "abrupt": "abrupt-host-loss"}.get(interruption)
     evidence = {
         "schema": 1,
-        "mode": "fresh-match" if fresh_match else "repeat-cache",
+        "mode": mode or ("fresh-match" if fresh_match else "repeat-cache"),
         "topology": "same-machine SDL clients",
         "separate_device_lan_verified": False,
         "passed_tests": sorted(REQUIRED_GUI_TESTS),
@@ -413,22 +423,25 @@ def run(args: argparse.Namespace) -> int:
                 log_text = test_log.read_text(encoding="utf-8", errors="replace")
                 required_pass = required_gui_tests_passed(log_text)
                 missing = set()
+                interruption = "abrupt" if args.drop_host else ("silent" if args.silent_host else None)
                 if not args.lobby_only and not args.start_map:
-                    interruption = "abrupt" if args.drop_host else ("silent" if args.silent_host else None)
                     missing = missing_gui_match_evidence(test_xml, fresh_match=args.fresh_match,
                                                          interruption=interruption)
                 host_dropped = not args.drop_host or server.poll() == -signal.SIGKILL
-                passed = completed.returncode == 0 and required_pass and not missing and host_dropped
+                silent_host_alive = not args.silent_host or server.poll() is None
+                passed = (completed.returncode == 0 and required_pass and not missing
+                          and host_dropped and silent_host_alive)
                 if not host_dropped:
                     print("Isolated host did not terminate with the expected injected SIGKILL", file=sys.stderr)
-                if passed and not (args.lobby_only or args.start_map or args.silent_host or args.drop_host):
-                    # The normal full-match scenarios must actually fetch the native
-                    # archive and satisfy the existing zero-repeat-payload gates.
+                if not silent_host_alive:
+                    print("Silent host exited before receive-timeout recovery", file=sys.stderr)
+                if passed and not (args.lobby_only or args.start_map):
                     host_log = Path(env["VCMI_LAN_TEST_HOST_LOG"]).read_text(encoding="utf-8", errors="replace")
                     verify_native_host_payload(host_data, host_log, native_digest)
                 if passed and args.match_evidence:
                     write_gui_match_evidence(test_xml, log_text, args.match_evidence,
-                                             fresh_match=args.fresh_match, native_host_digest=native_digest)
+                                             fresh_match=args.fresh_match, interruption=interruption,
+                                             native_host_digest=native_digest)
                 success = passed
                 if missing:
                     print("Missing generated-map GUI match evidence: " + ", ".join(sorted(missing)),
@@ -1904,7 +1917,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=900,
                         help="maximum seconds for the vcmitest run (default: 900)")
     parser.add_argument("--match-evidence", type=Path,
-                        help="write a new asset-free JSON proof after a successful generated-map GUI match")
+                        help="write a new asset-free JSON proof after a generated-map GUI match or host-loss scenario")
     parser.add_argument("--keep", action="store_true",
                         help="keep isolated test files and logs even on success")
     parser.add_argument("--manual-role", choices=("host", "guest"),
@@ -1975,7 +1988,7 @@ def main() -> int:
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
     args = parser.parse_args()
-    if args.match_evidence and (args.lobby_only or args.silent_host or args.drop_host or args.start_map or args.manual_role
+    if args.match_evidence and (args.lobby_only or args.start_map or args.manual_role
                                 or args.verify_only or args.capture_android or args.android_data
                                 or args.prepare_android_fixture):
         parser.error("--match-evidence requires an automated generated-map GUI match")
