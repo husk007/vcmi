@@ -933,9 +933,12 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "With a complete APK kit, use --deploy-android-fixture PATH --host-serial HOST\n"
         "--guest-serial GUEST to stage and hash-check both stopped isolated profiles.\n"
         "For a separate installed-only M2 match, use the prepared (not native) APK kit and\n"
-        "add --android-installed-only to deployment and each of baseline, first-result, first.\n"
-        "Both host roots will be installed but disabled on the guest; the verifier requires\n"
-        "zero archive payload, no cached ZIP, unchanged installed files and exact preset restoration.\n"
+        "add --android-installed-only to deployment and every capture. Both host roots will\n"
+        "be installed but disabled on the guest. Complete both normal rounds, then the\n"
+        "loss-active/loss-restored and crash-active/crash-restored scenarios below. The\n"
+        "verifier requires zero archive payload, no cached ZIP, unchanged installed files\n"
+        "and exact preset restoration throughout. Ignore cache/download instructions in\n"
+        "this mode: the installed-only scenario never needs an archive.\n"
         + ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
          "lobby, approve only lan-ci-extra and decline lan-ci-fixture. Wait for publication.\n"
          "Capture baseline with ADB before the guest joins. The collector binds the actual\n"
@@ -1215,8 +1218,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     native = expected.get("native_publication") is True
     if root != "lan-ci-extra":
         raise ValueError("capture requires the generated Android LAN fixture")
-    if installed_only and (native or phase not in ("baseline", "first-result", "first")):
-        raise ValueError("installed-only acceptance requires a prepared kit and one completed match")
+    if installed_only and (native or initial_path):
+        raise ValueError("installed-only acceptance requires a prepared kit and no first-download phases")
     workspace = workspace.expanduser().resolve()
     target = workspace / phase
     if target.exists():
@@ -1230,7 +1233,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             raise ValueError("use the same publication mode for every capture")
         if bool(baseline_identity.get("installed_only")) != installed_only:
             raise ValueError("use the same installed-only mode for every capture")
-        if installed_only and phase == "first" and not (workspace / "first-result").is_dir():
+        if installed_only and phase in ("first", "repeat") and not (workspace / (phase + "-result")).is_dir():
             raise ValueError("capture the installed-only match result before restoration")
     archive_identity = baseline_identity if native and baseline_identity is not None else expected
     digest, size = archive_identity.get("sha256"), archive_identity.get("bytes")
@@ -1439,8 +1442,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
             if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):
                 raise ValueError("guest personal preset was not fully restored")
-            if installed_only:
-                result = workspace / "first-result"
+            if installed_only and not active_phase and not restored_phase:
+                result = workspace / (phase + "-result")
                 match = verify_client_match_pair(result / "host.log", result / "guest.log")
                 if read_host_payload_bytes(result / "host.log", digest, root) != 0:
                     raise ValueError("installed-only match transferred archive bytes")
@@ -1449,16 +1452,29 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 evidence = {"phase": phase, "installed_only": True, "preset_restored": True,
                             "installed_mods_unchanged": True, "guest_personal_mods_loaded": True,
                             "host_payload_bytes": 0, "client_match_results": match}
+                if phase == "repeat":
+                    first_result = workspace / "first-result"
+                    if read_host_payload_bytes(first_result / "host.log", digest, root) != 0:
+                        raise ValueError("first installed-only match transferred archive bytes")
+                    evidence.update(verify_manual_client_matches(
+                        first_result / "host.log", first_result / "guest.log",
+                        result / "host.log", result / "guest.log"))
+                    evidence.update(both_rounds_result_screens_verified=True,
+                                    first_host_payload_bytes=0, repeat_host_payload_bytes=0)
                 (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                                      encoding="utf-8")
                 stage.rename(target)
                 return evidence
-            archive = guest / cache_relative
-            pull(guest_serial, cache_relative, archive)
-            with archive.open("rb") as source:
-                actual = hashlib.file_digest(source, "sha256").hexdigest()
-            if actual != digest or archive.stat().st_size != size:
-                raise ValueError("guest cache does not match the fixture SHA-256 and size")
+            if installed_only:
+                archive_evidence = {"installed_only": True, "installed_mods_unchanged": True}
+            else:
+                archive = guest / cache_relative
+                pull(guest_serial, cache_relative, archive)
+                with archive.open("rb") as source:
+                    actual = hashlib.file_digest(source, "sha256").hexdigest()
+                if actual != digest or archive.stat().st_size != size:
+                    raise ValueError("guest cache does not match the fixture SHA-256 and size")
+                archive_evidence = {"sha256": actual, "bytes": size}
             if active_phase:
                 colors = []
                 for serial, role in ((host_serial, "host"), (guest_serial, "guest")):
@@ -1479,14 +1495,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     if transferred != size:
                         raise ValueError("first-download loss requires the full initial archive payload")
                 elif transferred != 0:
-                    raise ValueError("connection-loss match must reuse the verified archive")
+                    raise ValueError("connection-loss match must transfer zero archive bytes")
                 guest_pid = guest_process()
                 before = relaunch_log()
                 (stage / "guest-relaunch.log").write_text(before, encoding="utf-8")
                 evidence = {"phase": phase, "temporary_preset_active": True,
                             "host_color": colors[0], "guest_color": colors[1],
-                            "host_payload_bytes": transferred, "sha256": actual, "bytes": size,
-                            "guest_game_pid": guest_pid}
+                            "host_payload_bytes": transferred, "guest_game_pid": guest_pid,
+                            **archive_evidence}
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
                     (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
@@ -1517,8 +1533,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 if guest_process() != new_pid:
                     raise ValueError("guest game process changed during evidence capture")
                 evidence = {"phase": phase, "preset_restored": True,
-                            "sha256": actual, "bytes": size,
-                            "prior_active_match_captured": True,
+                            **archive_evidence, "prior_active_match_captured": True,
                             "old_guest_game_pid": old_pid, "guest_game_pid": new_pid,
                             "personal_relaunch_helper_observed": phase != "crash-restored",
                             "personal_client_initialized": True}
@@ -1578,7 +1593,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
 
 
 def interrupt_android_host(workspace: Path, expected_file: Path,
-                           host_serial: str, guest_serial: str, timeout: int = 120) -> dict:
+                           host_serial: str, guest_serial: str, timeout: int = 120, *, installed_only=False) -> dict:
     """Force-stop the isolated host during a verified live match; never restart the guest."""
     if timeout <= 0:
         raise ValueError("Android recovery timeout must be positive")
@@ -1589,7 +1604,7 @@ def interrupt_android_host(workspace: Path, expected_file: Path,
                               capture_output=True, text=True, timeout=30).stdout.strip()
 
     active = capture_android_evidence("loss-active", workspace, expected_file,
-                                      host_serial, guest_serial)
+                                      host_serial, guest_serial, installed_only=installed_only)
     host_pid = adb(host_serial, "shell", "pidof", package)
     guest_pid = adb(guest_serial, "shell", "pidof", package)
     if not re.fullmatch(r"[1-9][0-9]*", host_pid) or guest_pid != str(active["guest_game_pid"]):
@@ -1604,7 +1619,7 @@ def interrupt_android_host(workspace: Path, expected_file: Path,
     while time.monotonic() < deadline:
         try:
             restored = capture_android_evidence("loss-restored", workspace, expected_file,
-                                                host_serial, guest_serial)
+                                                host_serial, guest_serial, installed_only=installed_only)
         except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             last_error = str(error)
             time.sleep(min(2, max(0, deadline - time.monotonic())))
@@ -1620,7 +1635,7 @@ def interrupt_android_host(workspace: Path, expected_file: Path,
 
 
 def interrupt_android_guest(workspace: Path, expected_file: Path,
-                            host_serial: str, guest_serial: str) -> dict:
+                            host_serial: str, guest_serial: str, *, installed_only=False) -> dict:
     """Force-stop only the isolated guest during a live match; restart it manually."""
     package = "is.xyz.vcmi.lanacceptance"
 
@@ -1629,7 +1644,7 @@ def interrupt_android_guest(workspace: Path, expected_file: Path,
                               capture_output=True, text=True, timeout=30).stdout.strip()
 
     active = capture_android_evidence("crash-active", workspace, expected_file,
-                                      host_serial, guest_serial)
+                                      host_serial, guest_serial, installed_only=installed_only)
     guest_pid = adb(guest_serial, "shell", "pidof", package)
     if guest_pid != str(active["guest_game_pid"]):
         raise ValueError("guest process changed before the force-stop")
@@ -1901,7 +1916,7 @@ def main() -> int:
     parser.add_argument("--android-native-publication", action="store_true",
                         help="generate Android overlays without ZIPs; bind the host-generated archive at baseline")
     parser.add_argument("--android-installed-only", action="store_true",
-                        help="deploy/capture one Android match with both host roots installed but disabled on the guest")
+                        help="deploy/capture Android matches and recovery with both host roots installed but disabled on the guest")
     parser.add_argument("--deploy-android-fixture", type=Path,
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
@@ -1963,8 +1978,8 @@ def main() -> int:
                 or args.first_join_host is not None or args.first_join_port is not None
                 or args.manual_round == "first"):
             parser.error("--repeat-join-host and --repeat-join-port require a restored desktop guest launch")
-    if args.android_installed_only and args.capture_android not in (None, "baseline", "first-result", "first"):
-        parser.error("installed-only Android acceptance covers one completed match")
+    if args.android_installed_only and (args.capture_android or "").startswith("first-loss-"):
+        parser.error("installed-only Android acceptance does not download archives")
     if args.interrupt_android_guest and args.capture_android != "crash-active":
         parser.error("--interrupt-android-guest requires --capture-android crash-active")
     if args.capture_android == "crash-active" and not args.interrupt_android_guest:
@@ -2028,10 +2043,12 @@ def main() -> int:
         try:
             if args.interrupt_android_guest:
                 evidence = interrupt_android_guest(args.workspace, args.fixture_expected,
-                                                   args.host_serial, args.guest_serial)
+                                                   args.host_serial, args.guest_serial,
+                                                   installed_only=args.android_installed_only)
             elif args.interrupt_android_host:
                 evidence = interrupt_android_host(args.workspace, args.fixture_expected,
-                                                  args.host_serial, args.guest_serial, args.timeout)
+                                                  args.host_serial, args.guest_serial, args.timeout,
+                                                  installed_only=args.android_installed_only)
             else:
                 evidence = capture_android_evidence(args.capture_android, args.workspace,
                                                     args.fixture_expected, args.host_serial,
@@ -2042,7 +2059,8 @@ def main() -> int:
             if args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
             elif args.capture_android == "crash-restored":
-                print("Guest crash recovery, personal runtime mods and persistent cache verified.")
+                print("Guest crash recovery and personal runtime mods verified." if args.android_installed_only
+                      else "Guest crash recovery, personal runtime mods and persistent cache verified.")
             elif args.interrupt_android_host:
                 print("Controlled host interruption and automatic guest recovery verified.")
             elif args.capture_android == "loss-active":
@@ -2050,11 +2068,15 @@ def main() -> int:
             elif args.capture_android == "first-loss-active":
                 print("First-download match and full host payload recorded. Interrupt the host now.")
             elif args.capture_android in ("loss-restored", "first-loss-restored"):
-                print("Original guest preset and cached archive verified after the active-match capture.")
+                print("Original guest preset and installed files verified after the active-match capture."
+                      if args.android_installed_only else
+                      "Original guest preset and cached archive verified after the active-match capture.")
             elif args.capture_android == "first-loss-rejoin" and evidence.get("first_download_loss_rejoin_verified"):
                 print("First-download loss recovery, completed rejoin match, zero repeat payload and restored guest verified.")
             elif evidence.get("installed_only") and evidence.get("preset_restored"):
-                print("Installed-only match, zero archive bytes and personal preset restoration verified.")
+                print("Both installed-only matches, zero archive bytes and exact restoration verified."
+                      if evidence.get("both_rounds_result_screens_verified") else
+                      "Installed-only match, zero archive bytes and personal preset restoration verified.")
             elif evidence.get("both_rounds_result_screens_verified"):
                 print("Both rounds' client result screens, restoration and archive byte totals verified.")
             else:

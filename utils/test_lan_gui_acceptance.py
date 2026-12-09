@@ -1152,6 +1152,66 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.assertTrue(proof["installed_mods_unchanged"])
                 self.assertEqual(proof["host_payload_bytes"], 0)
                 self.assertEqual(proof["client_match_results"]["guest"]["result"], "defeat")
+                with self.assertRaisesRegex(ValueError, "match result before restoration"):
+                    capture("repeat")
+                # A second independent match must still require no archive, and
+                # both result screens must be captured before the preset is restored.
+                host_log.write_text(offer + host_result)
+                guest_log.write_text(guest_result)
+                self.assertEqual(capture("repeat-result")["host_payload_bytes"], 0)
+                guest_log.write_text(guest_personal_log)
+                repeat = capture("repeat")
+                self.assertTrue(repeat["both_rounds_result_screens_verified"])
+                self.assertEqual(repeat["first_host_payload_bytes"], 0)
+                self.assertEqual(repeat["repeat_host_payload_bytes"], 0)
+                self.assertTrue(repeat["installed_mods_unchanged"])
+
+                settings_path = guest / "config/modSettings.json"
+                original = settings_path.read_text()
+                temporary = json.loads(original)
+                temporary["activePreset"] = "__vcmi_lan_session"
+                temporary["presets"]["__vcmi_lan_session"] = {
+                    "mods": ["vcmi", "lan-ci-fixture", root],
+                    "settings": {root: {"units": True}}}
+                temporary["lanSession"] = {"originalPresetName": json.loads(original)["activePreset"]}
+                settings_path.write_text(json.dumps(temporary))
+                host_log.write_text(offer + "Player red will be lead by human\n")
+                guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+                active = capture("loss-active")
+                self.assertTrue(active["installed_only"])
+                self.assertEqual(active["host_payload_bytes"], 0)
+                self.assertNotIn("sha256", active)
+                with self.assertRaisesRegex(ValueError, "temporary LAN session"):
+                    capture("loss-restored")
+                settings_path.write_text(original)
+                guest_log.write_text(guest_personal_log)
+                guest_pid = "102"
+                with self.assertRaisesRegex(ValueError, "missing fresh Android personal-preset"):
+                    capture("loss-restored")
+                helper_log = "I/VCMILanRelaunch: Personal preset relaunch started for game PID 101\n"
+                restored = capture("loss-restored")
+                self.assertTrue(restored["personal_relaunch_helper_observed"])
+                self.assertTrue(restored["installed_mods_unchanged"])
+                self.assertTrue(restored["preset_restored"])
+                self.assertNotIn("sha256", restored)
+
+                # Guest crash uses the same no-cache profile but must not be
+                # mistaken for a graceful relaunch.
+                settings_path.write_text(json.dumps(temporary))
+                guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+                crashed = capture("crash-active")
+                self.assertEqual(crashed["guest_game_pid"], 102)
+                (workspace / "controlled-guest-crash.json").write_text(json.dumps({
+                    "guest_game_pid_before_force_stop": 102, "isolated_guest_force_stopped": True}))
+                settings_path.write_text(original)
+                guest_log.write_text(guest_personal_log)
+                guest_pid = "103"
+                recovered = capture("crash-restored")
+                self.assertTrue(recovered["controlled_guest_crash_recovered"])
+                self.assertTrue(recovered["installed_mods_unchanged"])
+                self.assertTrue(recovered["preset_restored"])
+                self.assertFalse(cached.exists())
+                self.assertNotIn(relative, pulled)
                 return
             # Even a matched pair of upgraded devices cannot reuse old match evidence.
             apk_digest.update({"host-device": "b" * 64, "guest-device": "b" * 64})
@@ -1401,7 +1461,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             adb.side_effect = [subprocess.CompletedProcess([], 0, stdout=value)
                                for value in ("101", "", "stopped")]
             evidence = interrupt_android_guest(workspace, expected, "host", "guest")
-            capture.assert_called_once_with("crash-active", workspace, expected, "host", "guest")
+            capture.assert_called_once_with("crash-active", workspace, expected, "host", "guest", installed_only=False)
             self.assertEqual(adb.call_args_list[1].args[0],
                              ["adb", "-s", "guest", "shell", "am", "force-stop", package])
             self.assertTrue(all(call.args[0][2] == "guest" for call in adb.call_args_list))
