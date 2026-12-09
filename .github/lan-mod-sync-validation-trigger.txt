@@ -1,2 +1,2 @@
-Checkpoint after 7041810bbf24d7fbefeba77fb62cd146fc520be3: validate per-root host publication consent and selective later approval without changing previously cached archive digests.
+Checkpoint after 3285643cad76123f10f63c8ea580314085d2fd51: validate installed-only guest confirmation during native host archive publication, preserving full offer binding for archive consent and controlled rejoin.
 Full-CTest: no
