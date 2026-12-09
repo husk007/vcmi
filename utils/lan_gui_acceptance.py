@@ -115,7 +115,10 @@ def generate_synthetic_start_map(binaries: Path, user_data: Path, workspace: Pat
         maps.unlink()
     maps.mkdir(parents=True, exist_ok=True)
     cache = workspace / "generated-map-cache"
-    map_env = dict(env, XDG_CACHE_HOME=str(cache))
+    # vcmitest initializes settings.json even when only generating a map.
+    # Keep that config separate from the real host publication approvals.
+    map_env = dict(env, XDG_CACHE_HOME=str(cache),
+                   XDG_CONFIG_HOME=str(workspace / "generated-map-config"))
     report = workspace / "generated-map.log"
     with report.open("w", encoding="utf-8") as output:
         subprocess.run([

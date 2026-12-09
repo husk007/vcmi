@@ -191,6 +191,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertIn("--gtest_filter=TinyH3MBuilderTest.ThreeHumanLanStartMap", command)
             self.assertEqual(options["env"]["XDG_CACHE_HOME"],
                              str(workspace / "generated-map-cache"))
+            self.assertEqual(options["env"]["XDG_CONFIG_HOME"],
+                             str(workspace / "generated-map-config"))
+            map_config = Path(options["env"]["XDG_CONFIG_HOME"]) / "vcmi"
+            map_config.mkdir(parents=True)
+            (map_config / "settings.json").write_text("{}", encoding="utf-8")
             generated.parent.mkdir(parents=True, exist_ok=True)
             generated.write_bytes(b"synthetic three-human map")
             return subprocess.CompletedProcess(command, 0)
@@ -200,6 +205,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.base / "bin", user_data, workspace, acceptance_environment(workspace, config))
         self.assertEqual(run_test.call_count, 1)
         self.assertEqual(resource, "Maps/LanThreeHumanStartMap.h3m")
+        self.assertFalse((config / "vcmi" / "settings.json").exists())
         self.assertFalse((user_data / "Maps").is_symlink())
         self.assertEqual((user_data / resource).read_bytes(), b"synthetic three-human map")
         self.assertEqual(personal_map.read_bytes(), b"owned original map")
