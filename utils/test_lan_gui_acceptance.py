@@ -728,6 +728,71 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             verify_captured_desktop_rounds(host / "desktop-evidence",
                                            guest / "desktop-evidence", digest, 7)
 
+    def test_native_host_gui_rounds_require_publication_and_reuse_original_digests(self):
+        workspace = self.base / "native-host"
+        binaries = self.base / "bin"
+        binaries.mkdir()
+        executable = binaries / "vcmiclient"
+        executable.touch()
+        executable.chmod(0o755)
+        args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
+                                  manual_role="host", manual_round="first",
+                                  native_host_publication=True, verify_only=False,
+                                  first_join_host=None, manual_map=None, bin_dir=binaries)
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("utils.lan_gui_acceptance.subprocess.run") as publisher:
+            self.assertEqual(run_manual(args), 0)
+            launch.assert_called_once()
+            publisher.assert_not_called()
+        data = workspace / "share" / "vcmi"
+        shares = data / "lan-mod-shares"
+        self.assertFalse(shares.exists())
+        self.assertFalse((workspace / "config" / "vcmi" / "settings.json").exists())
+        with self.assertRaisesRegex(ValueError, "matching manual LAN profile"):
+            manual_session(self.owned, workspace, "host")
+        shares.mkdir()
+        digests = {}
+        for root in ("lan-ci-fixture", "lan-ci-extra"):
+            archive = shares / (root + ".zip")
+            with zipfile.ZipFile(archive, "w") as package:
+                package.write(data / "Mods" / root / "assets" / "payload.bin",
+                              root + "/assets/payload.bin")
+            digests[root] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        logs = desktop_round_logs(workspace, "host")
+        for path in logs.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+        logs["client"].write_text("Player red will be lead by human\n"
+                                  "Scenario result screen opened: victory\n")
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digests['lan-ci-extra']}\n"
+        logs["server"].write_text(offer)
+        with self.assertRaisesRegex(ValueError, "missing native publication log"):
+            capture_desktop_result(workspace, "host", "first")
+        self.assertFalse((workspace / "desktop-evidence/first/result").exists())
+        logs["server"].write_text(offer + "".join(
+            f"LAN mod '{root}': published approved installed root\n" for root in digests))
+        first = capture_desktop_result(workspace, "host", "first")
+        self.assertEqual(first["native_publication"]["lan-ci-extra"]["sha256"], digests["lan-ci-extra"])
+        args.manual_round = "repeat"
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("utils.lan_gui_acceptance.subprocess.run") as publisher:
+            self.assertEqual(run_manual(args), 0)
+            launch.assert_called_once()
+            publisher.assert_not_called()
+        logs["client"].write_text("Repeat launch\nPlayer red will be lead by human\n"
+                                  "Scenario result screen opened: victory\n")
+        logs["server"].write_text("Repeat launch\n" + offer)
+        archive = shares / "lan-ci-fixture.zip"
+        original = archive.read_bytes()
+        archive.write_bytes(original + b"changed")
+        with self.assertRaisesRegex(ValueError, "differ from first round"):
+            capture_desktop_result(workspace, "host", "repeat")
+        archive.write_bytes(original)
+        repeat = capture_desktop_result(workspace, "host", "repeat")
+        self.assertEqual(repeat["native_publication"], first["native_publication"])
+
+
     def test_android_fixture_publishes_only_missing_root_and_isolates_profiles(self):
         workspace = self.base / "android-fixture"
         evidence = prepare_android_fixture(workspace)

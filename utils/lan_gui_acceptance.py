@@ -465,7 +465,7 @@ def write_guest_fixture(data: Path, settings: Path, *, installed_only=False):
 
 
 def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=False,
-                   fresh_only=False, installed_only=False):
+                   fresh_only=False, installed_only=False, native_host_publication=False):
     """Prepare a persistent, isolated profile for a real player on a LAN device."""
     assets = assets.expanduser().resolve(strict=True)
     workspace = workspace.expanduser().resolve()
@@ -478,6 +478,10 @@ def manual_session(assets: Path, workspace: Path, role: str, *, existing_only=Fa
         if role != "guest":
             raise ValueError("installed-only profile is a guest profile")
         identity["installed_only"] = True
+    if native_host_publication:
+        if role != "host":
+            raise ValueError("native publication requires a host profile")
+        identity["native_host_publication"] = True
     data = workspace / "share" / "vcmi"
     config = workspace / "config"
     settings = config / "vcmi" / "modSettings.json"
@@ -701,6 +705,31 @@ def begin_desktop_round(workspace: Path, role: str, round_name: str):
                                          encoding="utf-8")
 
 
+def native_publication_evidence(workspace: Path, round_name: str, server_log: str) -> dict:
+    """Bind the host's actual native ZIPs to its first and repeat match evidence."""
+    shares = workspace / "share" / "vcmi" / "lan-mod-shares"
+    evidence = {}
+    for root in ("lan-ci-fixture", "lan-ci-extra"):
+        archive = shares / (root + ".zip")
+        if archive.is_symlink() or not archive.is_file():
+            raise ValueError(f"missing native host ZIP: {archive}")
+        content = archive.read_bytes()
+        if len(content) <= 65536:
+            raise ValueError(f"native host ZIP too small: {archive}")
+        evidence[root] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+        if round_name == "first" and f"LAN mod '{root}': published approved installed root" not in server_log:
+            raise ValueError(f"missing native publication log for {root}")
+    digest = evidence["lan-ci-extra"]["sha256"]
+    offer = re.compile(r"LAN archive offer: root=lan-ci-extra sha256=" + digest + r"(?![0-9a-f])")
+    if not offer.search(server_log):
+        raise ValueError("host did not offer the native lan-ci-extra digest")
+    if round_name == "repeat":
+        first = workspace / "desktop-evidence" / "first" / "result" / "native-publication.json"
+        if not first.is_file() or json.loads(first.read_text(encoding="utf-8")) != evidence:
+            raise ValueError("native host archives differ from first round")
+    return evidence
+
+
 def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
     """Capture live result and host transfer logs before a normal client relaunch."""
     folder = workspace / "desktop-evidence" / round_name
@@ -725,14 +754,24 @@ def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
                                        content=snapshots["client"].decode("utf-8", errors="replace"))
     if role == "host" and b"LAN archive offer:" not in snapshots["server"]:
         raise ValueError("host log does not contain a LAN archive offer")
+    native = None
+    marker = workspace / "manual-session.json"
+    if role == "host" and marker.is_file() and json.loads(marker.read_text(encoding="utf-8")).get("native_host_publication"):
+        native = native_publication_evidence(workspace, round_name,
+                                              snapshots["server"].decode("utf-8", errors="replace"))
     # Validate all snapshots before publishing any result files.
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=folder) as temp:
         staging = Path(temp) / "result"
         staging.mkdir()
         for name, content in snapshots.items():
             (staging / (name + ".log")).write_bytes(content)
+        if native is not None:
+            (staging / "native-publication.json").write_text(json.dumps(native, indent=2), encoding="utf-8")
         staging.rename(destination)
-    return {"round": round_name, "role": role, **match, "evidence": str(destination)}
+    result = {"round": round_name, "role": role, **match, "evidence": str(destination)}
+    if native is not None:
+        result["native_publication"] = native
+    return result
 
 
 def capture_desktop_guest_restoration(workspace: Path, round_name: str):
@@ -771,6 +810,16 @@ def verify_captured_desktop_rounds(host_evidence: Path, guest_evidence: Path,
         captured(host_evidence, "first", "client"), captured(guest_evidence, "first", "client"),
         captured(host_evidence, "repeat", "client"), captured(guest_evidence, "repeat", "client")))
     evidence["guest_host_and_personal_mods_loaded_after_both_rounds"] = True
+    first_native = host_evidence / "first" / "result" / "native-publication.json"
+    repeat_native = host_evidence / "repeat" / "result" / "native-publication.json"
+    if first_native.exists() or repeat_native.exists():
+        if not first_native.is_file() or not repeat_native.is_file():
+            raise ValueError("native publication evidence requires both host rounds")
+        first = json.loads(first_native.read_text(encoding="utf-8"))
+        repeat = json.loads(repeat_native.read_text(encoding="utf-8"))
+        if first != repeat or first.get("lan-ci-extra") != {"sha256": digest, "bytes": archive_bytes}:
+            raise ValueError("native host archive evidence does not match the guest cache")
+        evidence["native_host_publication_verified"] = True
     return evidence
 
 
@@ -1364,10 +1413,12 @@ def run_manual(args: argparse.Namespace) -> int:
     capture_round = getattr(args, "capture_desktop_result", None)
     repeat_host = getattr(args, "repeat_join_host", None)
     installed_only = getattr(args, "installed_only", False)
+    native = getattr(args, "native_host_publication", False)
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role,
         existing_only=args.verify_only or bool(capture_round) or bool(repeat_host),
-        fresh_only=bool(args.first_join_host), installed_only=installed_only)
+        fresh_only=bool(args.first_join_host), installed_only=installed_only,
+        native_host_publication=native)
     if repeat_host:
         record = baseline.parent / "first-round-evidence.json"
         if not record.is_file():
@@ -1439,14 +1490,29 @@ def run_manual(args: argparse.Namespace) -> int:
     if not client.is_file() or not os.access(client, os.X_OK):
         raise ValueError(f"missing built executable: {client}")
     if args.manual_role == "host":
-        subprocess.run([
-            sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
-            "--active-from-settings", str(config / "vcmi" / "modSettings.json"),
-            "--user-data", str(data), "--confirm-redistributable", "--replace-share"
-        ], cwd=binaries, env=env, check=True)
+        if native:
+            if args.manual_round == "first":
+                shares = data / "lan-mod-shares"
+                for root in ("lan-ci-fixture", "lan-ci-extra"):
+                    archive = shares / (root + ".zip")
+                    if archive.exists() or archive.is_symlink():
+                        raise ValueError("native first round requires an unpublished host profile")
+                print("Create a LAN game and approve both generated fixture mod roots in the VCMI dialog. "
+                      "Do not run the Python publisher. Wait until the guest sees the archive offer.", flush=True)
+            else:
+                print("Reuse the host workspace without replacing any published ZIP. "
+                      "Capture the repeat match to check that both archive digests stayed identical.", flush=True)
+            print("Capture the host result with --native-host-publication before dismissing the result screen. "
+                  "Use the captured lan-ci-extra SHA-256 for guest verification.", flush=True)
+        else:
+            subprocess.run([
+                sys.executable, str(Path(__file__).with_name("lan_mod_share.py")),
+                "--active-from-settings", str(config / "vcmi" / "modSettings.json"),
+                "--user-data", str(data), "--confirm-redistributable", "--replace-share"
+            ], cwd=binaries, env=env, check=True)
+            print("Keep the printed lan-ci-extra SHA-256 for the guest verification.")
         print("Create a LAN game in VCMI and choose LanTwoHumanAcceptanceMap if staged, "
               "or another map with at least two human slots. "
-              "Keep the printed lan-ci-extra SHA-256 for the guest verification. "
               f"After each match and before restarting the host, copy "
               f"{server_log} to a distinct file.")
     else:
@@ -1517,6 +1583,8 @@ def main() -> int:
                         help="keep isolated test files and logs even on success")
     parser.add_argument("--manual-role", choices=("host", "guest"),
                         help="launch the normal GUI on a real LAN device with an isolated persistent profile")
+    parser.add_argument("--native-host-publication", action="store_true",
+                        help="manual host: approve publication in the GUI, capture native ZIPs and verify digest reuse")
     parser.add_argument("--installed-only", action="store_true",
                         help="manual guest with both required roots installed but disabled; verify one zero-transfer match")
     parser.add_argument("--workspace", type=Path,
@@ -1579,6 +1647,10 @@ def main() -> int:
                                 or args.verify_only or args.capture_android or args.android_data
                                 or args.prepare_android_fixture):
         parser.error("--match-evidence requires an automated generated-map GUI match")
+    if args.native_host_publication and (args.manual_role != "host"
+            or not (args.manual_round or args.capture_desktop_result) or args.verify_only
+            or args.capture_android or args.android_data or args.prepare_android_fixture):
+        parser.error("--native-host-publication requires a marked manual host round or result capture")
     if args.installed_only:
         if (args.manual_role != "guest" or args.manual_round == "repeat"
                 or args.capture_desktop_result == "repeat" or args.repeat_join_host is not None
