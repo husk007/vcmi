@@ -965,7 +965,7 @@
 	"vcmi.lobby.pvp.coin.help": "Flips a coin",
 	"vcmi.lobby.pvp.coin.hover": "Coin",
 	"vcmi.lobby.system.waitingForPlayers": "Waiting for players to join...",
-	"vcmi.lobby.system.lanApproveNativePublication": "Allow VCMI to create and share ZIPs of the installed mod roots below, including their submods, with LAN guests? Approve only if you have permission to redistribute all listed content. Never share original Heroes III game data. Approval is saved for these roots. Cancel starts the lobby without adding new approvals.",
+	"vcmi.lobby.system.lanApproveNativePublication": "Allow VCMI to create and share a ZIP of the installed mod below, including its submods, with LAN guests? Approve only if you have permission to redistribute its content. Never share original Heroes III game data. Approval is saved for this mod. Cancel skips this mod and continues setup.",
 	"vcmi.lobby.system.lanUnpublishedMods": "LAN: guests missing these gameplay mods cannot download them automatically. Publish only redistributable mod ZIPs in the VCMI user data folder's lan-mod-shares directory. Never share original game data. Missing or unusable share files:",
 	"vcmi.lobby.system.playerJoined": "Player %s joined",
 	"vcmi.lobby.system.playerDisconnected": "Player %s disconnected",

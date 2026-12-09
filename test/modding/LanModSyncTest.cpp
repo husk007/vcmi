@@ -1472,6 +1472,7 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	};
 	createRoot("native-share");
 	createRoot("native-private");
+	createRoot("native-later");
 	createRoot("native-forbidden");
 	createRoot("native-existing");
 	fs::create_directories(host / "lan-mod-shares");
@@ -1486,12 +1487,12 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	gameplay.impactsGameplay = true;
 	const ModCompatibilityInfo mods = {
 		{"native-share.units", gameplay}, {"native-private", gameplay}, {"native-forbidden", gameplay},
-		{"native-existing", gameplay}, {"native-not-installed", gameplay}
+		{"native-existing", gameplay}, {"native-not-installed", gameplay}, {"native-later", gameplay}
 	};
 	const std::atomic<bool> cancelled{false};
 	EXPECT_TRUE(ModVerificationInfo::buildHostArchiveManifest(mods, host).empty());
 	EXPECT_EQ(ModVerificationInfo::findNativeHostPublicationCandidates(mods, host),
-		(std::set<TModID>{"native-share", "native-private", "native-forbidden"}));
+		(std::set<TModID>{"native-share", "native-private", "native-forbidden", "native-later"}));
 	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-forbidden", "native-existing", "native-not-installed"}, host, cancelled),
 		(std::set<TModID>{"native-share"}));
 	const auto manifest = ModVerificationInfo::buildHostArchiveManifest(mods, host);
@@ -1503,7 +1504,7 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-forbidden.zip"));
 	EXPECT_EQ(fs::file_size(host / "lan-mod-shares" / "native-existing.zip"), 0);
 	EXPECT_EQ(ModVerificationInfo::findNativeHostPublicationCandidates(mods, host),
-		(std::set<TModID>{"native-private", "native-forbidden"}));
+		(std::set<TModID>{"native-private", "native-forbidden", "native-later"}));
 
 	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guest, "native-share", digest, archive));
 	const auto staged = LanModPackageStage::stageVerifiedArchive(guest, "native-share", digest);
@@ -1512,6 +1513,17 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	EXPECT_FALSE(fs::exists(guest / "Mods" / "native-share"));
 	EXPECT_TRUE(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share"}, host, cancelled).empty());
 	EXPECT_EQ(ModVerificationInfo::buildHostArchiveManifest(mods, host).at("native-share").sha256, digest);
+	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
+
+	// A later, separate approval publishes only that root. Declined content stays private.
+	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(mods, {"native-share", "native-later"}, host, cancelled),
+		(std::set<TModID>{"native-later"}));
+	const auto updatedManifest = ModVerificationInfo::buildHostArchiveManifest(mods, host);
+	ASSERT_EQ(updatedManifest.size(), 2);
+	EXPECT_TRUE(updatedManifest.contains("native-later"));
+	EXPECT_FALSE(updatedManifest.contains("native-private"));
+	EXPECT_FALSE(fs::exists(host / "lan-mod-shares" / "native-private.zip"));
+	EXPECT_EQ(updatedManifest.at("native-share").sha256, digest);
 	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
 }
 

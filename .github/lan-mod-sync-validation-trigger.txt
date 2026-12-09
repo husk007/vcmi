@@ -1,2 +1,2 @@
-Checkpoint after 7e1cfb424acd5483020136629c3eb6e6a8a868fa: validate production installed-only repeat join and native host publication of explicitly approved missing gameplay root ZIPs, including verified guest staging and persistent digest reuse.
+Checkpoint after 7041810bbf24d7fbefeba77fb62cd146fc520be3: validate per-root host publication consent and selective later approval without changing previously cached archive digests.
 Full-CTest: no

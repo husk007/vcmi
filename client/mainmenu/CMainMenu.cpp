@@ -720,6 +720,34 @@ void CMultiPlayers::onChange(std::string newText)
 	buttonOk->block(hotseat && countEnteredNames() < 2);
 }
 
+namespace
+{
+void requestLanRootApproval(std::set<TModID> remaining, const std::function<void()> & startHost)
+{
+	if(remaining.empty())
+	{
+		startHost();
+		return;
+	}
+
+	const auto root = *remaining.begin();
+	remaining.erase(remaining.begin());
+	const auto next = [remaining = std::move(remaining), startHost]()
+	{
+		requestLanRootApproval(remaining, startHost);
+	};
+	const auto question = LIBRARY->generaltexth->translate("vcmi.lobby.system.lanApproveNativePublication") + "\n" + root;
+	CInfoWindow::showYesNoDialog(question, {}, [root, next]()
+	{
+		{
+			Settings approved = settings.write["server"]["lanShareApprovedRoots"];
+			approved->Vector().push_back(JsonNode(root));
+		}
+		next();
+	}, next);
+}
+}
+
 void CMultiPlayers::enterSelectionScreen()
 {
 	std::vector<std::string> playerNames;
@@ -779,18 +807,7 @@ void CMultiPlayers::enterSelectionScreen()
 		});
 		if(!candidates.empty())
 		{
-			std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.system.lanApproveNativePublication");
-			for(const auto & id : candidates)
-				question += "\n" + id;
-			CInfoWindow::showYesNoDialog(question, {}, [candidates, startHost]()
-			{
-				{
-					Settings approved = settings.write["server"]["lanShareApprovedRoots"];
-					for(const auto & id : candidates)
-						approved->Vector().push_back(JsonNode(id));
-				}
-				startHost();
-			}, startHost);
+			requestLanRootApproval(std::move(candidates), startHost);
 			return;
 		}
 	}
