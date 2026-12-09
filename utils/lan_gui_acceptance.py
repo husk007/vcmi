@@ -932,6 +932,10 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
         "With a complete APK kit, use --deploy-android-fixture PATH --host-serial HOST\n"
         "--guest-serial GUEST to stage and hash-check both stopped isolated profiles.\n"
+        "For a separate installed-only M2 match, use the prepared (not native) APK kit and\n"
+        "add --android-installed-only to deployment and each of baseline, first-result, first.\n"
+        "Both host roots will be installed but disabled on the guest; the verifier requires\n"
+        "zero archive payload, no cached ZIP, unchanged installed files and exact preset restoration.\n"
         + ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
          "lobby, approve only lan-ci-extra and decline lan-ci-fixture. Wait for publication.\n"
          "Capture baseline with ADB before the guest joins. The collector binds the actual\n"
@@ -1054,7 +1058,7 @@ def android_installed_apk_digest(serial):
     return fields[0]
 
 
-def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -> dict:
+def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *, installed_only=False) -> dict:
     """Stage a generated acceptance kit on two stopped, fresh, isolated installations."""
     if not host_serial or not guest_serial or host_serial == guest_serial:
         raise ValueError("select two different ADB device serials")
@@ -1065,6 +1069,8 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -
             or not re.fullmatch(r"[0-9a-f]{64}", digest)):
         raise ValueError("use a complete Android acceptance APK kit with its bound APK digest")
     native = expected.get("native_publication") is True
+    if installed_only and native:
+        raise ValueError("installed-only acceptance requires the prepared host archive kit")
     common = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
               "Maps/LanTwoHumanAcceptanceMap.h3m")
     host_files = common + ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
@@ -1073,6 +1079,16 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -
         host_files += ("lan-mod-shares/lan-ci-extra.zip",)
     guest_files = common + ("Mods/lan-guest-private/mod.json",
                             "Mods/lan-guest-private/Mods/units/mod.json")
+    extra_files = ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
+                   "Mods/lan-ci-extra/Mods/units/mod.json")
+    if installed_only:
+        guest_files += extra_files
+
+    def fixture_file(source, relative):
+        if installed_only and source == fixture / "guest" and relative in extra_files:
+            return fixture / "host" / relative
+        return source / relative
+
     settings = "config/modSettings.json"
     plans = ((host_serial, fixture / "host", host_files + (settings,)),
              (guest_serial, fixture / "guest", guest_files + (settings,)))
@@ -1084,7 +1100,7 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -
     # Verify both overlays and devices before pushing anything to either phone.
     for serial, source, paths in plans:
         for relative in paths:
-            path = source / relative
+            path = fixture_file(source, relative)
             if (not path.is_file() or path.is_symlink() or
                     any(parent.is_symlink() for parent in path.parents if parent != fixture)):
                 raise ValueError(f"missing or linked fixture file: {path}")
@@ -1129,7 +1145,7 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -
                     f"if [ -f '{data}/{settings}' ]; then "
                     f"cp -n '{data}/{settings}' '{data}/config/modSettings.before-lan-fixture.json'; fi")
         for relative in paths:
-            local = source / relative
+            local = fixture_file(source, relative)
             remote = f"{data}/{relative}"
             android_adb(serial, "shell", "mkdir", "-p", remote.rsplit("/", 1)[0])
             android_adb(serial, "push", str(local), remote)
@@ -1137,7 +1153,7 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -
             if fields != [hashlib.sha256(local.read_bytes()).hexdigest(), remote]:
                 raise ValueError(f"fixture verification failed on {serial}: {relative}")
     return {"host": host_serial, "guest": guest_serial, "apk_sha256": digest,
-            "native_publication": native, "fixture_files_verified": True}
+            "native_publication": native, "installed_only": installed_only, "fixture_files_verified": True}
 
 
 def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
@@ -1177,7 +1193,7 @@ def android_native_archive_identity(archive: Path, expected_files: dict) -> tupl
 
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str,
-                             require_receive_timeout: bool = False) -> dict:
+                             require_receive_timeout: bool = False, *, installed_only=False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
@@ -1199,6 +1215,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     native = expected.get("native_publication") is True
     if root != "lan-ci-extra":
         raise ValueError("capture requires the generated Android LAN fixture")
+    if installed_only and (native or phase not in ("baseline", "first-result", "first")):
+        raise ValueError("installed-only acceptance requires a prepared kit and one completed match")
     workspace = workspace.expanduser().resolve()
     target = workspace / phase
     if target.exists():
@@ -1210,6 +1228,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         baseline_identity = json.loads((baseline / "devices.json").read_text(encoding="utf-8"))
         if bool(baseline_identity.get("native_publication")) != native:
             raise ValueError("use the same publication mode for every capture")
+        if bool(baseline_identity.get("installed_only")) != installed_only:
+            raise ValueError("use the same installed-only mode for every capture")
+        if installed_only and phase == "first" and not (workspace / "first-result").is_dir():
+            raise ValueError("capture the installed-only match result before restoration")
     archive_identity = baseline_identity if native and baseline_identity is not None else expected
     digest, size = archive_identity.get("sha256"), archive_identity.get("bytes")
     if not native or phase != "baseline":
@@ -1221,6 +1243,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 "sha256": digest, "bytes": size}
     if native:
         identity["native_publication"] = True
+    if installed_only:
+        identity["installed_only"] = True
     if phase != "baseline":
         if any(baseline_identity.get(key) != value for key, value in identity.items()):
             raise ValueError("use the same devices and fixture for every capture")
@@ -1312,6 +1336,13 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         marker = "TCP receive inactivity timeout; closing connection"
         return {line.rstrip() for line in log.splitlines() if line.rstrip().endswith(marker)}
 
+    if installed_only:
+        cache_dir = ANDROID_ACCEPTANCE_DATA + "/lan-mod-archives"
+        cached_files = adb(guest_serial, "shell",
+                           f"if [ -d '{cache_dir}' ]; then find '{cache_dir}' -type f -name '*.zip' -print; fi")
+        if cached_files.strip():
+            raise ValueError("installed-only guest unexpectedly has cached archives")
+
     # The guest can relaunch when returning to its personal mods, replacing its
     # gameplay log. Capture both clients while the result screens are still open,
     # before checking restoration in the separate first/repeat checkpoints.
@@ -1322,7 +1353,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
             match = verify_client_match_pair(stage / "host.log", stage / "guest.log")
             transferred = read_host_payload_bytes(stage / "host.log", digest, root)
-            required_bytes = size if round_name == "first" else 0
+            required_bytes = size if round_name == "first" and not installed_only else 0
             if transferred != required_bytes:
                 raise ValueError(f"{phase} requires {required_bytes} host payload bytes; log shows {transferred}")
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
@@ -1335,7 +1366,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
 
     cache_relative = "lan-mod-archives/" + hashlib.sha256(root.encode()).hexdigest() + "/" + digest + ".zip"
     remote_cache = ANDROID_ACCEPTANCE_DATA + "/" + cache_relative
-    if phase == "baseline":
+    if phase == "baseline" and not installed_only:
         cache_state = adb(guest_serial, "shell",
                           f"if [ -e '{remote_cache}' ]; then echo present; else echo absent; fi").strip()
         if cache_state != "absent":
@@ -1363,15 +1394,23 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             raise ValueError("guest still has a temporary LAN session; wait for restoration")
         inventory = adb(guest_serial, "shell", "ls", "-1a", ANDROID_ACCEPTANCE_DATA + "/Mods")
         installed = {name.lower() for name in inventory.splitlines()}
-        if root in installed or not {"lan-ci-fixture", "lan-guest-private"} <= installed:
+        if (root in installed) != installed_only or not {"lan-ci-fixture", "lan-guest-private"} <= installed:
             raise ValueError("unexpected private Mods inventory on the guest")
         (stage / "mods-inventory.txt").write_text(inventory, encoding="utf-8")
 
         fixture_files = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
                          "Mods/lan-guest-private/mod.json",
                          "Mods/lan-guest-private/Mods/units/mod.json")
+        if installed_only:
+            fixture_files += ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
+                              "Mods/lan-ci-extra/Mods/units/mod.json")
         for relative in fixture_files:
             pull(guest_serial, relative, guest / relative)
+            if installed_only and phase == "baseline" and relative.startswith("Mods/lan-ci-extra/"):
+                host_file = stage / "host" / relative
+                pull(host_serial, relative, host_file)
+                if host_file.read_bytes() != (guest / relative).read_bytes():
+                    raise ValueError(f"installed-only guest mod differs from host: {relative}")
             if phase != "baseline" and (guest / relative).read_bytes() != (baseline / "guest" / relative).read_bytes():
                 raise ValueError(f"original guest fixture changed: {relative}")
 
@@ -1386,9 +1425,13 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                         "lan-guest-private", {}).get("units") is not False):
                 raise ValueError("baseline must activate the personal mod and submod, disable both host roots, "
                                  "and retain the alternate disabled submod setting")
+            if installed_only and presets[settings["activePreset"]].get("settings", {}).get(root, {}).get("units") is not False:
+                raise ValueError("installed-only baseline must disable the host submod")
             (stage / "devices.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
             evidence = {"phase": phase, "fresh_cache": True, "apk_sha256": host_apk,
                         "apk_matches_kit": expected_apk is not None}
+            if installed_only:
+                evidence["installed_only"] = True
             if native:
                 (stage / "host-publication.log").write_text(native_host_log, encoding="utf-8")
                 evidence.update(native_publication=True, sha256=digest, bytes=size)
@@ -1396,6 +1439,20 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
             if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):
                 raise ValueError("guest personal preset was not fully restored")
+            if installed_only:
+                result = workspace / "first-result"
+                match = verify_client_match_pair(result / "host.log", result / "guest.log")
+                if read_host_payload_bytes(result / "host.log", digest, root) != 0:
+                    raise ValueError("installed-only match transferred archive bytes")
+                pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
+                verify_guest_runtime_mod_loads(stage / "guest.log", personal=True)
+                evidence = {"phase": phase, "installed_only": True, "preset_restored": True,
+                            "installed_mods_unchanged": True, "guest_personal_mods_loaded": True,
+                            "host_payload_bytes": 0, "client_match_results": match}
+                (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
+                                                     encoding="utf-8")
+                stage.rename(target)
+                return evidence
             archive = guest / cache_relative
             pull(guest_serial, cache_relative, archive)
             with archive.open("rb") as source:
@@ -1843,6 +1900,8 @@ def main() -> int:
                         help="generate new host/guest test overlays without original game assets")
     parser.add_argument("--android-native-publication", action="store_true",
                         help="generate Android overlays without ZIPs; bind the host-generated archive at baseline")
+    parser.add_argument("--android-installed-only", action="store_true",
+                        help="deploy/capture one Android match with both host roots installed but disabled on the guest")
     parser.add_argument("--deploy-android-fixture", type=Path,
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
@@ -1904,6 +1963,8 @@ def main() -> int:
                 or args.first_join_host is not None or args.first_join_port is not None
                 or args.manual_round == "first"):
             parser.error("--repeat-join-host and --repeat-join-port require a restored desktop guest launch")
+    if args.android_installed_only and args.capture_android not in (None, "baseline", "first-result", "first"):
+        parser.error("installed-only Android acceptance covers one completed match")
     if args.interrupt_android_guest and args.capture_android != "crash-active":
         parser.error("--interrupt-android-guest requires --capture-android crash-active")
     if args.capture_android == "crash-active" and not args.interrupt_android_guest:
@@ -1938,6 +1999,8 @@ def main() -> int:
         parser.error("--record-first requires desktop --manual-role guest --verify-only without host logs")
     if args.android_native_publication and not args.prepare_android_fixture:
         parser.error("--android-native-publication requires --prepare-android-fixture")
+    if args.android_installed_only and not (args.deploy_android_fixture or args.capture_android):
+        parser.error("--android-installed-only requires Android deployment or capture")
     if args.deploy_android_fixture:
         if not args.host_serial or not args.guest_serial:
             parser.error("--deploy-android-fixture requires both ADB serials")
@@ -1947,7 +2010,8 @@ def main() -> int:
             parser.error("--deploy-android-fixture is a separate device setup mode")
         try:
             print(json.dumps(deploy_android_fixture(args.deploy_android_fixture,
-                                                   args.host_serial, args.guest_serial), indent=2))
+                                                   args.host_serial, args.guest_serial,
+                                                   installed_only=args.android_installed_only), indent=2))
             print("Fixture staged. Start the isolated apps and follow the baseline capture instructions.")
             return 0
         except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError,
@@ -1972,7 +2036,8 @@ def main() -> int:
                 evidence = capture_android_evidence(args.capture_android, args.workspace,
                                                     args.fixture_expected, args.host_serial,
                                                     args.guest_serial,
-                                                    require_receive_timeout=args.require_android_receive_timeout)
+                                                    require_receive_timeout=args.require_android_receive_timeout,
+                                                    installed_only=args.android_installed_only)
             print(json.dumps(evidence, indent=2))
             if args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
@@ -1988,6 +2053,8 @@ def main() -> int:
                 print("Original guest preset and cached archive verified after the active-match capture.")
             elif args.capture_android == "first-loss-rejoin" and evidence.get("first_download_loss_rejoin_verified"):
                 print("First-download loss recovery, completed rejoin match, zero repeat payload and restored guest verified.")
+            elif evidence.get("installed_only") and evidence.get("preset_restored"):
+                print("Installed-only match, zero archive bytes and personal preset restoration verified.")
             elif evidence.get("both_rounds_result_screens_verified"):
                 print("Both rounds' client result screens, restoration and archive byte totals verified.")
             else:

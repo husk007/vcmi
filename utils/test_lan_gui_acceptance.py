@@ -876,8 +876,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), evidence["sha256"])
 
     def test_android_deploy_preflights_both_profiles_before_writing_and_verifies_files(self):
+        self.exercise_android_deployment(native=True)
+
+    def test_android_deploy_installed_only_preserves_disabled_guest_preset(self):
+        self.exercise_android_deployment(native=False, installed_only=True)
+
+    def exercise_android_deployment(self, *, native, installed_only=False):
         fixture = self.base / "native-deployment"
-        expected = prepare_android_fixture(fixture, native_publication=True)
+        expected = prepare_android_fixture(fixture, native_publication=native)
         expected["apk_sha256"] = "a" * 64
         (fixture / "expected.json").write_text(json.dumps(expected), encoding="utf-8")
         map_bytes = b"generated test map"
@@ -914,16 +920,22 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb):
             dirty = True
             with self.assertRaisesRegex(ValueError, "already contains installed mods"):
-                deploy_android_fixture(fixture, "host", "guest")
+                deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only)
             self.assertEqual(writes, {})
             dirty = False
-            evidence = deploy_android_fixture(fixture, "host", "guest")
+            evidence = deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only)
             self.assertTrue(evidence["fixture_files_verified"])
-            self.assertTrue(evidence["native_publication"])
+            self.assertEqual(evidence["native_publication"], native)
+            self.assertEqual(evidence["installed_only"], installed_only)
             self.assertIn(("host", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
             self.assertIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-guest-private/mod.json"), writes)
-            self.assertNotIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
-            self.assertFalse(any("lan-mod-shares" in path for _, path in writes))
+            if installed_only:
+                for relative in ("mod.json", "assets/payload.bin", "Mods/units/mod.json"):
+                    path = ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/" + relative
+                    self.assertEqual(writes["guest", path], writes["host", path])
+            else:
+                self.assertNotIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
+            self.assertEqual(any("lan-mod-shares" in path for _, path in writes), not native)
             for serial, role in (("host", "host"), ("guest", "guest")):
                 self.assertEqual(writes[serial, ANDROID_ACCEPTANCE_DATA + "/config/modSettings.json"],
                                  (fixture / role / "config/modSettings.json").read_bytes())
@@ -990,11 +1002,16 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
     def test_android_native_adb_capture_binds_host_archive_and_requires_digest_reuse(self):
         self.exercise_android_capture(native=True)
 
-    def exercise_android_capture(self, *, native):
+    def test_android_installed_only_capture_requires_real_result_zero_payload_and_unchanged_mods(self):
+        self.exercise_android_capture(native=False, installed_only=True)
+
+    def exercise_android_capture(self, *, native, installed_only=False):
         fixture = self.base / "android-fixture"
         expected = prepare_android_fixture(fixture, native_publication=native)
         host = fixture / "host"
         guest = fixture / "guest"
+        if installed_only:
+            shutil.copytree(host / "Mods/lan-ci-extra", guest / "Mods/lan-ci-extra")
         expected_file = fixture / "expected.json"
         workspace = self.base / "android-evidence"
         devices = {"host-device": host, "guest-device": guest}
@@ -1066,6 +1083,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 output = network_log
             elif args[:3] == ["shell", "ls", "-1a"]:
                 output = "\n".join(p.name for p in (source / "Mods").iterdir())
+            elif args[0] == "shell" and args[1].startswith("if [ -d "):
+                self.assertTrue(installed_only)
+                output = str(cached) if cached.exists() else ""
             elif args[0] == "shell" and args[1].startswith("if [ -e "):
                 self.assertIn(ANDROID_ACCEPTANCE_DATA + "/" + relative, args[1])
                 output = "present\n" if cached.exists() else "absent\n"
@@ -1074,7 +1094,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
         def capture(phase, h="host-device", g="guest-device", **kwargs):
-            return capture_android_evidence(phase, workspace, expected_file, h, g, **kwargs)
+            return capture_android_evidence(phase, workspace, expected_file, h, g, installed_only=installed_only, **kwargs)
 
         with patch("utils.lan_gui_acceptance.subprocess.run", side_effect=fake_adb):
             with self.assertRaisesRegex(ValueError, "different ADB"):
@@ -1105,6 +1125,34 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(baseline["fresh_cache"])
             self.assertTrue(baseline["apk_matches_kit"])
             self.assertEqual(baseline["apk_sha256"], "a" * 64)
+            if installed_only:
+                self.assertTrue(baseline["installed_only"])
+                with self.assertRaisesRegex(ValueError, "match result before restoration"):
+                    capture("first")
+                host_log.write_text(first_payload + host_result)
+                guest_log.write_text(guest_result)
+                with self.assertRaisesRegex(ValueError, "requires 0 host payload bytes"):
+                    capture("first-result")
+                host_log.write_text(offer + host_result)
+                cached.parent.mkdir(parents=True)
+                shutil.copyfile(host_archive, cached)
+                with self.assertRaisesRegex(ValueError, "unexpectedly has cached archives"):
+                    capture("first-result")
+                cached.unlink()
+                self.assertEqual(capture("first-result")["host_payload_bytes"], 0)
+                guest_log.write_text(guest_personal_log)
+                installed_mod = guest / "Mods/lan-ci-extra/Mods/units/mod.json"
+                original_mod = installed_mod.read_bytes()
+                installed_mod.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "original guest fixture changed"):
+                    capture("first")
+                installed_mod.write_bytes(original_mod)
+                proof = capture("first")
+                self.assertTrue(proof["preset_restored"])
+                self.assertTrue(proof["installed_mods_unchanged"])
+                self.assertEqual(proof["host_payload_bytes"], 0)
+                self.assertEqual(proof["client_match_results"]["guest"]["result"], "defeat")
+                return
             # Even a matched pair of upgraded devices cannot reuse old match evidence.
             apk_digest.update({"host-device": "b" * 64, "guest-device": "b" * 64})
             expected["apk_sha256"] = "b" * 64
