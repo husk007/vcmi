@@ -191,7 +191,10 @@ def run(args):
             time.sleep(10)
             if host.poll() is not None:
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
+            env["VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID"] = str(host.pid)
             result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
+            if host.wait(timeout=30) != 1:
+                raise RuntimeError("Independent Windows host did not exit via the match-loss fixture")
             for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
                              "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
                              "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"):
@@ -206,7 +209,8 @@ def run(args):
             for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
                                   "windowsRepeatCacheMountZeroPayload",
                                   "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload",
-                                  "installedOnlyLiveOfferChangedDuringRelaunch"):
+                                  "installedOnlyLiveOfferChangedDuringRelaunch",
+                                  "windowsMatchHostLossAfterResult"):
                 evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
                 if evidence is None or evidence.get("value") != "passed":
                     raise RuntimeError(f"Required Windows live-host evidence missing: {property_name}")

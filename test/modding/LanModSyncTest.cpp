@@ -7192,6 +7192,30 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(resumedConnection.disconnected) << "Installed-only guest missed real host transport loss";
 				lostHostAfterMatch = true;
 			}
+#elif defined(_WIN32) && !defined(VCMI_MOBILE)
+			// The Windows validation driver supplies only its independent server PID.
+			if(const char * fixtureHostPid = std::getenv("VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID"))
+			{
+				ASSERT_TRUE(generatedThreeHumanMap);
+				ASSERT_FALSE(playingConcurrentPlayer.disconnected);
+				ASSERT_FALSE(resumedConnection.disconnected);
+				const auto pid = std::stoul(fixtureHostPid);
+				ASSERT_GT(pid, 1UL);
+				const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+				ASSERT_NE(process, nullptr) << "OpenProcess failed: " << GetLastError();
+				const auto closeProcess = vstd::makeScopeGuard([&]() { CloseHandle(process); });
+				ASSERT_EQ(WaitForSingleObject(process, 0), WAIT_TIMEOUT);
+				ASSERT_TRUE(TerminateProcess(process, 1)) << "TerminateProcess failed: " << GetLastError();
+				ASSERT_EQ(WaitForSingleObject(process, 15000), WAIT_OBJECT_0);
+				network->getContext().restart();
+				const auto lossDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+				while((!playingConcurrentPlayer.disconnected || !resumedConnection.disconnected)
+					&& std::chrono::steady_clock::now() < lossDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(playingConcurrentPlayer.disconnected) << "Windows guest missed real host transport loss";
+				ASSERT_TRUE(resumedConnection.disconnected) << "Prepared Windows guest missed real host transport loss";
+				lostHostAfterMatch = true;
+			}
 #endif
 			if(!lostHostAfterMatch)
 			{
@@ -7246,6 +7270,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 				if(installedJoinPayload)
 					RecordProperty("installedOnlyMatchZeroPayload", "passed");
+#if defined(_WIN32) && !defined(VCMI_MOBILE)
+				if(lostHostAfterMatch)
+				{
+					ASSERT_TRUE(installedJoinPayload.has_value());
+					const char * stagedConfig = std::getenv("VCMI_LAN_TEST_WINDOWS_STAGED_CONFIG");
+					ASSERT_NE(stagedConfig, nullptr);
+					ASSERT_NE(requiredMod, nullptr);
+					const auto stagedData = std::filesystem::path(stagedConfig).parent_path();
+					ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(stagedData, requiredMod,
+						syncedMods->archives.at(requiredMod).sha256));
+					ASSERT_FALSE(std::filesystem::exists(stagedData / "Mods" / requiredMod));
+					RecordProperty("windowsMatchHostLossAfterResult", "passed");
+				}
+#endif
 			}
 			return;
 		}
