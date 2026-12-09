@@ -930,7 +930,7 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "Use fresh test profiles without existing private mods, cache or LAN sessions.\n"
         "Copy the CONTENTS of host/ to the host data directory, guest/ to the guest.\n"
         "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
-        ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
+        + ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
          "lobby, approve only lan-ci-extra and decline lan-ci-fixture. Wait for publication.\n"
          "Capture baseline with ADB before the guest joins. The collector binds the actual\n"
          "host ZIP digest and verifies its generated contents and publication log.\n"
@@ -938,8 +938,7 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
          "The host already has the explicitly redistributable test ZIP; no shell publisher\n"
          "is required on the phone. Start both apps and capture the guest modSettings.json\n"
          "after initialization, before joining. Keep this as baseline.json.\n")
-        +
-        "Play and finish two LAN matches using the same profiles. Preserve the first\n"
+        + "Play and finish two LAN matches using the same profiles. Preserve the first\n"
         "restored guest preset and both complete host server logs separately.\n"
         "Android's host runs in the client process: its log is cache/VCMI_Client_log.txt.\n"
         "Capture after each match before restarting the host; restart the host before round two\n"
@@ -1189,7 +1188,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 log = folder / "host.log"
                 pull(host_serial, "cache/VCMI_Client_log.txt", log)
                 marker = f"LAN mod '{root}': published approved installed root"
-                if marker not in log.read_text(encoding="utf-8", errors="replace"):
+                native_host_log = log.read_text(encoding="utf-8", errors="replace")
+                if marker not in native_host_log:
                     raise ValueError("missing native host publication log; approve the fixture in the host lobby")
                 identity.update(sha256=digest, bytes=size)
             elif (archive.stat().st_size != size
@@ -1295,6 +1295,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             evidence = {"phase": phase, "fresh_cache": True, "apk_sha256": host_apk,
                         "apk_matches_kit": expected_apk is not None}
             if native:
+                (stage / "host-publication.log").write_text(native_host_log, encoding="utf-8")
                 evidence.update(native_publication=True, sha256=digest, bytes=size)
         else:
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))

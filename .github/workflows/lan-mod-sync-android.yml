@@ -42,6 +42,8 @@ jobs:
           python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture-native" --android-native-publication
           test ! -e "$kit/fixture-native/host/lan-mod-shares"
           test ! -e "$kit/fixture-native/guest/lan-mod-archives"
+          test -s "$kit/fixture-native/expected.json"
+          test -s "$kit/fixture-native/README.txt"
           cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
           python3 "$kit/utils/lan_gui_acceptance.py" --help > /dev/null
           test -z "$(find "$kit" -type l -print -quit)"
