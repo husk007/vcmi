@@ -16,7 +16,8 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       owned_map_resource, required_gui_tests_passed, stage_fixture,
                                       missing_gui_match_evidence, REQUIRED_GUI_MATCH_PROPERTIES,
                                       FRESH_GUI_MATCH_PROPERTIES, REQUIRED_GUI_TESTS, write_gui_match_evidence,
-                                      stage_host_runtime, manual_session, verify_manual_guest,
+                                      stage_host_runtime, prepare_native_host_share, native_host_archive_digest,
+                                      verify_native_host_payload, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round, begin_desktop_round,
                                       capture_desktop_result, desktop_round_logs,
@@ -86,6 +87,42 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual((shares / "lan-ci-fixture.zip").read_bytes(), b"fixture archive")
         settings = json.loads((config / "vcmi" / "modSettings.json").read_text())
         self.assertIn("vcmi-test", settings["presets"]["default"]["mods"])
+
+    def test_native_gui_host_publishes_only_the_second_fixture_and_requires_payload(self):
+        workspace = self.base / "session"
+        data, config = stage_fixture(self.owned, workspace)
+        fixture = self.base / "bin" / "test" / "testdata" / "vcmi-test"
+        fixture.mkdir(parents=True)
+        (fixture / "mod.json").write_text('{"name": "VCMI test fixtures"}', encoding="utf-8")
+        shares = data / "lan-mod-shares"
+        shares.mkdir()
+        (shares / "lan-ci-fixture.zip").write_bytes(b"first fixture")
+        (shares / "lan-ci-extra.zip").write_bytes(b"second fixture")
+        host = stage_host_runtime(self.base / "bin", data, config, workspace)
+        prepare_native_host_share(host, config)
+        native = host / "lan-mod-shares" / "lan-ci-extra.zip"
+        self.assertFalse(native.exists())
+        self.assertEqual((host / "lan-mod-shares" / "lan-ci-fixture.zip").read_bytes(), b"first fixture")
+        self.assertEqual((shares / "lan-ci-extra.zip").read_bytes(), b"second fixture")
+        self.assertEqual(json.loads((config / "vcmi" / "settings.json").read_text()),
+                         {"server": {"lanShareApprovedRoots": ["lan-ci-extra"]}})
+        self.assertFalse((self.owned / "settings.json").exists())
+        with self.assertRaises(ValueError):
+            native_host_archive_digest(host)
+        # Simulate the real server's publication and telemetry only for tool testing.
+        native.write_bytes(b"x" * 70000)
+        digest = native_host_archive_digest(host)
+        self.assertEqual(digest, hashlib.sha256(native.read_bytes()).hexdigest())
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}"
+        payload = f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=65536"
+        verify_native_host_payload(host, offer + "\n" + payload, digest)
+        for log in (offer, payload, offer + "\n" + payload.replace(digest, "0" * 64),
+                    offer + "\n" + payload.replace("65536", "0")):
+            with self.assertRaisesRegex(ValueError, "no verified payload"):
+                verify_native_host_payload(host, log, digest)
+        native.write_bytes(b"y" * 70000)
+        with self.assertRaisesRegex(ValueError, "ZIP changed"):
+            verify_native_host_payload(host, offer + "\n" + payload, digest)
 
     def test_licensed_acceptance_checks_real_mod_loading_in_isolated_paths(self):
         workspace = self.base / "session"
@@ -260,8 +297,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 '<properties>' + properties +
                 '<property name="privatePath" value="/home/owner/Heroes3/Data/H3sprite.lod"/>'
                 '</properties></testcase></testsuite></testsuites>', encoding="utf-8")
-            write_gui_match_evidence(report, log, output, fresh_match=fresh)
+            write_gui_match_evidence(report, log, output, fresh_match=fresh, native_host_digest="a" * 64)
             evidence = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(evidence["native_host_archive_sha256"], "a" * 64)
             self.assertEqual(evidence["mode"], "fresh-match" if fresh else "repeat-cache")
             self.assertEqual(evidence["passed_properties"], sorted(required))
             self.assertEqual(evidence["passed_tests"], sorted(REQUIRED_GUI_TESTS))

@@ -158,6 +158,38 @@ def stage_host_runtime(binaries: Path, user_data: Path, host_config: Path,
     return host_data
 
 
+def prepare_native_host_share(host_data: Path, host_config: Path):
+    """Keep the first Python ZIP, but require the real server to publish the second."""
+    shares = host_data / "lan-mod-shares"
+    native = shares / "lan-ci-extra.zip"
+    if native.is_symlink() or not native.is_file():
+        raise ValueError("isolated host must have the generated second fixture ZIP")
+    settings = host_config / "vcmi" / "settings.json"
+    if settings.exists() or settings.is_symlink():
+        raise ValueError("native publication requires a fresh isolated host configuration")
+    native.unlink()
+    with settings.open("x", encoding="utf-8") as target:
+        json.dump({"server": {"lanShareApprovedRoots": ["lan-ci-extra"]}}, target)
+
+
+def native_host_archive_digest(host_data: Path) -> str:
+    archive = host_data / "lan-mod-shares" / "lan-ci-extra.zip"
+    if archive.is_symlink() or not archive.is_file() or archive.stat().st_size <= 65536:
+        raise ValueError("native host did not publish the second multi-chunk fixture ZIP")
+    return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+def verify_native_host_payload(host_data: Path, host_log: str, digest: str):
+    """Require actual transfer of the native ZIP, not just its existence."""
+    if native_host_archive_digest(host_data) != digest:
+        raise ValueError("native host ZIP changed during GUI acceptance")
+    offers = re.findall(r"LAN archive offer: root=lan-ci-extra sha256=([0-9a-f]{64})(?![0-9a-f])", host_log)
+    chunks = re.findall(r"LAN archive payload: root=lan-ci-extra sha256=([0-9a-f]{64}) bytes=([0-9]+)", host_log)
+    if digest not in offers or not any(root_digest == digest and 0 < int(size) <= 65536
+                                      for root_digest, size in chunks):
+        raise ValueError("no verified payload from the native host ZIP")
+
+
 REQUIRED_GUI_TESTS = (
     "LanModSyncTest.RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
     "LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
@@ -231,7 +263,7 @@ def missing_gui_match_evidence(report: Path, *, fresh_match=False, interruption=
     return required - passed
 
 
-def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_match=False):
+def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_match=False, native_host_digest=None):
     """Export only fixed test identifiers and verified properties, never raw logs or assets."""
     if not required_gui_tests_passed(log) or missing_gui_match_evidence(report, fresh_match=fresh_match):
         raise ValueError("cannot export incomplete GUI match evidence")
@@ -244,6 +276,10 @@ def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_matc
         "passed_tests": sorted(REQUIRED_GUI_TESTS),
         "passed_properties": sorted(required),
     }
+    if native_host_digest is not None:
+        if not re.fullmatch(r"[0-9a-f]{64}", native_host_digest):
+            raise ValueError("invalid native host digest")
+        evidence["native_host_archive_sha256"] = native_host_digest
     with output.open("x", encoding="utf-8") as target:
         json.dump(evidence, target, indent=2)
         target.write("\n")
@@ -326,6 +362,7 @@ def run(args: argparse.Namespace) -> int:
             if (user_data / "lan-mod-shares" / (mod + ".zip")).stat().st_size <= 65536:
                 raise ValueError(f"host ZIP for {mod} is too small for the multi-chunk test")
         host_data = stage_host_runtime(binaries, user_data, host_config, workspace)
+        prepare_native_host_share(host_data, host_config)
         # Keep the live host and the test runner on distinct data/config/cache
         # roots, including the share directory modified by the refresh test.
         host_env = dict(env, XDG_DATA_HOME=str(host_data.parent),
@@ -347,6 +384,14 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(10)  # Avoid probing an empty lobby: it may shut down the server.
                 if server.poll() is not None:
                     raise RuntimeError(f"vcmiserver exited early; inspect {server_log}")
+                # Do not open a readiness TCP connection: an empty lobby can exit.
+                native_archive = host_data / "lan-mod-shares" / "lan-ci-extra.zip"
+                deadline = time.monotonic() + 60
+                while not native_archive.exists() and server.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                if server.poll() is not None:
+                    raise RuntimeError(f"vcmiserver exited during native publication; inspect {server_log}")
+                native_digest = native_host_archive_digest(host_data)
                 env["VCMI_LAN_TEST_GUI_HOST_PID"] = str(server.pid)
                 if args.silent_host:
                     env["VCMI_LAN_TEST_SILENT_HOST_PID"] = str(server.pid)
@@ -372,9 +417,14 @@ def run(args: argparse.Namespace) -> int:
                 passed = completed.returncode == 0 and required_pass and not missing and host_dropped
                 if not host_dropped:
                     print("Isolated host did not terminate with the expected injected SIGKILL", file=sys.stderr)
+                if passed and not (args.lobby_only or args.start_map or args.silent_host or args.drop_host):
+                    # The normal full-match scenarios must actually fetch the native
+                    # archive and satisfy the existing zero-repeat-payload gates.
+                    host_log = Path(env["VCMI_LAN_TEST_HOST_LOG"]).read_text(encoding="utf-8", errors="replace")
+                    verify_native_host_payload(host_data, host_log, native_digest)
                 if passed and args.match_evidence:
                     write_gui_match_evidence(test_xml, log_text, args.match_evidence,
-                                             fresh_match=args.fresh_match)
+                                             fresh_match=args.fresh_match, native_host_digest=native_digest)
                 success = passed
                 if missing:
                     print("Missing generated-map GUI match evidence: " + ", ".join(sorted(missing)),
