@@ -930,6 +930,8 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "Use fresh test profiles without existing private mods, cache or LAN sessions.\n"
         "Copy the CONTENTS of host/ to the host data directory, guest/ to the guest.\n"
         "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
+        "With a complete APK kit, use --deploy-android-fixture PATH --host-serial HOST\n"
+        "--guest-serial GUEST to stage and hash-check both stopped isolated profiles.\n"
         + ("Native publication: neither ZIP nor approval is preinstalled. Open the LAN host\n"
          "lobby, approve only lan-ci-extra and decline lan-ci-fixture. Wait for publication.\n"
          "Capture baseline with ADB before the guest joins. The collector binds the actual\n"
@@ -1033,6 +1035,109 @@ def verify_android_evidence(data: Path, baseline: Path, first_restored: Path,
 
 
 ANDROID_ACCEPTANCE_DATA = "/sdcard/Android/data/is.xyz.vcmi.lanacceptance/files/vcmi-data"
+
+
+
+def android_adb(serial, *args):
+    return subprocess.run(["adb", "-s", serial, *args], check=True,
+                          capture_output=True, text=True, timeout=30).stdout
+
+
+def android_installed_apk_digest(serial):
+    paths = android_adb(serial, "shell", "pm", "path", "is.xyz.vcmi.lanacceptance").splitlines()
+    if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[A-Za-z0-9._~=/+-]+/base\.apk", paths[0]):
+        raise ValueError("expected the isolated single-APK acceptance installation")
+    apk_path = paths[0].removeprefix("package:")
+    fields = android_adb(serial, "shell", "sha256sum", apk_path).split()
+    if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or fields[1] != apk_path:
+        raise ValueError("unable to identify installed acceptance APK")
+    return fields[0]
+
+
+def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str) -> dict:
+    """Stage a generated acceptance kit on two stopped, fresh, isolated installations."""
+    if not host_serial or not guest_serial or host_serial == guest_serial:
+        raise ValueError("select two different ADB device serials")
+    fixture = fixture.expanduser().resolve()
+    expected = json.loads((fixture / "expected.json").read_text(encoding="utf-8"))
+    digest = expected.get("apk_sha256")
+    if (expected.get("root") != "lan-ci-extra" or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("use a complete Android acceptance APK kit with its bound APK digest")
+    native = expected.get("native_publication") is True
+    common = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
+              "Maps/LanTwoHumanAcceptanceMap.h3m")
+    host_files = common + ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
+                           "Mods/lan-ci-extra/Mods/units/mod.json")
+    if not native:
+        host_files += ("lan-mod-shares/lan-ci-extra.zip",)
+    guest_files = common + ("Mods/lan-guest-private/mod.json",
+                            "Mods/lan-guest-private/Mods/units/mod.json")
+    settings = "config/modSettings.json"
+    plans = ((host_serial, fixture / "host", host_files + (settings,)),
+             (guest_serial, fixture / "guest", guest_files + (settings,)))
+    map_source = (fixture / "MAP_SOURCE.txt").read_text(encoding="utf-8")
+    match = re.search(r"^SHA-256: ([0-9a-f]{64})$", map_source, re.MULTILINE)
+    if not match:
+        raise ValueError("missing generated map digest in acceptance kit")
+
+    # Verify both overlays and devices before pushing anything to either phone.
+    for serial, source, paths in plans:
+        for relative in paths:
+            path = source / relative
+            if (not path.is_file() or path.is_symlink() or
+                    any(parent.is_symlink() for parent in path.parents if parent != fixture)):
+                raise ValueError(f"missing or linked fixture file: {path}")
+        if hashlib.sha256((source / common[-1]).read_bytes()).hexdigest() != match[1]:
+            raise ValueError("generated map does not match the kit digest")
+        if android_adb(serial, "get-state").strip() != "device":
+            raise ValueError(f"ADB device not ready: {serial}")
+        if android_installed_apk_digest(serial) != digest:
+            raise ValueError(f"installed APK does not match the acceptance kit: {serial}")
+        data = ANDROID_ACCEPTANCE_DATA
+        checks = (
+            "if pidof is.xyz.vcmi.lanacceptance >/dev/null || "
+            "pidof is.xyz.vcmi.lanacceptance:lanrelaunch >/dev/null; then exit 1; fi; "
+            f"test -d '{data}' && "
+            f"(test -d '{data}/Data' || test -d '{data}/data') && "
+            f"test ! -e '{data}/lan-mod-archives' && test ! -e '{data}/lan-mod-shares' && "
+            f"test ! -e '{data}/config/modSettings.before-lan-fixture.json' && "
+            f"if [ -d '{data}/Mods' ]; then ls -1a '{data}/Mods'; fi"
+        )
+        inventory = set(android_adb(serial, "shell", checks).splitlines())
+        if inventory - {".", "..", "core", "vcmi"}:
+            raise ValueError(f"acceptance profile already contains installed mods: {serial}")
+        for relative in paths:
+            if relative != settings:
+                android_adb(serial, "shell", f"test ! -e '{data}/{relative}' && test ! -L '{data}/{relative}'")
+        # Never replace an outstanding LAN preset in the isolated app.
+        with tempfile.TemporaryDirectory(prefix="lan-android-preflight-") as temp:
+            existing = Path(temp) / "modSettings.json"
+            state = android_adb(serial, "shell", f"if [ -f '{data}/{settings}' ]; then echo present; else echo absent; fi").strip()
+            if state == "present":
+                android_adb(serial, "pull", f"{data}/{settings}", str(existing))
+                if json.loads(existing.read_text(encoding="utf-8")).get("lanSession") is not None:
+                    raise ValueError(f"acceptance profile still has an active LAN session: {serial}")
+            elif state != "absent":
+                raise ValueError("unable to inspect isolated mod settings")
+
+    # Only the isolated application is modified. Preserve its initialized preset
+    # and write the generated replacement last, after all mod/map files.
+    for serial, source, paths in plans:
+        data = ANDROID_ACCEPTANCE_DATA
+        android_adb(serial, "shell",
+                    f"if [ -f '{data}/{settings}' ]; then "
+                    f"cp -n '{data}/{settings}' '{data}/config/modSettings.before-lan-fixture.json'; fi")
+        for relative in paths:
+            local = source / relative
+            remote = f"{data}/{relative}"
+            android_adb(serial, "shell", "mkdir", "-p", remote.rsplit("/", 1)[0])
+            android_adb(serial, "push", str(local), remote)
+            fields = android_adb(serial, "shell", "sha256sum", remote).split()
+            if fields != [hashlib.sha256(local.read_bytes()).hexdigest(), remote]:
+                raise ValueError(f"fixture verification failed on {serial}: {relative}")
+    return {"host": host_serial, "guest": guest_serial, "apk_sha256": digest,
+            "native_publication": native, "fixture_files_verified": True}
 
 
 def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
@@ -1157,18 +1262,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         if adb(serial, "get-state").strip() != "device":
             raise ValueError(f"ADB device not ready: {serial}")
 
-    def installed_apk_digest(serial):
-        paths = adb(serial, "shell", "pm", "path", "is.xyz.vcmi.lanacceptance").splitlines()
-        if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[A-Za-z0-9._~=/+-]+/base\.apk", paths[0]):
-            raise ValueError("expected the isolated single-APK acceptance installation")
-        apk_path = paths[0].removeprefix("package:")
-        fields = adb(serial, "shell", "sha256sum", apk_path).split()
-        if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or fields[1] != apk_path:
-            raise ValueError("unable to identify installed acceptance APK")
-        return fields[0]
-
-    host_apk = installed_apk_digest(host_serial)
-    guest_apk = installed_apk_digest(guest_serial)
+    host_apk = android_installed_apk_digest(host_serial)
+    guest_apk = android_installed_apk_digest(guest_serial)
     if host_apk != guest_apk:
         raise ValueError("host and guest must use the same acceptance APK")
     expected_apk = expected.get("apk_sha256")
@@ -1748,6 +1843,8 @@ def main() -> int:
                         help="generate new host/guest test overlays without original game assets")
     parser.add_argument("--android-native-publication", action="store_true",
                         help="generate Android overlays without ZIPs; bind the host-generated archive at baseline")
+    parser.add_argument("--deploy-android-fixture", type=Path,
+                        help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
                         choices=("baseline", "first-result", "first", "repeat-result", "repeat",
                                  "loss-active", "loss-restored", "crash-active", "crash-restored",
@@ -1841,6 +1938,22 @@ def main() -> int:
         parser.error("--record-first requires desktop --manual-role guest --verify-only without host logs")
     if args.android_native_publication and not args.prepare_android_fixture:
         parser.error("--android-native-publication requires --prepare-android-fixture")
+    if args.deploy_android_fixture:
+        if not args.host_serial or not args.guest_serial:
+            parser.error("--deploy-android-fixture requires both ADB serials")
+        if any((args.capture_android, args.fixture_expected, args.prepare_android_fixture,
+                args.android_data, args.bin_dir, args.assets_dir, args.manual_role,
+                args.verify_only, args.workspace, args.match_evidence)):
+            parser.error("--deploy-android-fixture is a separate device setup mode")
+        try:
+            print(json.dumps(deploy_android_fixture(args.deploy_android_fixture,
+                                                   args.host_serial, args.guest_serial), indent=2))
+            print("Fixture staged. Start the isolated apps and follow the baseline capture instructions.")
+            return 0
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError,
+                subprocess.TimeoutExpired) as error:
+            print(f"Android LAN fixture deployment failed: {error}", file=sys.stderr)
+            return 1
     if args.capture_android:
         if not all((args.workspace, args.fixture_expected, args.host_serial, args.guest_serial)):
             parser.error("--capture-android requires --workspace, --fixture-expected and both ADB serials")
@@ -1885,7 +1998,7 @@ def main() -> int:
             print(f"Android LAN device capture failed: {error}", file=sys.stderr)
             return 1
     if args.fixture_expected or args.host_serial or args.guest_serial:
-        parser.error("ADB options require --capture-android")
+        parser.error("ADB options require --capture-android or --deploy-android-fixture")
     if args.prepare_android_fixture:
         if any((args.android_data, args.bin_dir, args.assets_dir, args.manual_role,
                 args.workspace, args.verify_only, args.baseline, args.first_restored,

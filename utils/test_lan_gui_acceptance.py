@@ -25,7 +25,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_captured_desktop_rounds,
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
-                                      prepare_android_fixture, capture_android_evidence,
+                                      prepare_android_fixture, capture_android_evidence, deploy_android_fixture,
                                       interrupt_android_host, interrupt_android_guest, ANDROID_ACCEPTANCE_DATA,
                                       run_manual, verify_installed_only_guest)
 
@@ -874,6 +874,59 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             prepare_android_fixture(workspace)
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), evidence["sha256"])
+
+    def test_android_deploy_preflights_both_profiles_before_writing_and_verifies_files(self):
+        fixture = self.base / "native-deployment"
+        expected = prepare_android_fixture(fixture, native_publication=True)
+        expected["apk_sha256"] = "a" * 64
+        (fixture / "expected.json").write_text(json.dumps(expected), encoding="utf-8")
+        map_bytes = b"generated test map"
+        for role in ("host", "guest"):
+            maps = fixture / role / "Maps"
+            maps.mkdir()
+            (maps / "LanTwoHumanAcceptanceMap.h3m").write_bytes(map_bytes)
+        (fixture / "MAP_SOURCE.txt").write_text(
+            "SHA-256: " + hashlib.sha256(map_bytes).hexdigest() + "\n", encoding="utf-8")
+        writes = {}
+        apk_path = "/data/app/test/base.apk"
+
+        def adb(serial, *args):
+            if args == ("get-state",):
+                return "device\n"
+            if args[:3] == ("shell", "pm", "path"):
+                return "package:" + apk_path + "\n"
+            if args[:2] == ("shell", "sha256sum"):
+                path = args[2]
+                digest = expected["apk_sha256"] if path == apk_path else hashlib.sha256(writes[serial, path]).hexdigest()
+                return digest + "  " + path + "\n"
+            if args[0] == "push":
+                self.assertTrue(args[2].startswith(ANDROID_ACCEPTANCE_DATA + "/"))
+                writes[serial, args[2]] = Path(args[1]).read_bytes()
+                return ""
+            if args[0] == "shell":
+                if "if pidof " in args[1]:
+                    return "private\n" if serial == "guest" and dirty else ".\n..\n"
+                if "echo present" in args[1]:
+                    return "absent\n"
+                return ""
+            self.fail(f"unexpected ADB call: {args}")
+
+        with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb):
+            dirty = True
+            with self.assertRaisesRegex(ValueError, "already contains installed mods"):
+                deploy_android_fixture(fixture, "host", "guest")
+            self.assertEqual(writes, {})
+            dirty = False
+            evidence = deploy_android_fixture(fixture, "host", "guest")
+            self.assertTrue(evidence["fixture_files_verified"])
+            self.assertTrue(evidence["native_publication"])
+            self.assertIn(("host", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
+            self.assertIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-guest-private/mod.json"), writes)
+            self.assertNotIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
+            self.assertFalse(any("lan-mod-shares" in path for _, path in writes))
+            for serial, role in (("host", "host"), ("guest", "guest")):
+                self.assertEqual(writes[serial, ANDROID_ACCEPTANCE_DATA + "/config/modSettings.json"],
+                                 (fixture / role / "config/modSettings.json").read_bytes())
 
     def test_android_evidence_checks_both_restorations_and_actual_transfer(self):
         data = self.base / "android-data"
