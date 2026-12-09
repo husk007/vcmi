@@ -6380,9 +6380,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 		});
 		const char * allowShareRefresh = std::getenv("VCMI_LAN_TEST_SHARE_REFRESH");
+		const char * allowInstalledOnlyRefresh = std::getenv("VCMI_LAN_TEST_INSTALLED_ONLY_SHARE_REFRESH");
+		const bool refreshDuringRelaunch = (allowShareRefresh && std::string(allowShareRefresh) == "1")
+			|| (allowInstalledOnlyRefresh && std::string(allowInstalledOnlyRefresh) == "1");
 		if(requiredMod && std::string(requiredMod) == "lan-ci-fixture"
-			&& allowShareRefresh && std::string(allowShareRefresh) == "1"
-			&& syncedMods->archives.contains(requiredMod))
+			&& refreshDuringRelaunch && syncedMods->archives.contains(requiredMod))
 		{
 			const char * configuredShareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
 			const auto shareDirectory = configuredShareDirectory && *configuredShareDirectory

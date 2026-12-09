@@ -175,6 +175,8 @@ def run(args):
         "VCMI_LAN_TEST_SECOND_SUBMOD": "lan-ci-extra.units",
         "VCMI_LAN_TEST_START_MAP": "MAPS/LANTHREEHUMANSTARTMAP.H3M",
         "VCMI_LAN_TEST_HOST_LOG": str(host_data / "logs" / "VCMI_Server_log.txt"),
+        "VCMI_LAN_TEST_HOST_SHARE_DIR": str(host_data / "lan-mod-shares"),
+        "VCMI_LAN_TEST_INSTALLED_ONLY_SHARE_REFRESH": "1",
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_BIN": str(recovery_bin),
         "VCMI_LAN_TEST_WINDOWS_RECOVERY_CONFIG": str(recovery_config),
         "VCMI_LAN_TEST_WINDOWS_STAGED_BIN": str(staged_bin),
@@ -191,7 +193,8 @@ def run(args):
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
             result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
             for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
-                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash"):
+                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
+                             "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"):
                 test = next((case for case in result.iter("testcase")
                              if case.get("name") == required), None)
                 if (test is None or test.find("skipped") is not None
@@ -202,7 +205,8 @@ def run(args):
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
             for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
                                   "windowsRepeatCacheMountZeroPayload",
-                                  "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload"):
+                                  "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload",
+                                  "installedOnlyLiveOfferChangedDuringRelaunch"):
                 evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
                 if evidence is None or evidence.get("value") != "passed":
                     raise RuntimeError(f"Required Windows live-host evidence missing: {property_name}")
