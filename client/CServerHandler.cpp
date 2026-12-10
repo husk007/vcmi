@@ -2219,6 +2219,20 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					hostMods, hostArchives, approvedHostModsSha256, installedOnlyApproval));
 			if(!unchangedHostMods || !room->joinIfCompatible())
 			{
+				// An installed mod can have the correct version but different loaded
+				// gameplay settings. Report this separately from a changed host offer.
+				if(unchangedHostMods && canPreviewLocalPreparation)
+				{
+					for(const auto & [modId, status] : LIBRARY->modh->verifyLanModList(hostMods))
+					{
+						if(status != ModVerificationStatus::VERSION_MISMATCH)
+							continue;
+						const auto local = LIBRARY->modh->getLanModVerificationInfo(modId);
+						const auto & remote = hostMods.at(modId);
+						if(local.version == remote.version && remote.checksum != 0 && local.checksum != remote.checksum)
+							logNetwork->warn("LAN rejoin rejected: gameplay content differs for mod %s", modId);
+					}
+				}
 				// The approved host may have changed while the client was restarting.
 				// Do not leave the temporary LAN preset active after a rejected rejoin.
 				try

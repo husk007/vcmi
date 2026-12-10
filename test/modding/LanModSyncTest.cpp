@@ -5448,6 +5448,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	} guest;
 
 	const auto approvedJoinFingerprint = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+	// An otherwise identical offer with different gameplay content must not
+	// authorize registration, even when the version and archive digests match.
+	auto differentContent = syncedMods->mods;
+	const auto fingerprintedMod = std::find_if(differentContent.begin(), differentContent.end(),
+		[](const auto & entry){ return entry.second.checksum != 0; });
+	ASSERT_NE(fingerprintedMod, differentContent.end());
+	fingerprintedMod->second.checksum = fingerprintedMod->second.checksum == 1u ? 2u : 1u;
+	const auto differentFingerprint = ModVerificationInfo::fingerprintLanHostOffer(differentContent, syncedMods->archives);
+	ASSERT_NE(differentFingerprint, approvedJoinFingerprint);
+	JoinGuest changedContentGuest;
+	changedContentGuest.playerName = "LAN changed gameplay content guest";
+	changedContentGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+		+ differentFingerprint + ":00000000-0000-4000-8000-000000000033";
+	network->getContext().restart();
+	network->connectToRemote(changedContentGuest, hostAddress, static_cast<std::uint16_t>(port));
+	network->getContext().run_for(std::chrono::seconds(4));
+	ASSERT_TRUE(changedContentGuest.disconnected);
+	ASSERT_FALSE(changedContentGuest.joined);
+	EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), changedContentGuest.playerName), 0);
+	RecordProperty("changedGameplayChecksumRegistrationRejected", "passed");
+
 	guest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix) + approvedJoinFingerprint + ":" + guest.uuid;
 	network->getContext().restart();
 	network->connectToRemote(guest, hostAddress, static_cast<std::uint16_t>(port));
@@ -7700,15 +7721,19 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
 		bool cancelledInstalledProfile = false;
-		enum class PreviewFailure { STALE_OFFER, CANCEL, TIMEOUT };
-		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT})
+		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT };
+		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT})
 		{
 			const bool silentPreview = failure == PreviewFailure::TIMEOUT;
 			const bool cancelPreview = failure == PreviewFailure::CANCEL;
 			const char * suspendedHost = silentPreview ? silentHostForPreview : (cancelPreview ? cancelHostForPreview : nullptr);
-			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost))
+			const bool changedContent = failure == PreviewFailure::CONTENT_MISMATCH;
+			// Change only the synthetic CI mod in a disposable, isolated profile.
+			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost)
+				|| (changedContent && std::string(requiredMod) != "lan-ci-fixture"))
 				continue;
-			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-" : "rejected-");
+			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-"
+				: (changedContent ? "changed-content-" : "rejected-"));
 			// In match mode both the stale offer and cancellation must recover
 			// the same installed-only profile that subsequently joins and plays.
 			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview);
@@ -7722,6 +7747,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(!reuseInstalledProfile)
 				ASSERT_NO_THROW(stageIsolatedGuestData(rejectedData, true));
 
+			const auto privateDefinition = rejectedData / "vcmi" / "Mods" / requiredMod / "mod.json";
+			std::string changedDefinition;
+			if(changedContent)
+			{
+				ASSERT_FALSE(reuseInstalledProfile);
+				std::string originalDefinition;
+				{
+					std::ifstream input(privateDefinition, std::ios::binary);
+					ASSERT_TRUE(input);
+					originalDefinition.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+				}
+				JsonNode definition(originalDefinition.data(), originalDefinition.size(), "Isolated LAN gameplay fixture");
+				const auto version = definition["version"].String();
+				ASSERT_FALSE(version.empty());
+				// A legitimate gameplay setting changes the checksum without changing mod ID/version.
+				definition["settings"]["heroes"]["baseScoutingRange"].Integer() = 9;
+				EXPECT_EQ(definition["version"].String(), version);
+				changedDefinition = definition.toCompactString();
+				ASSERT_TRUE(AtomicModSettings::replace(privateDefinition, changedDefinition));
+			}
+
 			JsonNode rejectedOriginal = reuseInstalledProfile ? original : secondOriginal;
 			JsonNode rejectedStaged = rejectedOriginal;
 			LanModSessionState::begin(rejectedStaged);
@@ -7732,7 +7778,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
 			const std::string rejectedName = reuseInstalledProfile ? guiGuestName
 				: (silentPreview ? "LAN GUI silent preview guest"
-					: (cancelPreview ? "LAN GUI cancelled preview guest" : "LAN GUI stale offer guest"));
+					: (cancelPreview ? "LAN GUI cancelled preview guest"
+						: (changedContent ? "LAN GUI different content guest" : "LAN GUI stale offer guest")));
 			LanModSessionState::setRejoinTarget(rejectedStaged,
 				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
@@ -7877,8 +7924,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< rejectedName << " must not register before a valid preview response";
+			if(changedContent)
+			{
+				ASSERT_NE(rejectedOutput.find("LAN rejoin rejected: gameplay content differs for mod " + std::string(requiredMod)), std::string::npos)
+					<< "An unchanged host offer must be rejected specifically for differing loaded content";
+				std::ifstream input(privateDefinition, std::ios::binary);
+				ASSERT_TRUE(input);
+				const std::string after((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+				EXPECT_EQ(after, changedDefinition) << "Recovery must not overwrite the privately installed mod";
+			}
 			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload"
-				: (cancelPreview ? "guiCancelledPreviewPersonalReload" : "guiRejectedOfferPersonalReload"), "passed");
+				: (cancelPreview ? "guiCancelledPreviewPersonalReload"
+					: (changedContent ? "guiChangedGameplayContentPersonalReload" : "guiRejectedOfferPersonalReload")), "passed");
 		}
 
 		ASSERT_NE(hostLog, nullptr);
