@@ -54,6 +54,16 @@ void CModHandler::beginLanSession()
 ModListVerificationStatus CModHandler::verifyLanModList(const ModCompatibilityInfo & hostMods) const
 {
 	auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
+	for(auto & [modId, status] : statuses)
+	{
+		if(status != ModVerificationStatus::FULL_MATCH)
+			continue;
+		const auto local = lanGameplayChecksums.find(modId);
+		const auto & remote = hostMods.at(modId);
+		// Zero denotes a peer without a gameplay checksum. Disabled mods are checked after relaunch.
+		if(remote.checksum != 0 && local != lanGameplayChecksums.end() && local->second != remote.checksum)
+			status = ModVerificationStatus::VERSION_MISMATCH;
+	}
 	std::set<TModID> roots;
 	for(const auto & [modId, status] : statuses)
 		if(status == ModVerificationStatus::DISABLED)
@@ -519,6 +529,35 @@ JsonNode CModHandler::loadModContent(const TModID & modName, const std::vector<s
 	return result;
 }
 
+uint32_t CModHandler::calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const JsonNode & gameplaySettings)
+{
+	std::sort(contentTypes.begin(), contentTypes.end());
+	uLong checksum = 0;
+	const auto append = [&checksum](const std::string & value)
+	{
+		checksum = crc32(checksum, reinterpret_cast<const Bytef *>(value.data()), static_cast<uInt>(value.size()));
+		const Bytef separator = 0;
+		checksum = crc32(checksum, &separator, 1);
+	};
+	append("lan-gameplay-json-v1");
+	for(const auto & type : contentTypes)
+	{
+		append(type);
+		append(loadedContent[type].toCompactString());
+	}
+	append("settings");
+	append(gameplaySettings.toCompactString());
+	return checksum == 0 ? 1u : static_cast<uint32_t>(checksum);
+}
+
+ModVerificationInfo CModHandler::getLanModVerificationInfo(const TModID & modId) const
+{
+	auto info = getModInfo(modId).getVerificationInfo();
+	if(const auto found = lanGameplayChecksums.find(modId); found != lanGameplayChecksums.end())
+		info.checksum = found->second;
+	return info;
+}
+
 void CModHandler::loadModContent()
 {
 	const auto & activeMods = getActiveMods();
@@ -527,6 +566,7 @@ void CModHandler::loadModContent()
 
 	std::vector<JsonNode> loadedContent(activeMods.size());
 	std::vector<uint32_t> checksums(activeMods.size());
+	std::vector<uint32_t> lanChecksums(activeMods.size());
 	// std::vector<bool> can not be written to from multiple threads
 	std::vector<char> validity(activeMods.size(), 1);
 
@@ -539,6 +579,9 @@ void CModHandler::loadModContent()
 		{
 			bool isValid = true;
 			loadedContent[i] = loadModContent(activeMods[i], contentTypes, preferredLanguage, checksums[i], isValid);
+			if(activeMods[i] != ModScope::scopeBuiltin())
+				lanChecksums[i] = calculateLanGameplayChecksum(loadedContent[i], contentTypes,
+					getModInfo(activeMods[i]).getLocalConfig()["settings"]);
 			validity[i] = isValid ? 1 : 0;
 		}
 	}, tbb::simple_partitioner());
@@ -547,6 +590,8 @@ void CModHandler::loadModContent()
 	{
 		modContent[activeMods[i]] = std::move(loadedContent[i]);
 		modChecksums[activeMods[i]] = checksums[i];
+		if(lanChecksums[i] != 0)
+			lanGameplayChecksums[activeMods[i]] = lanChecksums[i];
 		if (validity[i] == 0)
 			modsWithMissingFiles.insert(activeMods[i]);
 	}

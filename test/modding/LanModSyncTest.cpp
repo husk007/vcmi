@@ -2059,6 +2059,43 @@ TEST(LanModSyncTest, LanDiscoveryRejectsMalformedPortWithoutDroppingLegacyCapabi
 	EXPECT_TRUE(LanModDiscovery::replyForProbe(LanModDiscovery::previewProbe, 0).empty());
 }
 
+TEST(LanModSyncTest, GameplayChecksumIgnoresTranslationsButDetectsChangedDefinitions)
+{
+	JsonNode content;
+	content["creatures"]["test"]["attack"].Integer() = 3;
+	content["translations"]["test.name"].String() = "First language";
+	JsonNode settings;
+	settings["test"].Bool() = true;
+	const auto checksum = CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings);
+	EXPECT_NE(checksum, 0u);
+	content["translations"]["test.name"].String() = "Other language";
+	EXPECT_EQ(checksum, CModHandler::calculateLanGameplayChecksum(content, {"artifacts", "creatures"}, settings));
+	content["creatures"]["test"]["attack"].Integer() = 4;
+	EXPECT_NE(checksum, CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings));
+	content["creatures"]["test"]["attack"].Integer() = 3;
+	settings["test"].Bool() = false;
+	EXPECT_NE(checksum, CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings));
+}
+
+TEST(LanModSyncTest, NegotiatedPreviewRejectsSameVersionChangedGameplayContent)
+{
+	for(const auto & modId : LIBRARY->modh->getActiveMods())
+	{
+		if(modId == ModScope::scopeBuiltin())
+			continue;
+		auto hostMod = LIBRARY->modh->getLanModVerificationInfo(modId);
+		ASSERT_NE(hostMod.checksum, 0u);
+		hostMod.impactsGameplay = true;
+		EXPECT_EQ(LIBRARY->modh->verifyLanModList({{modId, hostMod}}).at(modId), ModVerificationStatus::FULL_MATCH);
+		hostMod.checksum = hostMod.checksum == 1u ? 2u : 1u;
+		EXPECT_EQ(LIBRARY->modh->verifyLanModList({{modId, hostMod}}).at(modId), ModVerificationStatus::VERSION_MISMATCH);
+		hostMod.checksum = 0;
+		EXPECT_EQ(LIBRARY->modh->verifyLanModList({{modId, hostMod}}).at(modId), ModVerificationStatus::FULL_MATCH);
+		return;
+	}
+	GTEST_SKIP() << "Test environment has no active non-builtin mod";
+}
+
 TEST(LanModSyncTest, InactiveInstalledModWithDifferentVersionRequiresUpdate)
 {
 	const auto & active = LIBRARY->modh->getActiveMods();
@@ -5183,6 +5220,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_NE(found, syncedMods->mods.end()) << id;
 		EXPECT_EQ(found->second.version, mod.version);
 		EXPECT_EQ(found->second.name, mod.name);
+		EXPECT_EQ(mod.checksum, 0u) << id;
+		if(id != ModScope::scopeBuiltin())
+			EXPECT_NE(found->second.checksum, 0u) << id;
 	}
 	EXPECT_TRUE(syncedMods->acceptingPlayers);
 	EXPECT_TRUE(host.observedGuestNames.empty()) << "Read-only legacy refresh registered a player";

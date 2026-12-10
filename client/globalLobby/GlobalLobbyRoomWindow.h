@@ -32,6 +32,7 @@ struct GlobalLobbyRoomModInfo
 	std::string modId;
 	std::string version;
 	ModVerificationStatus status;
+	bool contentMismatch = false;
 	std::string archiveStatusTextId; // LAN-only host offer or verified cache badge
 	std::string lanActionTextId;
 };

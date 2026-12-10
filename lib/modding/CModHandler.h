@@ -30,6 +30,7 @@ class DLL_LINKAGE CModHandler final : boost::noncopyable
 	std::atomic_bool lanRelaunchRequested{false};
 	std::atomic_bool lanRestoreRelaunchRequested{false};
 	std::map<std::string, uint32_t> modChecksums;
+	std::map<TModID, uint32_t> lanGameplayChecksums;
 	std::set<std::string> validationPassed;
 
 	/// Contents of all files that mods list in their mod.json, in the same layout as mod.json itself
@@ -83,6 +84,10 @@ public:
 	void load();
 	void afterLoad();
 
+	/// Fingerprint parsed gameplay definitions and settings, excluding language-specific translations.
+	static uint32_t calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const JsonNode & gameplaySettings);
+	/// Negotiated LAN metadata; legacy previews continue using ModDescription::getVerificationInfo.
+	ModVerificationInfo getLanModVerificationInfo(const TModID & modId) const;
 	/// LAN comparison including gameplay submods that would be activated with a currently disabled root.
 	ModListVerificationStatus verifyLanModList(const ModCompatibilityInfo & hostMods) const;
 	/// Read-only guest preflight using verified archives in the persistent user-data directory.

@@ -119,6 +119,8 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 	{
 		LobbyModSyncPreview preview;
 		static_cast<LobbyModsCheck &>(preview) = std::move(lms);
+		for(auto & [modId, info] : preview.mods)
+			info = LIBRARY->modh->getLanModVerificationInfo(modId);
 		preview.acceptingPlayers = srv.getState() == EServerState::LOBBY && srv.hostClientId != GameConnectionID::INVALID;
 		if(preview.acceptingPlayers && !srv.si->playerInfos.empty())
 		{
@@ -181,7 +183,7 @@ void ApplyOnServerNetPackVisitor::visitLobbyClientConnected(LobbyClientConnected
 		{
 			ModCompatibilityInfo activeMods;
 			for(const auto & modId : LIBRARY->modh->getActiveMods())
-				activeMods.emplace(modId, LIBRARY->modh->getModInfo(modId).getVerificationInfo());
+				activeMods.emplace(modId, LIBRARY->modh->getLanModVerificationInfo(modId));
 			const auto archives = ModVerificationInfo::buildHostArchiveManifest(activeMods,
 				std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 			matchesOffer = pack.uuid.compare(prefixLength, 64,

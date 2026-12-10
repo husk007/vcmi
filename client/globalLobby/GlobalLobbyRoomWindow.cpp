@@ -69,7 +69,8 @@ GlobalLobbyRoomModCard::GlobalLobbyRoomModCard(const GlobalLobbyRoomModInfo & mo
 		statusColor = ColorRGBA(128, 128, 128);
 	else if(modInfo.status == ModVerificationStatus::DISABLED || modInfo.status == ModVerificationStatus::EXCESSIVE)
 		statusColor = Colors::YELLOW;
-	std::string statusText = LIBRARY->generaltexth->translate("vcmi.lobby.mod.state." + statusToString.at(modInfo.status));
+	std::string statusText = LIBRARY->generaltexth->translate(modInfo.contentMismatch
+		? "vcmi.lobby.preview.lanContentMismatch" : "vcmi.lobby.mod.state." + statusToString.at(modInfo.status));
 	if(!modInfo.archiveStatusTextId.empty())
 		statusText += " / " + LIBRARY->generaltexth->translate(modInfo.archiveStatusTextId);
 	labelStatus = std::make_shared<CLabel>(5, 39, FONT_SMALL, ETextAlignment::CENTERLEFT, statusColor, statusText, 190);
@@ -235,7 +236,12 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		else
 			modInfo.version = roomDescription.modList.at(modEntry.first).version.toString();
 		if(modEntry.second == ModVerificationStatus::VERSION_MISMATCH)
-			modInfo.version = LIBRARY->modh->getModInfo(modEntry.first).getVersion().toString() + " -> " + modInfo.version;
+		{
+			const auto localVersion = LIBRARY->modh->getModInfo(modEntry.first).getVersion();
+			modInfo.contentMismatch = lanPreview && localVersion == roomDescription.modList.at(modEntry.first).version;
+			if(!modInfo.contentMismatch)
+				modInfo.version = localVersion.toString() + " -> " + modInfo.version;
+		}
 
 		if (modEntry.second == ModVerificationStatus::NOT_INSTALLED)
 			modInfo.modName = roomDescription.modList.at(modEntry.first).name;
