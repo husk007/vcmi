@@ -257,6 +257,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report), {"guiChangedGameplayContentPersonalReload"})
         write_report(required - {"guiInactiveContentMismatchBeforeRelaunch"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiInactiveContentMismatchBeforeRelaunch"})
+        write_report(required - {"guiStaleArchiveConsentRefresh"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiStaleArchiveConsentRefresh"})
         write_report(required - {"guiFullRoomRejoinPersonalReload"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiFullRoomRejoinPersonalReload"})
         write_report(required)
@@ -271,7 +273,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
-                          "guiChangedGameplayContentPersonalReload",
+                          "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
@@ -289,6 +291,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             write_report(interruption_common | {marker}, "<skipped/>")
             self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
                              interruption_common | {marker})
+        write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiFreshArchiveCapacityChangedBeforeConsent"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
+                         {"guiFreshArchiveCapacityChangedBeforeConsent"})
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiNoArchivePayloadDuringMatch"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiNoArchivePayloadDuringMatch"})

@@ -1,1 +1,1 @@
-Linux checkpoint: validate refreshed first-use archive consent and preserve prepare-only intent when a full room opens before consent; mandatory fresh/repeat GUI evidence updated. Parent 1fff79030c4c7ed0c22ad56717f9eae5ed24026c. Prior #48646825431 passed full build and 120 LAN tests.
+Linux checkpoint: fix the failing GUI evidence contract test (repeat-only stale consent marker); retain both repeat and fresh acceptance gates and validate c3c21f8 production changes. Failed runs #48667256428 and #48667256301; parent c3c21f874ef8a70d45872bfd0539b423c5aa8899.
