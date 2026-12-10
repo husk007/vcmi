@@ -228,7 +228,9 @@ jobs:
           # The second active root includes a nested gameplay submod. The
           # isolated server will publish this root natively; the first root
           # retains the existing explicitly generated Python ZIP.
-          mkdir -p "$HOME/.local/share/vcmi/Mods/lan-ci-extra/assets"
+          mkdir -p "$HOME/.local/share/vcmi/Mods/lan-ci-extra/assets" \
+            "$HOME/.local/share/vcmi/Mods/lan-ci-extra/Content/config"
+          printf '{}\n' > "$HOME/.local/share/vcmi/Mods/lan-ci-extra/Content/config/lan-checksum.json"
           cat > "$HOME/.local/share/vcmi/Mods/lan-ci-extra/mod.json" <<'JSON'
           {
             "name": "LAN CI second gameplay fixture",
@@ -236,6 +238,7 @@ jobs:
             "version": "2.0",
             "modType": "Mechanics",
             "keepDisabled": true,
+            "creatures": ["config/lan-checksum"],
             "settings": {}
           }
           JSON
@@ -422,6 +425,7 @@ jobs:
           export VCMI_LAN_TEST_REQUIRED_MOD="lan-ci-fixture"
           export VCMI_LAN_TEST_SECOND_MOD="lan-ci-extra"
           export VCMI_LAN_TEST_SECOND_SUBMOD="lan-ci-extra.units"
+          export VCMI_LAN_TEST_FILE_BACKED_PREFLIGHT="1"
           # Also verify selective retransfer of a republished host ZIP in this disposable fixture.
           export VCMI_LAN_TEST_SHARE_REFRESH="1"
           export VCMI_LAN_TEST_HOST_SHARE_DIR="$RUNNER_TEMP/lan-host-data/vcmi/lan-mod-shares"
@@ -538,7 +542,7 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
+          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "liveInactiveFileBackedChecksumPreview", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")

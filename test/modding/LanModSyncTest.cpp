@@ -5279,6 +5279,47 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(syncedMods->mods);
 		ASSERT_NE(statuses.find(secondMod), statuses.end());
 		EXPECT_EQ(statuses.at(secondMod), ModVerificationStatus::DISABLED);
+		if(std::getenv("VCMI_LAN_TEST_FILE_BACKED_PREFLIGHT"))
+		{
+			// The CI host has its own copy of this file; only the disposable
+			// guest's inactive mod is changed between read-only previews.
+			ASSERT_EQ(std::string(secondMod), "lan-ci-extra");
+			ASSERT_NE(second->second.checksum, 0u);
+			const auto activeBefore = LIBRARY->modh->getActiveMods();
+			ASSERT_FALSE(vstd::contains(activeBefore, std::string(secondMod)));
+			ASSERT_TRUE(LIBRARY->modh->getModInfo(secondMod).getLocalConfig()["creatures"].isVector());
+			const auto definition = std::filesystem::path(VCMIDirs::get().userDataPath().native())
+				/ "Mods" / secondMod / "Content" / "config" / "lan-checksum.json";
+			ASSERT_TRUE(std::filesystem::is_regular_file(definition));
+			ASSERT_FALSE(std::filesystem::is_symlink(definition));
+			std::string original;
+			{
+				std::ifstream input(definition, std::ios::binary);
+				ASSERT_TRUE(input);
+				original.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+			}
+			ASSERT_EQ(original, "{}\n");
+			const auto compatible = LIBRARY->modh->verifyLanModList(syncedMods->mods);
+			ASSERT_EQ(compatible.at(secondMod), ModVerificationStatus::DISABLED);
+			bool restoreNeeded = true;
+			const auto restoreDefinition = vstd::makeScopeGuard([&]()
+			{
+				if(restoreNeeded)
+					EXPECT_TRUE(AtomicModSettings::replace(definition, original));
+			});
+			ASSERT_TRUE(AtomicModSettings::replace(definition, R"({"lanChecksumProbe":{"attack":1}})"));
+			const auto rejected = LIBRARY->modh->verifyLanModList(syncedMods->mods);
+			EXPECT_EQ(rejected.at(secondMod), ModVerificationStatus::VERSION_MISMATCH);
+			EXPECT_FALSE(ModVerificationInfo::buildInstalledOnlyPlan(rejected));
+			EXPECT_TRUE(ModVerificationInfo::hasPrivateLanModConflict(secondMod,
+				rejected.at(secondMod), LIBRARY->modh->getAllMods()));
+			ASSERT_TRUE(AtomicModSettings::replace(definition, original));
+			restoreNeeded = false;
+			const auto restored = LIBRARY->modh->verifyLanModList(syncedMods->mods);
+			EXPECT_EQ(restored.at(secondMod), ModVerificationStatus::DISABLED);
+			EXPECT_EQ(LIBRARY->modh->getActiveMods(), activeBefore);
+			RecordProperty("liveInactiveFileBackedChecksumPreview", "passed");
+		}
 	}
 	if(secondSubmod)
 	{

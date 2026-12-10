@@ -255,6 +255,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report), {"guiCancelledPreviewPersonalReload"})
         write_report(required - {"guiChangedGameplayContentPersonalReload"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiChangedGameplayContentPersonalReload"})
+        write_report(required - {"guiInactiveContentMismatchBeforeRelaunch"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiInactiveContentMismatchBeforeRelaunch"})
         write_report(required)
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
@@ -266,7 +268,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
-                          "guiChangedGameplayContentPersonalReload"})
+                          "guiChangedGameplayContentPersonalReload",
+                          "guiInactiveContentMismatchBeforeRelaunch"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
                                           "guiNoArchivePayloadDuringMatch"}

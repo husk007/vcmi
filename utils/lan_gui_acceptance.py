@@ -225,6 +225,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiArchiveTrustDeclineThenRetry",
     "guiCancelledPreviewPersonalReload",
     "guiChangedGameplayContentPersonalReload",
+    "guiInactiveContentMismatchBeforeRelaunch",
     "guiApprovedCachedFreshPreview",
     "guiInstalledOnlyChangedOfferPreservedProfile",
     "guiRejectedOfferThenExplicitJoin",
@@ -239,7 +240,8 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                               - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                                  "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
                                  "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
-                                 "guiChangedGameplayContentPersonalReload"}
+                                 "guiChangedGameplayContentPersonalReload",
+                                 "guiInactiveContentMismatchBeforeRelaunch"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin"})
 
