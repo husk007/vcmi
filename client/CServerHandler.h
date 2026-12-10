@@ -130,6 +130,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	bool lobbyPreviewCapabilityAdvertised = false;
 	bool lobbyPreviewAutoJoinAfterRelaunch = false;
 	bool lobbyPreviewAutoJoinAfterArchives = false;
+	bool lobbyPreviewRequestArchiveConsent = false;
 	std::optional<LanJoinPreparation> lobbyPreviewLocalPreparation;
 	bool lobbyPreviewInstalledOnlyApproval = false;
 	std::string lobbyPreviewExpectedHostModsSha256;
@@ -284,7 +285,7 @@ public:
 
 	void sendGamePack(const CPackForServer & pack) const;
 
-	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {}, bool autoJoinAfterArchives = false, std::optional<LanJoinPreparation> localPreparation = std::nullopt, bool installedOnlyApproval = false);
+	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {}, bool autoJoinAfterArchives = false, std::optional<LanJoinPreparation> localPreparation = std::nullopt, bool installedOnlyApproval = false, bool requestArchiveConsent = false);
 	void onLobbyPreviewResponse(LobbyModsCheck & pack);
 	bool cancelPendingRemoteJoin();
 	static void restartAfterRestoringLanMods();

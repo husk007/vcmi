@@ -116,6 +116,7 @@ public:
 		return cachedLanJoinCandidate && cachedLanHostFingerprint == fingerprint;
 	}
 	bool allowsPreparedLanJoin() const { return cachedLanJoinCandidate && cachedLanJoinPrepared && cachedLanJoinAllowed; }
+	bool allowsLanArchiveConsent() const { return cachedLanJoinCandidate && !cachedLanJoinPrepared && !lanTransferInProgress && buttonDownload; }
 	/// Record explicit approval and staging; only unlock Join when seats are available.
 	bool approvePreparedLanJoin(const std::string & hostFingerprint);
 	/// Continue the approved Join flow from a GUI confirmation after staging completes.

@@ -8662,6 +8662,25 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_TRUE(waitForPreview("LAN mod preview awaiting explicit archive consent", restoredOffset));
 					}
 					RecordProperty("guiUnapprovedArchiveManualRefresh", "passed");
+
+					if(!freshDownloadMatch)
+					{
+						// The player chooses Prepare from a stale offer, not Refresh.
+						// Re-query before showing the trust dialog, even before any download.
+						fs::rename(liveShare, withdrawnShare);
+						const auto stalePrepareOffset = readFreshPreviewLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreview("LAN archive consent paused by fresh lobby preview", stalePrepareOffset));
+						ASSERT_EQ(readFreshPreviewLog().find("LAN archive trust dialog opened", stalePrepareOffset), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						fs::rename(withdrawnShare, liveShare);
+						const auto publishedOffset = readFreshPreviewLog().size();
+						ASSERT_TRUE(sendEnter()); // Refresh the blocked preview.
+						ASSERT_TRUE(waitForPreview("LAN mod preview awaiting explicit archive consent", publishedOffset));
+						RecordProperty("guiStaleArchiveConsentRefresh", "passed");
+					}
 				}
 				const auto idleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 				while(std::chrono::steady_clock::now() < idleUntil)

@@ -377,6 +377,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			lobbyPreviewCapabilityAdvertised = false;
 			lobbyPreviewAutoJoinAfterRelaunch = false;
 			lobbyPreviewAutoJoinAfterArchives = false;
+			lobbyPreviewRequestArchiveConsent = false;
 			lobbyPreviewLocalPreparation.reset();
 			lobbyPreviewInstalledOnlyApproval = false;
 			lobbyPreviewExpectedHostModsSha256.clear();
@@ -1354,6 +1355,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		lobbyPreviewCapabilityAdvertised = false;
 		lobbyPreviewAutoJoinAfterRelaunch = false;
 		lobbyPreviewAutoJoinAfterArchives = false;
+		lobbyPreviewRequestArchiveConsent = false;
 		lobbyPreviewLocalPreparation.reset();
 		lobbyPreviewInstalledOnlyApproval = false;
 		lobbyPreviewExpectedHostModsSha256.clear();
@@ -1558,7 +1560,7 @@ void CServerHandler::sendGamePack(const CPackForServer & pack) const
 	logicConnection->sendPack(pack);
 }
 
-void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, std::optional<LanJoinPreparation> localPreparation, bool installedOnlyApproval)
+void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, std::optional<LanJoinPreparation> localPreparation, bool installedOnlyApproval, bool requestArchiveConsent)
 {
 	lanArchiveApprovedHostOffer.clear(); // A different preview needs fresh content approval.
 	pendingLanJoinFingerprint.clear();
@@ -1567,6 +1569,7 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 	lobbyPreviewCapabilityAdvertised = capabilityAdvertised;
 	lobbyPreviewAutoJoinAfterRelaunch = autoJoinAfterRelaunch;
 	lobbyPreviewAutoJoinAfterArchives = autoJoinAfterArchives;
+	lobbyPreviewRequestArchiveConsent = requestArchiveConsent;
 	lobbyPreviewLocalPreparation = localPreparation;
 	lobbyPreviewInstalledOnlyApproval = installedOnlyApproval;
 	onLobbyPreviewJoin = std::move(onJoin);
@@ -1600,6 +1603,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
+	lobbyPreviewRequestArchiveConsent = false;
 	lobbyPreviewLocalPreparation.reset();
 	lobbyPreviewInstalledOnlyApproval = false;
 	lobbyPreviewExpectedHostModsSha256.clear();
@@ -1913,6 +1917,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	const ModArchiveManifest hostArchives = canPreviewLocalPreparation ? extendedPreview->archives : ModArchiveManifest{};
 	const bool resumeApprovedJoin = lobbyPreviewAutoJoinAfterRelaunch;
 	const bool resumePreparedArchives = lobbyPreviewAutoJoinAfterArchives;
+	const bool resumeArchiveConsent = lobbyPreviewRequestArchiveConsent;
 	const auto resumeLocalPreparation = lobbyPreviewLocalPreparation;
 	const bool installedOnlyApproval = lobbyPreviewInstalledOnlyApproval;
 	const std::string approvedHostModsSha256 = std::move(lobbyPreviewExpectedHostModsSha256);
@@ -1921,6 +1926,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
+	lobbyPreviewRequestArchiveConsent = false;
 	lobbyPreviewLocalPreparation.reset();
 	lobbyPreviewInstalledOnlyApproval = false;
 
@@ -1937,7 +1943,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	// unbound legacy registration, or unnecessarily roll back a relaunch.
 	// Retry negotiation once; an opt-in response still has to match the offer.
 	if(!previewCapabilityAdvertised && !approvedHostModsSha256.empty()
-		&& (resumeApprovedJoin || resumePreparedArchives || resumeLocalPreparation)
+		&& (resumeApprovedJoin || resumePreparedArchives || resumeLocalPreparation || resumeArchiveConsent)
 		&& ServerDiscovery::probeHostPreview(serverHostname, serverPort))
 	{
 		const auto address = serverHostname;
@@ -1945,7 +1951,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		auto join = onLobbyPreviewJoin;
 		logNetwork->info("LAN approved join renegotiated after legacy preview");
 		startLobbyPreview(address, port, std::move(join), true, resumeApprovedJoin,
-			approvedHostModsSha256, resumePreparedArchives, resumeLocalPreparation, installedOnlyApproval);
+			approvedHostModsSha256, resumePreparedArchives, resumeLocalPreparation, installedOnlyApproval, resumeArchiveConsent);
 		return;
 	}
 
@@ -2055,6 +2061,26 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		onLobbyPreviewJoin();
 		return true;
 	};
+	const auto showArchiveConsent = [this, hostMods, hostArchives, hostIdentity]()
+	{
+		const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
+		const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
+			std::filesystem::path(VCMIDirs::get().userDataPath().native()));
+		const auto bytes = ModVerificationInfo::estimateUncachedArchiveBytes(available, hostArchives);
+		std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadConsent")
+			+ "\n" + hostIdentity + "\n" + std::to_string((bytes + 1023) / 1024) + " KiB";
+		// Trust approval must identify the actual host packages, not just their combined size.
+		// Include cached archives too: a cache hit alone does not authorize first-time execution.
+		for(const auto & description : ModVerificationInfo::describeLanArchiveConsent(hostMods, available, hostArchives))
+			question += "\n" + description;
+		CInfoWindow::showYesNoDialog(question, {},
+			[this, hostMods, hostArchives]()
+			{
+				if(!beginLanArchiveDownload(hostMods, hostArchives))
+					CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
+			}, []() { logGlobal->info("LAN archive trust declined"); });
+		logGlobal->info("LAN archive trust dialog opened");
+	};
 	ENGINE->windows().createAndPushWindow<GlobalLobbyRoomWindow>(
 		roomDescription,
 		[this, hostMods, canPreviewLocalPreparation, previewCapabilityAdvertised, selectedHost, performJoin]()
@@ -2150,27 +2176,47 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				ENGINE->windows().popWindows(1);
 		},
 		canPreviewLocalPreparation, hostArchives,
-		[this, hostMods, hostArchives, hostIdentity]()
+		[this, selectedHost]()
 		{
-			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
-			const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
-				std::filesystem::path(VCMIDirs::get().userDataPath().native()));
-			const auto bytes = ModVerificationInfo::estimateUncachedArchiveBytes(available, hostArchives);
-			std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadConsent")
-				+ "\n" + hostIdentity + "\n" + std::to_string((bytes + 1023) / 1024) + " KiB";
-			// Trust approval must identify the actual host packages, not just their combined size.
-			// Include cached archives too: a cache hit alone does not authorize first-time execution.
-			for(const auto & description : ModVerificationInfo::describeLanArchiveConsent(hostMods, available, hostArchives))
-				question += "\n" + description;
-			CInfoWindow::showYesNoDialog(question, {},
-				[this, hostMods, hostArchives]()
-				{
-					if(!beginLanArchiveDownload(hostMods, hostArchives))
-						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
-				}, []() { logGlobal->info("LAN archive trust declined"); });
-			logGlobal->info("LAN archive trust dialog opened");
+			// Prepare opens a fresh preview before asking the player to trust any archive.
+			// A changed offer is displayed for review, never approved automatically.
+			const auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+			if(!room || !room->allowsLanArchiveConsent() || selectedHost.approvedHostModsSha256.empty()
+				|| getState() != EClientState::NONE || networkConnection)
+				return;
+			const auto address = serverHostname;
+			const auto port = serverPort;
+			auto join = onLobbyPreviewJoin;
+			ENGINE->windows().popWindows(1);
+			const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
+			logNetwork->info("LAN archive consent requesting fresh lobby preview");
+			startLobbyPreview(address, port, std::move(join), supportsPreview, false,
+				selectedHost.approvedHostModsSha256, false, std::nullopt, false, true);
 		},
 		[this]() { refreshLanLobbyPreview(); });
+
+	if(resumeArchiveConsent)
+	{
+		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
+			&& selectedHost.approvedHostModsSha256 == approvedHostModsSha256
+			&& room && room->allowsLanArchiveConsent())
+		{
+			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
+			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, showArchiveConsent]()
+			{
+				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
+					&& ENGINE->windows().isTopWindow(openRoom.get())
+					&& getState() == EClientState::NONE && !networkConnection
+					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256)
+					&& openRoom->allowsLanArchiveConsent())
+					showArchiveConsent();
+			});
+		}
+		else
+			logNetwork->info("LAN archive consent paused by fresh lobby preview");
+		return;
+	}
 
 	if(resumeLocalPreparation)
 	{
