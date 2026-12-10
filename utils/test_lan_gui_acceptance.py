@@ -253,6 +253,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report), {"guiArchiveTrustDeclineThenRetry"})
         write_report(required - {"guiCancelledPreviewPersonalReload"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiCancelledPreviewPersonalReload"})
+        write_report(required - {"guiChangedGameplayContentPersonalReload"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiChangedGameplayContentPersonalReload"})
         write_report(required)
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
@@ -263,7 +265,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
-                          "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload"})
+                          "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
+                          "guiChangedGameplayContentPersonalReload"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
                                           "guiNoArchivePayloadDuringMatch"}
@@ -271,6 +274,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                              ("abrupt", "guiAbruptHostLossPersonalReload")):
             write_report(interruption_common)
             self.assertEqual(missing_gui_match_evidence(report, interruption=mode), {marker})
+            write_report((interruption_common | {marker}) - {"guiChangedGameplayContentPersonalReload"})
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
+                             {"guiChangedGameplayContentPersonalReload"})
             write_report(interruption_common | {marker})
             self.assertFalse(missing_gui_match_evidence(report, interruption=mode))
             self.assertTrue(missing_gui_match_evidence(report))
