@@ -77,6 +77,14 @@ enum class LanModPreviewAction
 	MANUAL
 };
 
+/// The preparation explicitly selected by the player in a LAN preview.
+enum class LanJoinPreparation
+{
+	DIRECT,
+	INSTALLED_ONLY,
+	CACHED_ARCHIVES
+};
+
 /// Operations required to match the host's mod set without changing the player's normal preset.
 struct DLL_LINKAGE ModSyncPlan
 {
@@ -160,6 +168,8 @@ struct DLL_LINKAGE ModVerificationInfo
 	/// Missing or version-mismatched mods cannot be resolved by activation alone.
 	/// This is not an archive-integrity or dependency validation.
 	static std::optional<ModSyncPlan> buildInstalledOnlyPlan(const ModListVerificationStatus & statuses);
+	/// Reject a changed preparation kind; archive eligibility and trust are separate gates.
+	static bool matchesLanJoinPreparation(const ModListVerificationStatus & statuses, LanJoinPreparation preparation);
 	static ModSyncPlan buildSyncPlan(const ModListVerificationStatus & statuses, const ModArchiveHashes & expectedSha256, const ModArchiveHashes & verifiedCachedSha256);
 	/// Rehash only needed persistent archives before deciding whether a download is required.
 	static ModSyncPlan buildSyncPlanFromPersistentCache(const ModListVerificationStatus & statuses, const ModArchiveHashes & expectedSha256, const std::filesystem::path & userDataPath);

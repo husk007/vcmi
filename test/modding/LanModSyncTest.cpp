@@ -1978,6 +1978,24 @@ TEST(LanModSyncTest, LanPreviewPlansInstalledDisabledModsWithoutArchiveTransfer)
 	EXPECT_TRUE(plan->requiresChanges());
 }
 
+TEST(LanModSyncTest, LanJoinPreparationDoesNotChangeWhenLocalCompatibilityChanges)
+{
+	ModListVerificationStatus statuses = {{"hostmod", ModVerificationStatus::FULL_MATCH}};
+	EXPECT_TRUE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::DIRECT));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::INSTALLED_ONLY));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::CACHED_ARCHIVES));
+
+	statuses.at("hostmod") = ModVerificationStatus::DISABLED;
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::DIRECT));
+	EXPECT_TRUE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::INSTALLED_ONLY));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::CACHED_ARCHIVES));
+
+	statuses.at("hostmod") = ModVerificationStatus::VERSION_MISMATCH;
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::DIRECT));
+	EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::INSTALLED_ONLY));
+	EXPECT_TRUE(ModVerificationInfo::matchesLanJoinPreparation(statuses, LanJoinPreparation::CACHED_ARCHIVES));
+}
+
 TEST(LanModSyncTest, LanPreviewDoesNotOfferLocalOnlyPlanForMissingOrMismatchedMods)
 {
 	EXPECT_FALSE(ModVerificationInfo::buildInstalledOnlyPlan({
@@ -5301,6 +5319,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(original, "{}\n");
 			const auto compatible = LIBRARY->modh->verifyLanModList(syncedMods->mods);
 			ASSERT_EQ(compatible.at(secondMod), ModVerificationStatus::DISABLED);
+			ASSERT_TRUE(ModVerificationInfo::matchesLanJoinPreparation({{secondMod, compatible.at(secondMod)}}, LanJoinPreparation::INSTALLED_ONLY));
 			bool restoreNeeded = true;
 			const auto restoreDefinition = vstd::makeScopeGuard([&]()
 			{
@@ -5310,6 +5329,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(AtomicModSettings::replace(definition, R"({"lanChecksumProbe":{"attack":1}})"));
 			const auto rejected = LIBRARY->modh->verifyLanModList(syncedMods->mods);
 			EXPECT_EQ(rejected.at(secondMod), ModVerificationStatus::VERSION_MISMATCH);
+			EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(rejected, LanJoinPreparation::INSTALLED_ONLY));
+			EXPECT_FALSE(ModVerificationInfo::matchesLanJoinPreparation(rejected, LanJoinPreparation::DIRECT));
 			EXPECT_FALSE(ModVerificationInfo::buildInstalledOnlyPlan(rejected));
 			EXPECT_TRUE(ModVerificationInfo::hasPrivateLanModConflict(secondMod,
 				rejected.at(secondMod), LIBRARY->modh->getAllMods()));
@@ -5317,6 +5338,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			restoreNeeded = false;
 			const auto restored = LIBRARY->modh->verifyLanModList(syncedMods->mods);
 			EXPECT_EQ(restored.at(secondMod), ModVerificationStatus::DISABLED);
+			EXPECT_TRUE(ModVerificationInfo::matchesLanJoinPreparation({{secondMod, restored.at(secondMod)}}, LanJoinPreparation::INSTALLED_ONLY));
 			EXPECT_EQ(LIBRARY->modh->getActiveMods(), activeBefore);
 			RecordProperty("liveInactiveFileBackedChecksumPreview", "passed");
 		}

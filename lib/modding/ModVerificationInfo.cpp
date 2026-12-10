@@ -554,6 +554,24 @@ std::optional<ModSyncPlan> ModVerificationInfo::buildInstalledOnlyPlan(const Mod
 	return plan;
 }
 
+bool ModVerificationInfo::matchesLanJoinPreparation(const ModListVerificationStatus & statuses, LanJoinPreparation preparation)
+{
+	const auto plan = buildInstalledOnlyPlan(statuses);
+	switch(preparation)
+	{
+		case LanJoinPreparation::DIRECT:
+			return plan && std::all_of(statuses.begin(), statuses.end(), [](const auto & entry)
+			{
+				return entry.second == ModVerificationStatus::FULL_MATCH;
+			});
+		case LanJoinPreparation::INSTALLED_ONLY:
+			return plan && plan->requiresChanges();
+		case LanJoinPreparation::CACHED_ARCHIVES:
+			return !plan;
+	}
+	return false;
+}
+
 ModSyncPlan ModVerificationInfo::buildSyncPlan(
 	const ModListVerificationStatus & statuses,
 	const ModArchiveHashes & expectedSha256,

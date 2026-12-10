@@ -1995,17 +1995,16 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				lanArchiveApprovedHostOffer = selectedHost.approvedHostModsSha256;
 		}
 	}
-	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](bool installedOnly, bool cachedOnly)
+	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](LanJoinPreparation preparation)
 	{
 		if(canPreviewLocalPreparation)
 		{
 			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 			const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
-			// Installed-only consent cannot authorize an archive-based session.
-			if(installedOnly && (!plan || !plan->requiresChanges()))
-				return;
-			// An archive approval must not turn into a different kind of join.
-			if(cachedOnly && (plan || lanArchiveApprovedHostOffer != selectedHost.approvedHostModsSha256))
+			// A changed local mod set must not silently switch the approved preparation.
+			if(!ModVerificationInfo::matchesLanJoinPreparation(statuses, preparation)
+				|| (preparation == LanJoinPreparation::CACHED_ARCHIVES
+					&& lanArchiveApprovedHostOffer != selectedHost.approvedHostModsSha256))
 			{
 				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
 				return;
@@ -2041,7 +2040,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			}
 			if(relaunchPrepared)
 				throw GameShutdownException();
-			if(installedOnly || cachedOnly)
+			if(preparation != LanJoinPreparation::DIRECT)
 			{
 				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
 				return;
@@ -2073,9 +2072,18 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			}
 			if(canPreviewLocalPreparation)
 			{
+				const auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+				if(!room)
+					return;
+				const auto preparation = room->allowsInstalledOnlyLanJoin() ? LanJoinPreparation::INSTALLED_ONLY
+					: room->allowsPreparedLanJoin() ? LanJoinPreparation::CACHED_ARCHIVES : LanJoinPreparation::DIRECT;
 				const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
-				const auto plan = ModVerificationInfo::buildInstalledOnlyPlan(statuses);
-				if(plan && plan->requiresChanges())
+				if(!ModVerificationInfo::matchesLanJoinPreparation(statuses, preparation))
+				{
+					CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
+					return;
+				}
+				if(preparation == LanJoinPreparation::INSTALLED_ONLY)
 				{
 					const auto address = serverHostname;
 					const auto port = serverPort;
@@ -2091,9 +2099,14 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				}
 				// Reuse the prepared-archive confirmation path for an already
 				// trusted cache hit. Do not mount content from a stale preview.
-				if(!plan && !selectedHost.approvedHostModsSha256.empty()
-					&& lanArchiveApprovedHostOffer == selectedHost.approvedHostModsSha256)
+				if(preparation == LanJoinPreparation::CACHED_ARCHIVES)
 				{
+					if(selectedHost.approvedHostModsSha256.empty()
+						|| lanArchiveApprovedHostOffer != selectedHost.approvedHostModsSha256)
+					{
+						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
+						return;
+					}
 					const auto address = serverHostname;
 					const auto port = serverPort;
 					auto join = onLobbyPreviewJoin;
@@ -2105,7 +2118,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					return;
 				}
 			}
-			performJoin(false, false);
+			performJoin(LanJoinPreparation::DIRECT);
 		},
 		[this]()
 		{
@@ -2173,7 +2186,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					&& openRoom->allowsInstalledOnlyLanJoin())
 				{
 					logNetwork->info("LAN installed-only join confirmed by fresh lobby preview");
-					performJoin(true, false);
+					performJoin(LanJoinPreparation::INSTALLED_ONLY);
 				}
 			});
 		}
@@ -2200,7 +2213,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					&& getState() == EClientState::NONE && !networkConnection
 					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256)
 					&& openRoom->allowsPreparedLanJoin())
-					performJoin(false, true); // Already rechecked: do not re-enter the preview callback.
+					performJoin(LanJoinPreparation::CACHED_ARCHIVES); // Already rechecked: do not re-enter the preview callback.
 			});
 		}
 		else
