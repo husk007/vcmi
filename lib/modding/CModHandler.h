@@ -84,8 +84,8 @@ public:
 	void load();
 	void afterLoad();
 
-	/// Fingerprint parsed gameplay definitions and settings, excluding language-specific translations.
-	static uint32_t calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const JsonNode & gameplaySettings);
+	/// Fingerprint gameplay definitions, settings and resolver rules, excluding translations.
+	static uint32_t calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const ModDescription & mod);
 	/// Negotiated LAN metadata; legacy previews continue using ModDescription::getVerificationInfo.
 	ModVerificationInfo getLanModVerificationInfo(const TModID & modId) const;
 	/// LAN comparison including gameplay submods that would be activated with a currently disabled root.

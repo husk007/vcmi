@@ -2064,17 +2064,51 @@ TEST(LanModSyncTest, GameplayChecksumIgnoresTranslationsButDetectsChangedDefinit
 	JsonNode content;
 	content["creatures"]["test"]["attack"].Integer() = 3;
 	content["translations"]["test.name"].String() = "First language";
-	JsonNode settings;
-	settings["test"].Bool() = true;
-	const auto checksum = CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings);
+	JsonNode config;
+	config["version"].String() = "1.0.0";
+	config["settings"]["test"].Bool() = true;
+	const auto checksumFor = [&](std::vector<std::string> types)
+	{
+		const ModDescription mod("test", config, JsonNode());
+		return CModHandler::calculateLanGameplayChecksum(content, std::move(types), mod);
+	};
+	const auto checksum = checksumFor({"creatures", "artifacts"});
 	EXPECT_NE(checksum, 0u);
 	content["translations"]["test.name"].String() = "Other language";
-	EXPECT_EQ(checksum, CModHandler::calculateLanGameplayChecksum(content, {"artifacts", "creatures"}, settings));
+	EXPECT_EQ(checksum, checksumFor({"artifacts", "creatures"}));
 	content["creatures"]["test"]["attack"].Integer() = 4;
-	EXPECT_NE(checksum, CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings));
+	EXPECT_NE(checksum, checksumFor({"creatures", "artifacts"}));
 	content["creatures"]["test"]["attack"].Integer() = 3;
-	settings["test"].Bool() = false;
-	EXPECT_NE(checksum, CModHandler::calculateLanGameplayChecksum(content, {"creatures", "artifacts"}, settings));
+	config["settings"]["test"].Bool() = false;
+	EXPECT_NE(checksum, checksumFor({"creatures", "artifacts"}));
+}
+
+TEST(LanModSyncTest, GameplayChecksumDetectsChangedResolverRulesAtSameVersion)
+{
+	JsonNode content;
+	content["creatures"]["test"]["attack"].Integer() = 3;
+	JsonNode config;
+	config["version"].String() = "1.0.0";
+	config["depends"].Vector().emplace_back("alpha");
+	config["depends"].Vector().emplace_back("beta");
+	config["softDepends"].Vector().emplace_back("patch");
+	const auto checksumFor = [&]()
+	{
+		const ModDescription mod("test", config, JsonNode());
+		return CModHandler::calculateLanGameplayChecksum(content, {"creatures"}, mod);
+	};
+	const auto checksum = checksumFor();
+	std::reverse(config["depends"].Vector().begin(), config["depends"].Vector().end());
+	config["depends"].Vector().front().String() = "BETA";
+	EXPECT_EQ(checksum, checksumFor());
+	config["softDepends"].Vector().clear();
+	EXPECT_NE(checksum, checksumFor());
+	config["softDepends"].Vector().emplace_back("patch");
+	config["conflicts"].Vector().emplace_back("other");
+	EXPECT_NE(checksum, checksumFor());
+	config["conflicts"].Vector().clear();
+	config["depends"].Vector().pop_back();
+	EXPECT_NE(checksum, checksumFor());
 }
 
 TEST(LanModSyncTest, NegotiatedPreviewRejectsSameVersionChangedGameplayContent)

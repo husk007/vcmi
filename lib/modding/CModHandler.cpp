@@ -529,7 +529,7 @@ JsonNode CModHandler::loadModContent(const TModID & modName, const std::vector<s
 	return result;
 }
 
-uint32_t CModHandler::calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const JsonNode & gameplaySettings)
+uint32_t CModHandler::calculateLanGameplayChecksum(const JsonNode & loadedContent, std::vector<std::string> contentTypes, const ModDescription & mod)
 {
 	std::sort(contentTypes.begin(), contentTypes.end());
 	uLong checksum = 0;
@@ -539,14 +539,26 @@ uint32_t CModHandler::calculateLanGameplayChecksum(const JsonNode & loadedConten
 		const Bytef separator = 0;
 		checksum = crc32(checksum, &separator, 1);
 	};
-	append("lan-gameplay-json-v1");
+	append("lan-gameplay-json-v2");
 	for(const auto & type : contentTypes)
 	{
 		append(type);
 		append(loadedContent[type].toCompactString());
 	}
 	append("settings");
-	append(gameplaySettings.toCompactString());
+	append(mod.getLocalConfig()["settings"].toCompactString());
+	// The resolver uses normalized sets; changing dependency declaration order
+	// or case alone must not make identical gameplay incompatible.
+	const auto appendRules = [&append](const std::string & kind, const std::set<TModID> & rules)
+	{
+		append(kind);
+		append(std::to_string(rules.size()));
+		for(const auto & id : rules)
+			append(id);
+	};
+	appendRules("depends", mod.getDependencies());
+	appendRules("softDepends", mod.getSoftDependencies());
+	appendRules("conflicts", mod.getConflicts());
 	return checksum == 0 ? 1u : static_cast<uint32_t>(checksum);
 }
 
@@ -581,7 +593,7 @@ void CModHandler::loadModContent()
 			loadedContent[i] = loadModContent(activeMods[i], contentTypes, preferredLanguage, checksums[i], isValid);
 			if(activeMods[i] != ModScope::scopeBuiltin())
 				lanChecksums[i] = calculateLanGameplayChecksum(loadedContent[i], contentTypes,
-					getModInfo(activeMods[i]).getLocalConfig()["settings"]);
+					getModInfo(activeMods[i]));
 			validity[i] = isValid ? 1 : 0;
 		}
 	}, tbb::simple_partitioner());
