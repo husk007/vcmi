@@ -859,15 +859,25 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                            guest / "desktop-evidence", digest, 7)
 
     def test_desktop_loss_round_requires_active_guest_and_restores_original_cache(self):
+        self.check_desktop_loss_round(installed_only=False)
+
+    def test_desktop_installed_only_loss_restores_preset_without_cache(self):
+        self.check_desktop_loss_round(installed_only=True)
+
+    def check_desktop_loss_round(self, *, installed_only):
         host = self.base / "loss-host"
         guest = self.base / "loss-guest"
         host_data, host_config, host_baseline = manual_session(self.owned, host, "host")
-        data, config, baseline = manual_session(self.owned, guest, "guest")
+        data, config, baseline = manual_session(self.owned, guest, "guest", installed_only=installed_only)
         digest = hashlib.sha256(b"fixture").hexdigest()
-        archive = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest() / (digest + ".zip")
-        archive.parent.mkdir(parents=True)
-        archive.write_bytes(b"fixture")
-        capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        if installed_only:
+            (guest / "first-installed-only-evidence.json").write_text(json.dumps({
+                "sha256": digest, "first": {"host_payload_bytes": 0, "preset_restored": True}}))
+        else:
+            archive = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest() / (digest + ".zip")
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b"fixture")
+            capture_manual_guest_round(data, config, baseline, digest, record_first=True)
         for workspace, role in ((host, "host"), (guest, "guest")):
             with self.assertRaisesRegex(ValueError, "complete the repeat"):
                 begin_desktop_round(workspace, role, "loss")
@@ -890,7 +900,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                              "Player blue will be lead by human\n")
         capture_desktop_loss(host_data, host_config, host_baseline, "host", "active")
         with self.assertRaisesRegex(ValueError, "temporary host preset"):
-            capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest)
+            capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest,
+                                 installed_only=installed_only)
         settings = config / "vcmi" / "modSettings.json"
         current = json.loads(baseline.read_text())
         current["lanSession"] = {"originalPresetName": "personal"}
@@ -899,10 +910,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             "mods": ["vcmi", "lan-ci-fixture", "lan-ci-extra"],
             "settings": {"lan-ci-extra": {"units": True}}}
         settings.write_text(json.dumps(current))
-        capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest)
+        capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest,
+                                 installed_only=installed_only)
         with self.assertRaisesRegex(ValueError, "not fully restored"):
             capture_desktop_loss(data, config, baseline, "guest", "restored",
-                                 expected_digest=digest, host_evidence=host / "desktop-evidence")
+                                 expected_digest=digest, host_evidence=host / "desktop-evidence",
+                                 installed_only=installed_only)
         settings.write_bytes(baseline.read_bytes())
         guest_log.write_text("Loading mod: OK (lan-guest-private)\n"
                              "Loading mod: OK (lan-guest-private.units)\n"
@@ -911,12 +924,44 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         captured_server.write_text(offer + f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=7\n")
         with self.assertRaisesRegex(ValueError, "transferred archives"):
             capture_desktop_loss(data, config, baseline, "guest", "restored",
-                                 expected_digest=digest, host_evidence=host / "desktop-evidence")
+                                 expected_digest=digest, host_evidence=host / "desktop-evidence",
+                                 installed_only=installed_only)
         captured_server.write_text(offer)
-        evidence = capture_desktop_loss(data, config, baseline, "guest", "restored",
-                                        expected_digest=digest, host_evidence=host / "desktop-evidence")
+        if installed_only:
+            private = data / "Mods" / "lan-ci-extra" / "mod.json"
+            original = private.read_bytes()
+            private.write_bytes(original + b"changed")
+            with self.assertRaisesRegex(ValueError, "original content"):
+                capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                     expected_digest=digest, host_evidence=host / "desktop-evidence",
+                                     installed_only=True)
+            private.write_bytes(original)
+            cache = data / "lan-mod-archives"
+            cache.mkdir()
+            (cache / "unexpected.zip").write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "cached archives"):
+                capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                     expected_digest=digest, host_evidence=host / "desktop-evidence",
+                                     installed_only=True)
+            shutil.rmtree(cache)
+            result = subprocess.run([
+                sys.executable, str(PUBLISHER.with_name("lan_gui_acceptance.py")),
+                "--bin-dir", str(self.base), "--assets-dir", str(self.owned),
+                "--workspace", str(guest), "--manual-role", "guest", "--installed-only",
+                "--capture-desktop-loss", "restored", "--expected-sha256", digest,
+                "--desktop-host-evidence", str(host / "desktop-evidence")
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence, _ = json.JSONDecoder().raw_decode(result.stdout)
+            self.assertTrue(evidence["installed_only"])
+            self.assertTrue(evidence["cache_empty"])
+            self.assertFalse((data / "lan-mod-archives").exists())
+            self.assertNotIn("cache_unchanged", evidence)
+        else:
+            evidence = capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                            expected_digest=digest, host_evidence=host / "desktop-evidence")
+            self.assertTrue(evidence["cache_unchanged"])
         self.assertTrue(evidence["preset_restored"])
-        self.assertTrue(evidence["cache_unchanged"])
         self.assertTrue(evidence["host_loss_requires_operator_confirmation"])
         self.assertEqual(evidence["host_payload_bytes_before_interruption"], 0)
 

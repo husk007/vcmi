@@ -613,13 +613,17 @@ def installed_mod_hashes(data: Path) -> dict:
             for path in sorted(mods.rglob("*")) if path.is_file()}
 
 
-def verify_installed_only_state(data: Path, config: Path, baseline: Path):
-    verify_restored_guest_preset(config, baseline)
+def verify_installed_only_content(data: Path, baseline: Path):
     original = json.loads((baseline.parent / "original-installed-mods.json").read_text(encoding="utf-8"))
     if installed_mod_hashes(data) != original:
         raise ValueError("guest installed mods differ from their original content")
     if any((data / "lan-mod-archives").rglob("*.zip")):
         raise ValueError("installed-only guest unexpectedly has cached archives")
+
+
+def verify_installed_only_state(data: Path, config: Path, baseline: Path):
+    verify_restored_guest_preset(config, baseline)
+    verify_installed_only_content(data, baseline)
 
 
 def verify_installed_only_guest(data: Path, config: Path, baseline: Path,
@@ -916,13 +920,24 @@ def desktop_unfinished_player(content: str) -> str:
 
 
 def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, phase: str,
-                         *, expected_digest=None, host_evidence=None) -> dict:
-    """Capture a separate-device cached match before loss and the guest after restoration."""
+                         *, expected_digest=None, host_evidence=None, installed_only=False) -> dict:
+    """Capture an unfinished separate-device match and the guest after restoration."""
     workspace = baseline.parent
     folder = workspace / "desktop-evidence" / "loss"
     destination = folder / phase
     if destination.exists():
         raise ValueError(f"desktop loss phase already captured: {destination}")
+    if role == "guest":
+        expected_digest = (expected_digest or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+            raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
+        if installed_only:
+            first = json.loads((workspace / "first-installed-only-evidence.json").read_text(encoding="utf-8"))
+            if (first.get("sha256") != expected_digest
+                    or first["first"].get("host_payload_bytes") != 0
+                    or first["first"].get("preset_restored") is not True):
+                raise ValueError("installed-only interruption must reuse the first verified host offer")
+            verify_installed_only_content(data, baseline)
     if phase == "active":
         snapshots = read_desktop_round_logs(workspace, role, "loss")
         content = snapshots["client"].decode("utf-8", errors="replace")
@@ -941,11 +956,15 @@ def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, ph
                 raise ValueError("guest must use the temporary host preset during the unfinished match")
             verify_guest_runtime_mod_loads(desktop_round_logs(workspace, role)["client"],
                                            personal=False, content=content)
-            cache = verify_manual_guest_content(data, baseline, expected_digest)
-            first = json.loads((workspace / "first-round-evidence.json").read_text(encoding="utf-8"))
-            if first != dict(cache, preset_restored=True):
-                raise ValueError("interruption round did not reuse the original verified cache")
-            evidence.update(temporary_preset_active=True, cache=cache)
+            evidence["temporary_preset_active"] = True
+            if installed_only:
+                evidence.update(installed_only=True, installed_mods_unchanged=True, sha256=expected_digest)
+            else:
+                cache = verify_manual_guest_content(data, baseline, expected_digest)
+                first = json.loads((workspace / "first-round-evidence.json").read_text(encoding="utf-8"))
+                if first != dict(cache, preset_restored=True):
+                    raise ValueError("interruption round did not reuse the original verified cache")
+                evidence["cache"] = cache
     elif phase == "restored" and role == "guest":
         active = folder / "active"
         previous = json.loads((active / "evidence.json").read_text(encoding="utf-8"))
@@ -957,10 +976,16 @@ def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, ph
                 or host.get("role") != "host" or host.get("color") != host_color or host_color == guest_color):
             raise ValueError("interruption evidence requires two distinct human clients")
         verify_guest_runtime_mod_loads(active / "client.log", personal=False)
-        cache = verify_manual_guest_content(data, baseline, expected_digest)
-        if previous.get("cache") != cache or not previous.get("temporary_preset_active"):
-            raise ValueError("guest cache changed since the active interruption checkpoint")
-        if read_host_payload_bytes(host_active / "server.log", cache["sha256"], "lan-ci-extra") != 0:
+        if not previous.get("temporary_preset_active") or bool(previous.get("installed_only")) != installed_only:
+            raise ValueError("interruption evidence does not match the active guest mode")
+        if installed_only:
+            if previous.get("sha256") != expected_digest or not previous.get("installed_mods_unchanged"):
+                raise ValueError("installed-only interruption evidence does not match the original offer")
+        else:
+            cache = verify_manual_guest_content(data, baseline, expected_digest)
+            if previous.get("cache") != cache:
+                raise ValueError("guest cache changed since the active interruption checkpoint")
+        if read_host_payload_bytes(host_active / "server.log", expected_digest, "lan-ci-extra") != 0:
             raise ValueError("interruption match transferred archives before host loss")
         verify_restored_guest_preset(config, baseline)
         live = desktop_round_logs(workspace, "guest")["client"]
@@ -969,9 +994,13 @@ def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, ph
                                        content=snapshots["client"].decode("utf-8", errors="replace"))
         evidence = {"role": role, "host_color": host_color, "guest_color": guest_color,
                     "preset_restored": True, "personal_mods_loaded": True,
-                    "installed_mods_unchanged": True, "cache_unchanged": True,
+                    "installed_mods_unchanged": True,
                     "host_payload_bytes_before_interruption": 0,
                     "host_loss_requires_operator_confirmation": True}
+        if installed_only:
+            evidence.update(installed_only=True, cache_empty=True)
+        else:
+            evidence["cache_unchanged"] = True
     else:
         raise ValueError("invalid desktop loss capture phase or role")
     with tempfile.TemporaryDirectory(prefix=".loss-", dir=folder) as temp:
@@ -1815,7 +1844,7 @@ def run_manual(args: argparse.Namespace) -> int:
         fresh_only=bool(args.first_join_host), installed_only=installed_only,
         native_host_publication=native)
     installed_record = baseline.parent / "first-installed-only-evidence.json"
-    if installed_only and (repeat_host or getattr(args, "manual_round", None) == "repeat"):
+    if installed_only and (repeat_host or getattr(args, "manual_round", None) in ("repeat", "loss")):
         if not installed_record.is_file():
             raise ValueError("record the first installed-only guest restoration before repeat join")
         verify_installed_only_state(data, config, baseline)
@@ -1831,11 +1860,14 @@ def run_manual(args: argparse.Namespace) -> int:
     if capture_loss:
         print(json.dumps(capture_desktop_loss(
             data, config, baseline, args.manual_role, capture_loss,
-            expected_digest=args.expected_sha256, host_evidence=args.desktop_host_evidence), indent=2))
+            expected_digest=args.expected_sha256, host_evidence=args.desktop_host_evidence,
+            installed_only=installed_only), indent=2))
         if capture_loss == "active":
             print("Active match captured. Capture the other device before interrupting the host.")
         else:
-            print("Personal runtime and cache recovered. Independently confirm the host was lost during play.")
+            print("Personal runtime and installed mods verified without a download. "
+                  "Independently confirm the host was lost during play." if installed_only else
+                  "Personal runtime and cache recovered. Independently confirm the host was lost during play.")
         return 0
     if capture_round:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
@@ -2049,7 +2081,7 @@ def main() -> int:
     parser.add_argument("--capture-desktop-result", choices=("first", "repeat"),
                         help="capture live result logs from a marked desktop round before dismissing the screen")
     parser.add_argument("--capture-desktop-loss", choices=("active", "restored"),
-                        help="capture an unfinished cached third match or the guest after witnessed host loss")
+                        help="capture an unfinished third match or the guest after witnessed host loss")
     parser.add_argument("--desktop-host-evidence", type=Path,
                         help="copied host desktop-evidence directory for final guest verification")
     parser.add_argument("--verify-only", action="store_true",
@@ -2105,9 +2137,9 @@ def main() -> int:
             or args.capture_android or args.android_data or args.prepare_android_fixture):
         parser.error("--native-host-publication requires a marked manual host round or result capture")
     if args.capture_desktop_loss or args.manual_round == "loss":
-        if (not args.manual_role or not args.workspace or args.installed_only
+        if (not args.manual_role or not args.workspace
                 or args.capture_android or args.android_data or args.prepare_android_fixture):
-            parser.error("desktop loss requires an existing cached-mode desktop profile")
+            parser.error("desktop loss requires an existing desktop profile")
         if args.capture_desktop_loss:
             if (args.manual_round or args.capture_desktop_result or args.verify_only
                     or args.first_join_host or args.repeat_join_host or args.manual_map or args.record_first):
