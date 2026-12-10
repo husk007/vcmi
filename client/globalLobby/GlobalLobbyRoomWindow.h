@@ -108,6 +108,7 @@ public:
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
 	/// Complete an approved LAN join only if the fresh preview is compatible.
 	bool joinIfCompatible();
+	bool allowsDirectLanJoin() const { return directJoinAllowed; }
 	bool allowsInstalledOnlyLanJoin() const { return installedOnlyLanJoinAllowed; }
 	/// Whether this preview owns the completed archive preparation.
 	bool matchesLanArchiveOffer(const std::string & fingerprint) const

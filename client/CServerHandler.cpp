@@ -1995,8 +1995,14 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				lanArchiveApprovedHostOffer = selectedHost.approvedHostModsSha256;
 		}
 	}
-	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](LanJoinPreparation preparation)
+	const auto performJoin = [this, hostMods, hostArchives, canPreviewLocalPreparation, selectedHost](LanJoinPreparation preparation, bool reportFailure = true) -> bool
 	{
+		const auto failPreparation = [reportFailure]()
+		{
+			if(reportFailure)
+				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
+			return false;
+		};
 		if(canPreviewLocalPreparation)
 		{
 			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
@@ -2006,8 +2012,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				|| (preparation == LanJoinPreparation::CACHED_ARCHIVES
 					&& lanArchiveApprovedHostOffer != selectedHost.approvedHostModsSha256))
 			{
-				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
-				return;
+				return failPreparation();
 			}
 			bool relaunchPrepared = false;
 			try
@@ -2027,31 +2032,28 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 						relaunchPrepared = LIBRARY->modh->prepareCachedLanSession(hostMods, hostArchives, selectedHost);
 					if(!relaunchPrepared)
 					{
-						CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
-						return;
+						return failPreparation();
 					}
 				}
 			}
 			catch(const std::exception & e)
 			{
 				logNetwork->error("Unable to prepare LAN mods for controlled relaunch: %s", e.what());
-				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
-				return;
+				return failPreparation();
 			}
 			if(relaunchPrepared)
 				throw GameShutdownException();
 			if(preparation != LanJoinPreparation::DIRECT)
 			{
-				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
-				return;
+				return failPreparation();
 			}
 		}
+		if(!onLobbyPreviewJoin)
+			return failPreparation();
 		ENGINE->windows().popWindows(1);
-		if(onLobbyPreviewJoin)
-		{
-			pendingLanJoinFingerprint = selectedHost.approvedHostModsSha256;
-			onLobbyPreviewJoin();
-		}
+		pendingLanJoinFingerprint = selectedHost.approvedHostModsSha256;
+		onLobbyPreviewJoin();
+		return true;
 	};
 	ENGINE->windows().createAndPushWindow<GlobalLobbyRoomWindow>(
 		roomDescription,
@@ -2230,7 +2232,11 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			const bool unchangedHostMods = (!installedOnlyApproval && approvedHostModsSha256.empty())
 				|| (canPreviewLocalPreparation && ModVerificationInfo::matchesLanRejoinApproval(
 					hostMods, hostArchives, approvedHostModsSha256, installedOnlyApproval));
-			if(!unchangedHostMods || !room->joinIfCompatible())
+			// A compatible preview is not proof that the final local join check succeeded.
+			const bool joinStarted = unchangedHostMods && (canPreviewLocalPreparation
+				? room->allowsDirectLanJoin() && performJoin(LanJoinPreparation::DIRECT, false)
+				: room->joinIfCompatible());
+			if(!joinStarted)
 			{
 				// An installed mod can have the correct version but different loaded
 				// gameplay settings. Report this separately from a changed host offer.
