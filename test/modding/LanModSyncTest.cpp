@@ -6781,6 +6781,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_EQ(reopened->participantNames, firstLobby->participantNames);
 			EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives), firstLiveOffer);
 			afterStaleRegistration.connection->close();
+			// NetworkConnection retains a listener reference until the cancelled read completes.
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::seconds(2));
+			ASSERT_TRUE(afterStaleRegistration.disconnected);
 		}
 
 		JoinGuest firstPreparedConnection;

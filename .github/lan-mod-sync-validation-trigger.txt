@@ -1,1 +1,1 @@
-Linux checkpoint: validate installed-only GUI join after archive withdrawal and real TCP stale-registration rejection followed by a fresh zero-payload join; prior Linux #48599281914 passed 120 LAN tests. Parent f6bca27809483260f82b95ca6bbb7094d57cfd34.
+Linux checkpoint: fix the cancelled-read listener lifetime in the live stale-registration regression after the segmentation fault in #48621377118; retain all stale rejection, fresh preview, zero-payload and restoration assertions. Parent 92e2ce7240e00da269a7a3193ad979556b145bb2.
