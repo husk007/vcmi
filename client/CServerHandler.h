@@ -71,6 +71,13 @@ enum class EServerMode : uint8_t
 	LOBBY_GUEST // Connecting to a remote server via proxy provided by global lobby
 };
 
+enum class LanArchiveConsentIntent
+{
+	NONE,
+	PREPARE_ONLY,
+	PREPARE_AND_JOIN
+};
+
 class IServerAPI
 {
 protected:
@@ -130,7 +137,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	bool lobbyPreviewCapabilityAdvertised = false;
 	bool lobbyPreviewAutoJoinAfterRelaunch = false;
 	bool lobbyPreviewAutoJoinAfterArchives = false;
-	bool lobbyPreviewRequestArchiveConsent = false;
+	LanArchiveConsentIntent lobbyPreviewArchiveConsentIntent = LanArchiveConsentIntent::NONE;
 	std::optional<LanJoinPreparation> lobbyPreviewLocalPreparation;
 	bool lobbyPreviewInstalledOnlyApproval = false;
 	std::string lobbyPreviewExpectedHostModsSha256;
@@ -150,10 +157,11 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	std::size_t lanArchiveCachedCount = 0;
 	std::size_t lanArchiveLastProgressPercent = 101;
 	bool lanArchiveDownloading = false;
+	bool lanArchiveAutoJoinAfterDownload = false;
 	std::string lanArchiveRequestedHostOffer;
 	std::string lanArchiveApprovedHostOffer;
 	void refreshLanLobbyPreview(bool fromRoomPreview = true);
-	void showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount);
+	void showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount, bool autoJoin);
 	void requestNextLanArchiveChunk();
 	void reportLanArchiveProgress();
 	void finishLanArchiveDownload(bool success, bool cancelledByPlayer = false, bool connectionLost = false);
@@ -285,11 +293,11 @@ public:
 
 	void sendGamePack(const CPackForServer & pack) const;
 
-	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {}, bool autoJoinAfterArchives = false, std::optional<LanJoinPreparation> localPreparation = std::nullopt, bool installedOnlyApproval = false, bool requestArchiveConsent = false);
+	void startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised = false, bool autoJoinAfterRelaunch = false, std::string approvedHostModsSha256 = {}, bool autoJoinAfterArchives = false, std::optional<LanJoinPreparation> localPreparation = std::nullopt, bool installedOnlyApproval = false, LanArchiveConsentIntent archiveConsentIntent = LanArchiveConsentIntent::NONE);
 	void onLobbyPreviewResponse(LobbyModsCheck & pack);
 	bool cancelPendingRemoteJoin();
 	static void restartAfterRestoringLanMods();
-	bool beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives);
+	bool beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives, bool autoJoin);
 	bool isLanArchiveDownloading() const { return lanArchiveDownloading; }
 	void onLanArchiveGuestRegistered();
 	void onLanArchiveChunk(LobbyLanModArchiveChunk & chunk);

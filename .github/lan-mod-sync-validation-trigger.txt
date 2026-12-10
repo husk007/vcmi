@@ -1,1 +1,1 @@
-Linux checkpoint: validate fresh negotiated direct join with unchanged gameplay and withdrawn archive, preserving the selected preparation; prior #48634035961 passed 120 LAN tests after the stale-registration listener fix. Parent 3fbc68ca646a679a5dc2d67b36f1e3a6d56190aa.
+Linux checkpoint: validate refreshed first-use archive consent and preserve prepare-only intent when a full room opens before consent; mandatory fresh/repeat GUI evidence updated. Parent 1fff79030c4c7ed0c22ad56717f9eae5ed24026c. Prior #48646825431 passed full build and 120 LAN tests.

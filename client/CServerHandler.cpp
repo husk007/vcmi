@@ -99,7 +99,7 @@ void CServerHandler::restartAfterRestoringLanMods()
 
 // Continue LAN Join on the next GUI frame after the player has approved
 // the host packages. A network-chunk callback must not initiate a relaunch.
-void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount)
+void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint, std::size_t preparedCount, bool autoJoin)
 {
 	if(!ENGINE)
 		return;
@@ -114,7 +114,7 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 		// The host can change mods or fill its last seat during a long download.
 		// Recheck the live lobby before touching the player's preset or restarting.
 		std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-		ENGINE->dispatchMainThread([this, weakRoom, fingerprint]()
+		ENGINE->dispatchMainThread([this, weakRoom, fingerprint, autoJoin]()
 		{
 			auto openRoom = weakRoom.lock();
 			if(!ENGINE || !openRoom || !openRoom->matchesLanArchiveOffer(fingerprint))
@@ -134,6 +134,11 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 			if(!openRoom->allowsPreparedLanJoin())
 			{
 				logNetwork->info("LAN archives prepared in full room; waiting for manual refresh");
+				return;
+			}
+			if(!autoJoin)
+			{
+				logNetwork->info("LAN archives prepared without join approval; waiting for manual join");
 				return;
 			}
 			if(!ENGINE->windows().isTopWindow(openRoom.get()))
@@ -377,7 +382,7 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			lobbyPreviewCapabilityAdvertised = false;
 			lobbyPreviewAutoJoinAfterRelaunch = false;
 			lobbyPreviewAutoJoinAfterArchives = false;
-			lobbyPreviewRequestArchiveConsent = false;
+			lobbyPreviewArchiveConsentIntent = LanArchiveConsentIntent::NONE;
 			lobbyPreviewLocalPreparation.reset();
 			lobbyPreviewInstalledOnlyApproval = false;
 			lobbyPreviewExpectedHostModsSha256.clear();
@@ -1355,7 +1360,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		lobbyPreviewCapabilityAdvertised = false;
 		lobbyPreviewAutoJoinAfterRelaunch = false;
 		lobbyPreviewAutoJoinAfterArchives = false;
-		lobbyPreviewRequestArchiveConsent = false;
+		lobbyPreviewArchiveConsentIntent = LanArchiveConsentIntent::NONE;
 		lobbyPreviewLocalPreparation.reset();
 		lobbyPreviewInstalledOnlyApproval = false;
 		lobbyPreviewExpectedHostModsSha256.clear();
@@ -1560,7 +1565,7 @@ void CServerHandler::sendGamePack(const CPackForServer & pack) const
 	logicConnection->sendPack(pack);
 }
 
-void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, std::optional<LanJoinPreparation> localPreparation, bool installedOnlyApproval, bool requestArchiveConsent)
+void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std::function<void()> onJoin, bool capabilityAdvertised, bool autoJoinAfterRelaunch, std::string approvedHostModsSha256, bool autoJoinAfterArchives, std::optional<LanJoinPreparation> localPreparation, bool installedOnlyApproval, LanArchiveConsentIntent archiveConsentIntent)
 {
 	lanArchiveApprovedHostOffer.clear(); // A different preview needs fresh content approval.
 	pendingLanJoinFingerprint.clear();
@@ -1569,7 +1574,7 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 	lobbyPreviewCapabilityAdvertised = capabilityAdvertised;
 	lobbyPreviewAutoJoinAfterRelaunch = autoJoinAfterRelaunch;
 	lobbyPreviewAutoJoinAfterArchives = autoJoinAfterArchives;
-	lobbyPreviewRequestArchiveConsent = requestArchiveConsent;
+	lobbyPreviewArchiveConsentIntent = archiveConsentIntent;
 	lobbyPreviewLocalPreparation = localPreparation;
 	lobbyPreviewInstalledOnlyApproval = installedOnlyApproval;
 	onLobbyPreviewJoin = std::move(onJoin);
@@ -1603,7 +1608,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
-	lobbyPreviewRequestArchiveConsent = false;
+	lobbyPreviewArchiveConsentIntent = LanArchiveConsentIntent::NONE;
 	lobbyPreviewLocalPreparation.reset();
 	lobbyPreviewInstalledOnlyApproval = false;
 	lobbyPreviewExpectedHostModsSha256.clear();
@@ -1632,7 +1637,7 @@ void CServerHandler::finishCancelledRemoteJoin()
 	}
 }
 
-bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives)
+bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives, bool autoJoin)
 {
 	if(lanArchiveDownloading || getState() != EClientState::NONE || networkConnection
 		|| !LIBRARY || !LIBRARY->modh || serverHostname.empty() || serverPort == 0)
@@ -1665,7 +1670,7 @@ bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMo
 			lanArchiveApprovedHostOffer = ModVerificationInfo::fingerprintLanHostOffer(hostMods, archives);
 			if(!LanModArchiveCache::rememberApprovedHostOffer(userData, lanArchiveApprovedHostOffer))
 				logNetwork->warn("LAN mod approval could not be saved; consent will be requested again");
-			showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, prepared);
+			showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, prepared, autoJoin);
 		}
 		return prepared != 0;
 	}
@@ -1676,9 +1681,10 @@ bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMo
 	lanArchiveCachedCount = prepared;
 	lanArchiveLastProgressPercent = 101;
 	lanArchiveDownloading = true;
+	lanArchiveAutoJoinAfterDownload = autoJoin;
 	reportLanArchiveProgress();
-	// The existing server requires a registered lobby guest for archive chunks.
-	// This temporary connection never starts gameplay or changes installed mods.
+	// Register an archive-only socket; it never consumes a playing seat,
+	// starts gameplay or changes installed mods.
 	connectToServer(serverHostname, serverPort);
 	return true;
 }
@@ -1838,6 +1844,7 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	if(!lanArchiveDownloading)
 		return;
 	const auto cachedCount = lanArchiveCachedCount;
+	const bool autoJoin = lanArchiveAutoJoinAfterDownload;
 	const auto requestedOffer = lanArchiveRequestedHostOffer;
 	if(success)
 	{
@@ -1850,6 +1857,7 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 		lanArchiveApprovedHostOffer.clear();
 	lanArchiveRequestedHostOffer.clear();
 	lanArchiveDownloading = false;
+	lanArchiveAutoJoinAfterDownload = false;
 	lanArchivePending.clear();
 	lanArchiveOffset = 0;
 	lanArchiveLastProgressPercent = 101;
@@ -1872,7 +1880,7 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	if(oldConnection)
 		oldConnection->close();
 	if(success)
-		showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, cachedCount);
+		showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, cachedCount, autoJoin);
 	else if(!cancelledByPlayer && ENGINE)
 	{
 		// The host can withdraw or replace an archive after the original preview.
@@ -1917,7 +1925,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	const ModArchiveManifest hostArchives = canPreviewLocalPreparation ? extendedPreview->archives : ModArchiveManifest{};
 	const bool resumeApprovedJoin = lobbyPreviewAutoJoinAfterRelaunch;
 	const bool resumePreparedArchives = lobbyPreviewAutoJoinAfterArchives;
-	const bool resumeArchiveConsent = lobbyPreviewRequestArchiveConsent;
+	const auto resumeArchiveConsent = lobbyPreviewArchiveConsentIntent;
 	const auto resumeLocalPreparation = lobbyPreviewLocalPreparation;
 	const bool installedOnlyApproval = lobbyPreviewInstalledOnlyApproval;
 	const std::string approvedHostModsSha256 = std::move(lobbyPreviewExpectedHostModsSha256);
@@ -1926,7 +1934,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	lobbyPreviewCapabilityAdvertised = false;
 	lobbyPreviewAutoJoinAfterRelaunch = false;
 	lobbyPreviewAutoJoinAfterArchives = false;
-	lobbyPreviewRequestArchiveConsent = false;
+	lobbyPreviewArchiveConsentIntent = LanArchiveConsentIntent::NONE;
 	lobbyPreviewLocalPreparation.reset();
 	lobbyPreviewInstalledOnlyApproval = false;
 
@@ -1943,7 +1951,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	// unbound legacy registration, or unnecessarily roll back a relaunch.
 	// Retry negotiation once; an opt-in response still has to match the offer.
 	if(!previewCapabilityAdvertised && !approvedHostModsSha256.empty()
-		&& (resumeApprovedJoin || resumePreparedArchives || resumeLocalPreparation || resumeArchiveConsent)
+		&& (resumeApprovedJoin || resumePreparedArchives || resumeLocalPreparation || resumeArchiveConsent != LanArchiveConsentIntent::NONE)
 		&& ServerDiscovery::probeHostPreview(serverHostname, serverPort))
 	{
 		const auto address = serverHostname;
@@ -2061,7 +2069,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		onLobbyPreviewJoin();
 		return true;
 	};
-	const auto showArchiveConsent = [this, hostMods, hostArchives, hostIdentity]()
+	const auto showArchiveConsent = [this, hostMods, hostArchives, hostIdentity](bool autoJoin)
 	{
 		const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
 		const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
@@ -2074,9 +2082,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		for(const auto & description : ModVerificationInfo::describeLanArchiveConsent(hostMods, available, hostArchives))
 			question += "\n" + description;
 		CInfoWindow::showYesNoDialog(question, {},
-			[this, hostMods, hostArchives]()
+			[this, hostMods, hostArchives, autoJoin]()
 			{
-				if(!beginLanArchiveDownload(hostMods, hostArchives))
+				if(!beginLanArchiveDownload(hostMods, hostArchives, autoJoin))
 					CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
 			}, []() { logGlobal->info("LAN archive trust declined"); });
 		logGlobal->info("LAN archive trust dialog opened");
@@ -2184,6 +2192,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			if(!room || !room->allowsLanArchiveConsent() || selectedHost.approvedHostModsSha256.empty()
 				|| getState() != EClientState::NONE || networkConnection)
 				return;
+			// Prepare in a full room does not authorize joining if a seat opens.
+			const auto consentIntent = room->allowsLanArchiveJoinAfterPreparation()
+				? LanArchiveConsentIntent::PREPARE_AND_JOIN : LanArchiveConsentIntent::PREPARE_ONLY;
 			const auto address = serverHostname;
 			const auto port = serverPort;
 			auto join = onLobbyPreviewJoin;
@@ -2191,11 +2202,11 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
 			logNetwork->info("LAN archive consent requesting fresh lobby preview");
 			startLobbyPreview(address, port, std::move(join), supportsPreview, false,
-				selectedHost.approvedHostModsSha256, false, std::nullopt, false, true);
+				selectedHost.approvedHostModsSha256, false, std::nullopt, false, consentIntent);
 		},
 		[this]() { refreshLanLobbyPreview(); });
 
-	if(resumeArchiveConsent)
+	if(resumeArchiveConsent != LanArchiveConsentIntent::NONE)
 	{
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
 		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
@@ -2203,14 +2214,15 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			&& room && room->allowsLanArchiveConsent())
 		{
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, showArchiveConsent]()
+			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, showArchiveConsent, resumeArchiveConsent]()
 			{
 				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
 					&& ENGINE->windows().isTopWindow(openRoom.get())
 					&& getState() == EClientState::NONE && !networkConnection
 					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256)
 					&& openRoom->allowsLanArchiveConsent())
-					showArchiveConsent();
+					showArchiveConsent(resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_AND_JOIN
+						&& openRoom->allowsLanArchiveJoinAfterPreparation());
 			});
 		}
 		else

@@ -8882,33 +8882,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						const auto beforeFullConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter()) << "Prepare must be available in the full room";
 						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeFullConsent));
-						const auto beforeConsent = readPreparationLog().size();
-						ASSERT_TRUE(sendEnter()) << "Unable to accept the full-room host offer";
-						// Release the seats while preparation is in flight. Approval from
-						// the full-room preview must not turn into an automatic Join.
+						// Keep the full-room preview, but decline the dialog before a seat opens.
+						const auto beforeFullDecline = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust declined", beforeFullDecline));
 						seatHolder.connection->close();
-						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared in full room; waiting for manual refresh", beforeConsent));
-						const auto pausedLog = readPreparationLog();
-						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
-						ASSERT_EQ(pausedLog.find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
-						ASSERT_EQ(pausedLog.find("LAN prepared archives confirmed by fresh lobby preview", beforeConsent), std::string::npos);
-						const auto expectedBytes = static_cast<std::uint64_t>(syncedMods->archives.at(cachedRootId).bytes);
-						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
-						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
-						ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
-						const auto preparedArchive = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
-							syncedMods->archives.at(cachedRootId).sha256);
-						ASSERT_TRUE(preparedArchive);
-						const auto preparedWriteTime = fs::last_write_time(*preparedArchive);
-						{
-							std::ifstream pausedInput(freshSettings, std::ios::binary);
-							const std::string pausedBytes((std::istreambuf_iterator<char>(pausedInput)), std::istreambuf_iterator<char>());
-							ASSERT_FALSE(pausedBytes.empty());
-							const JsonNode pausedState(pausedBytes.data(), pausedBytes.size(), "Full lobby after archive preparation");
-							ASSERT_TRUE(pausedState["lanSession"].isNull());
-							ASSERT_EQ(pausedState["activePreset"].String(), secondOriginal["activePreset"].String());
-							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
-						}
 
 						bool seatsReleased = false;
 						const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -8926,20 +8904,47 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						}
 						ASSERT_TRUE(seatsReleased);
 						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
-						ASSERT_EQ(readPreparationLog().find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
-
-						// Enter now refreshes the blocked preview. A second explicit
-						// Enter must recheck the approved cache before relaunching.
-						const auto beforeRefresh = readPreparationLog().size();
+						// The visible room is still full. Prepare refreshes to an open room,
+						// but the original action approved preparation only, not a playing seat.
+						const auto beforeOpenConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
-						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeRefresh));
-						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeOpenConsent));
+						ASSERT_NE(readPreparationLog().find("LAN mod preview awaiting explicit archive consent", beforeOpenConsent), std::string::npos);
+						const auto beforeConsent = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared without join approval; waiting for manual join", beforeConsent));
+
+						const auto pausedLog = readPreparationLog();
+						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
+						ASSERT_EQ(pausedLog.find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
+						ASSERT_EQ(pausedLog.find("LAN prepared archives confirmed by fresh lobby preview", beforeConsent), std::string::npos);
+						const auto expectedBytes = static_cast<std::uint64_t>(syncedMods->archives.at(cachedRootId).bytes);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
-						ASSERT_EQ(readPreparationLog().find("LAN archive trust dialog opened", beforeRefresh), std::string::npos);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						const auto preparedArchive = LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+							syncedMods->archives.at(cachedRootId).sha256);
+						ASSERT_TRUE(preparedArchive);
+						const auto preparedWriteTime = fs::last_write_time(*preparedArchive);
+						{
+							std::ifstream pausedInput(freshSettings, std::ios::binary);
+							const std::string pausedBytes((std::istreambuf_iterator<char>(pausedInput)), std::istreambuf_iterator<char>());
+							ASSERT_FALSE(pausedBytes.empty());
+							const JsonNode pausedState(pausedBytes.data(), pausedBytes.size(), "Prepare-only approval after capacity changed");
+							ASSERT_TRUE(pausedState["lanSession"].isNull());
+							ASSERT_EQ(pausedState["activePreset"].String(), secondOriginal["activePreset"].String());
+							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+						}
+
+						// Join is now available in the refreshed open room, but only on a
+						// second explicit action. Do not fetch or approve the cached ZIP again.
+						ASSERT_EQ(readPreparationLog().find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
+						ASSERT_EQ(readPreparationLog().find("LAN archive trust dialog opened", beforeConsent), std::string::npos);
 						ASSERT_EQ(fs::last_write_time(*preparedArchive), preparedWriteTime);
 						const auto beforeManualJoin = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN approved cached join requesting fresh lobby preview", beforeManualJoin));
+						RecordProperty("guiFreshArchiveCapacityChangedBeforeConsent", "passed");
 						RecordProperty("guiFreshArchiveCapacityPauseManualJoin", "passed");
 					}
 					else

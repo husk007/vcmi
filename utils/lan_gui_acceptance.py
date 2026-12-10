@@ -222,6 +222,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiInstalledOnlyFreshPreview",
     "guiInstalledOnlyManualRefresh",
     "guiUnapprovedArchiveManualRefresh",
+    "guiStaleArchiveConsentRefresh",
     "guiArchiveTrustDeclineThenRetry",
     "guiCancelledPreviewPersonalReload",
     "guiChangedGameplayContentPersonalReload",
@@ -241,10 +242,11 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                               - {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                                  "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
                                  "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
-                                 "guiChangedGameplayContentPersonalReload",
+                                 "guiStaleArchiveConsentRefresh", "guiChangedGameplayContentPersonalReload",
                                  "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
-                                 "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin"})
+                                 "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",
+                                 "guiFreshArchiveCapacityChangedBeforeConsent"})
 
 
 def required_gui_match_properties(*, fresh_match=False, interruption=None):
