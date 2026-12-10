@@ -1,3 +1,3 @@
-Checkpoint after 2cb2c8633055c2cb9443b0af7d7040900f22c35f: validate actual bidirectional TCP payload exchange after renewal of the game-start receive deadline in SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected.
-Previous checkpoint 28bb24e: CI #48317587762 passed full Linux build, 116 LAN tests, 2 map tests, 2 additional match runs and 46 tool tests; production host timeout rearming and installed-only live archive withdrawal passed. Licensed GUI skipped.
+Checkpoint after fa67e87c542334676d575029287d0bd77943d8a0: validate negotiated gameplay definition CRC-32 in real host preview and guest compatibility, same-version content rejection, legacy zero-checksum compatibility, and existing full LAN regression suite.
+Previous Linux checkpoint d98c02e: CI #48434692297 passed full build and LAN tests. Licensed GUI remains unverified.
 Full-CTest: no
