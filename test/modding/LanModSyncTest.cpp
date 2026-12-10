@@ -5508,6 +5508,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_EQ(localMod.getVersion(), required->second.version);
 		const auto originalChecksum = CModHandler::calculateLanGameplayChecksum(definitions, contentTypes, localMod);
 		ASSERT_EQ(originalChecksum, required->second.checksum) << "Host must advertise the loaded fixture checksum";
+		const auto activeBefore = LIBRARY->modh->getActiveMods();
+		ASSERT_FALSE(vstd::contains(activeBefore, std::string(requiredMod)));
+		const auto compatiblePreview = LIBRARY->modh->verifyLanModList({{requiredMod, required->second}});
+		ASSERT_EQ(compatiblePreview.at(requiredMod), ModVerificationStatus::DISABLED);
 		ASSERT_FALSE(localMod.getSoftDependencies().contains(secondMod));
 		JsonNode changedConfig = localMod.getLocalConfig();
 		changedConfig["softDepends"].Vector().emplace_back(secondMod);
@@ -5516,6 +5520,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const auto changedChecksum = CModHandler::calculateLanGameplayChecksum(definitions, contentTypes, changedMod);
 		ASSERT_NE(changedChecksum, originalChecksum);
 		required->second.checksum = changedChecksum;
+		const auto rejectedPreview = LIBRARY->modh->verifyLanModList({{requiredMod, required->second}});
+		EXPECT_EQ(rejectedPreview.at(requiredMod), ModVerificationStatus::VERSION_MISMATCH);
+		EXPECT_FALSE(ModVerificationInfo::buildInstalledOnlyPlan(rejectedPreview));
+		auto legacyMod = required->second;
+		legacyMod.checksum = 0;
+		EXPECT_EQ(LIBRARY->modh->verifyLanModList({{requiredMod, legacyMod}}).at(requiredMod), ModVerificationStatus::DISABLED);
+		EXPECT_EQ(LIBRARY->modh->getActiveMods(), activeBefore);
 		changedResolverRules = true;
 	}
 #endif

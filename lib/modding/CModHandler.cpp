@@ -56,12 +56,17 @@ ModListVerificationStatus CModHandler::verifyLanModList(const ModCompatibilityIn
 	auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
 	for(auto & [modId, status] : statuses)
 	{
-		if(status != ModVerificationStatus::FULL_MATCH)
+		if(status != ModVerificationStatus::FULL_MATCH && status != ModVerificationStatus::DISABLED)
 			continue;
-		const auto local = lanGameplayChecksums.find(modId);
 		const auto & remote = hostMods.at(modId);
-		// Zero denotes a peer without a gameplay checksum. Disabled mods are checked after relaunch.
-		if(remote.checksum != 0 && local != lanGameplayChecksums.end() && local->second != remote.checksum)
+		if(remote.checksum == 0)
+			continue;
+		std::optional<uint32_t> localChecksum;
+		if(const auto local = lanGameplayChecksums.find(modId); local != lanGameplayChecksums.end())
+			localChecksum = local->second;
+		else if(status == ModVerificationStatus::DISABLED)
+			localChecksum = readDisabledLanGameplayChecksum(modId);
+		if(localChecksum && *localChecksum != remote.checksum)
 			status = ModVerificationStatus::VERSION_MISMATCH;
 	}
 	std::set<TModID> roots;
@@ -230,7 +235,7 @@ struct ModFiles
 };
 
 /// Reads all files from provided list and merges them into a single node, in the order in which mod.json lists them
-static ModFiles assembleModFiles(const TModID & modName, const JsonNode & fileList)
+static ModFiles assembleModFiles(const TModID & modName, const JsonNode & fileList, const ISimpleResourceLoader * localLoader = nullptr)
 {
 	ModFiles result;
 
@@ -249,14 +254,15 @@ static ModFiles assembleModFiles(const TModID & modName, const JsonNode & fileLi
 	{
 		JsonPath path = JsonPath::builtinTODO(fileNames[i]);
 
-		if (!CResourceHandler::get(modName)->existsResource(path))
+		const auto * loader = localLoader ? localLoader : CResourceHandler::get(modName);
+		if (!loader->existsResource(path))
 		{
 			logMod->error("Failed to find file %s", fileNames[i]);
 			result.valid = false;
 			continue;
 		}
 
-		fileContents[i] = CResourceHandler::get(modName)->load(path)->readAll();
+		fileContents[i] = loader->load(path)->readAll();
 		checksum = crc32(checksum, fileContents[i].first.get(), static_cast<uInt>(fileContents[i].second));
 	}
 
@@ -284,6 +290,41 @@ static std::unique_ptr<ISimpleResourceLoader> genModFilesystem(const std::string
 		return CResourceHandler::createFileSystem(getModDirectory(modName), conf);
 	else
 		return CResourceHandler::createFileSystem(getModDirectory(modName), defaultFS);
+}
+
+std::optional<uint32_t> CModHandler::readDisabledLanGameplayChecksum(const TModID & modId) const
+{
+	try
+	{
+		const auto & mod = getModInfo(modId);
+		const auto & config = mod.getLocalConfig();
+		const auto types = content->getContentTypeNames();
+		JsonNode definitions;
+		std::unique_ptr<ISimpleResourceLoader> loader;
+		for(const auto & type : types)
+		{
+			const auto & files = config[type];
+			if(files.isVector() && !files.Vector().empty())
+			{
+				if(!loader)
+					loader = genModFilesystem(modId, mod.getFilesystemConfig());
+				if(!loader)
+					return std::nullopt;
+			}
+			auto section = assembleModFiles(modId, files, loader.get());
+			if(!section.valid)
+				return std::nullopt;
+			section.data.setModScope(modId);
+			definitions[type] = std::move(section.data);
+		}
+		return calculateLanGameplayChecksum(definitions, types, mod);
+	}
+	catch(const std::exception & e)
+	{
+		// Keep the post-relaunch verification when the read-only preview is unavailable.
+		logMod->warn("Unable to preflight disabled LAN mod '%s': %s", modId, e.what());
+		return std::nullopt;
+	}
 }
 
 void CModHandler::loadModFilesystems()

@@ -43,6 +43,8 @@ class DLL_LINKAGE CModHandler final : boost::noncopyable
 	void loadModContent();
 	JsonNode loadModContent(const TModID & modName, const std::vector<std::string> & contentTypes, const std::string & preferredLanguage, uint32_t & checksum, bool & isValid) const;
 
+	/// Inspect an inactive installed mod without mounting it into the global filesystem.
+	std::optional<uint32_t> readDisabledLanGameplayChecksum(const TModID & modId) const;
 	void loadTranslation(const TModID & modName);
 	void checkModFilesystemsConflicts(const std::map<TModID, std::unique_ptr<ISimpleResourceLoader>> & modFilesystems);
 
