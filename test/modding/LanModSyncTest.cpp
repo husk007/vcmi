@@ -9282,77 +9282,50 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			RecordProperty("guiInstalledOnlyManualRefresh", "passed");
+			fs::path installedLiveShare;
+			fs::path withdrawnInstalledShare;
+			const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
+			{
+				if(!withdrawnInstalledShare.empty() && fs::exists(withdrawnInstalledShare))
+				{
+					std::error_code error;
+					fs::rename(withdrawnInstalledShare, installedLiveShare, error);
+					EXPECT_FALSE(error);
+				}
+			});
 			if(!freshDownloadMatch)
 			{
-				const auto waitForPausedJoin = [&](std::size_t offset)
-				{
-					const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
-					while(std::chrono::steady_clock::now() < deadline)
-					{
-						network->getContext().restart();
-						network->getContext().run_for(std::chrono::milliseconds(250));
-						int status = 0;
-						if(::waitpid(guiPid, &status, WNOHANG) == guiPid)
-						{
-							guiPid = -1;
-							return false;
-						}
-						const auto log = readInstalledLog();
-						if(log.find("LAN installed-only join confirmed by fresh lobby preview", offset) != std::string::npos)
-							return false;
-						if(log.find("LAN installed-only auto-join paused by fresh lobby preview", offset) != std::string::npos)
-							return true;
-					}
-					return false;
-				};
-				const auto verifyUnchangedInstalledProfile = [&]()
-				{
-					std::ifstream current(modSettings, std::ios::binary);
-					const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
-					ASSERT_FALSE(currentBytes.empty());
-					const JsonNode state(currentBytes.data(), currentBytes.size(), "Paused installed-only GUI join settings");
-					EXPECT_TRUE(state["lanSession"].isNull());
-					EXPECT_EQ(state["activePreset"].String(), original["activePreset"].String());
-					EXPECT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
-					EXPECT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
-					EXPECT_EQ(hostPayloadBytes(), installedPayloadBefore);
-					EXPECT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
-				};
-
-				// Change the live host offer between the first preview and Join.
-				// Even when all required mods are installed, this must not change
-				// the personal preset or register the guest on a stale approval.
+				// Installed-only approval binds gameplay, not archive publication.
+				// Keep the share withdrawn through the real GUI restart and registration.
 				const char * shareDirectory = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
 				ASSERT_NE(shareDirectory, nullptr);
-				const fs::path liveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
-				const fs::path withdrawn = liveShare.string() + ".installed-withdrawn";
-				ASSERT_TRUE(fs::is_regular_file(liveShare));
-				ASSERT_FALSE(fs::exists(withdrawn));
-				const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
-				{
-					if(fs::exists(withdrawn))
-					{
-						std::error_code error;
-						fs::rename(withdrawn, liveShare, error);
-						EXPECT_FALSE(error);
-					}
-				});
-				auto offset = readInstalledLog().size();
-				fs::rename(liveShare, withdrawn);
-				ASSERT_TRUE(sendInstalledJoin());
-				ASSERT_TRUE(waitForPausedJoin(offset)) << "Changed offer must pause installed-only Join before relaunch";
-				ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
+				installedLiveShare = fs::path(shareDirectory) / (cachedRootId + ".zip");
+				withdrawnInstalledShare = installedLiveShare.string() + ".installed-withdrawn";
+				ASSERT_TRUE(fs::is_regular_file(installedLiveShare));
+				ASSERT_FALSE(fs::exists(withdrawnInstalledShare));
+				ASSERT_TRUE(syncedMods->archives.contains(cachedRootId));
+				fs::rename(installedLiveShare, withdrawnInstalledShare);
 
-				// Restore the host archive. The currently displayed withdrawn offer
-				// is now stale too; one more explicit Join must show the live offer
-				// without applying it. Only a new Join on that offer may relaunch.
-				offset = readInstalledLog().size();
-				fs::rename(withdrawn, liveShare);
-				ASSERT_TRUE(sendInstalledJoin());
-				ASSERT_TRUE(waitForPausedJoin(offset)) << "Restored offer must require fresh installed-only approval";
-				ASSERT_NO_FATAL_FAILURE(verifyUnchangedInstalledProfile());
-				RecordProperty("guiInstalledOnlyChangedOfferPreservedProfile", "passed");
+				PreviewGuest withdrawnPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(withdrawnPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(withdrawnPreview.error.empty()) << withdrawnPreview.error;
+				const auto * liveOffer = dynamic_cast<LobbyModSyncPreview *>(withdrawnPreview.response.get());
+				ASSERT_NE(liveOffer, nullptr);
+				EXPECT_FALSE(liveOffer->archives.contains(cachedRootId));
+				EXPECT_EQ(ModVerificationInfo::fingerprintHostMods(liveOffer->mods),
+					ModVerificationInfo::fingerprintHostMods(syncedMods->mods));
+				EXPECT_NE(ModVerificationInfo::fingerprintLanHostOffer(liveOffer->mods, liveOffer->archives),
+					ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+				ASSERT_TRUE(withdrawnPreview.connection);
+				withdrawnPreview.connection->close();
 
+				std::ifstream current(modSettings, std::ios::binary);
+				const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
+				ASSERT_EQ(currentBytes, bytes);
+				ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+				ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
 			}
 			const auto finalJoinOffset = readInstalledLog().size();
 			ASSERT_TRUE(sendInstalledJoin());
@@ -9386,6 +9359,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			ASSERT_EQ(::kill(-guiGroup, 0), 0);
 			RecordProperty("guiInstalledOnlyJoinZeroPayload", "passed");
+			if(!withdrawnInstalledShare.empty())
+			{
+				ASSERT_TRUE(fs::is_regular_file(withdrawnInstalledShare));
+				ASSERT_FALSE(fs::exists(installedLiveShare));
+				fs::rename(withdrawnInstalledShare, installedLiveShare);
+				RecordProperty("guiInstalledOnlyArchiveWithdrawalZeroPayload", "passed");
+			}
 			if(freshDownloadMatch)
 				RecordProperty("guiFreshInstalledOnlyDirectJoin", "passed");
 			else

@@ -268,7 +268,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertFalse(missing_gui_match_evidence(report, fresh_match=True))
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
-                          "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
+                          "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
                           "guiChangedGameplayContentPersonalReload",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"})
