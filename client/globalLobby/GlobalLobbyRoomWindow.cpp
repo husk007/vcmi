@@ -239,6 +239,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		{
 			const auto localVersion = LIBRARY->modh->getModInfo(modEntry.first).getVersion();
 			modInfo.contentMismatch = lanPreview && localVersion == roomDescription.modList.at(modEntry.first).version;
+			if(modInfo.contentMismatch)
+				logGlobal->info("LAN mod preview content mismatch: %s", modEntry.first);
 			if(!modInfo.contentMismatch)
 				modInfo.version = localVersion.toString() + " -> " + modInfo.version;
 		}

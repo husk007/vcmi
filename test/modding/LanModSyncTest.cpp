@@ -8132,6 +8132,63 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				do { waited = ::waitpid(inputPid, &status, 0); } while(waited == -1 && errno == EINTR);
 				return waited == inputPid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 			};
+			// A same-version private mod that is disabled must be rejected in the
+			// first preview, not after changing presets and restarting the client.
+			if(std::string(requiredMod) == "lan-ci-fixture")
+			{
+				const auto definitionPath = directData / "vcmi" / "Mods" / requiredMod / "mod.json";
+				std::string definitionBytes;
+				{
+					std::ifstream input(definitionPath, std::ios::binary);
+					ASSERT_TRUE(input);
+					definitionBytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+				}
+				JsonNode definition(definitionBytes.data(), definitionBytes.size(), "Disabled private LAN fixture");
+				definition["settings"]["heroes"]["baseScoutingRange"].Integer() = 9;
+				const auto changedBytes = definition.toCompactString();
+				ASSERT_TRUE(AtomicModSettings::replace(definitionPath, changedBytes));
+				ASSERT_TRUE(AtomicModSettings::replace(directSettings, originalBytes));
+
+				ASSERT_TRUE(launchDirect(hostAddress, portText));
+				const auto mismatchMarker = "LAN mod preview content mismatch: " + std::string(requiredMod);
+				ASSERT_TRUE(waitForMarker(mismatchMarker, 0));
+				ASSERT_TRUE(waitForMarker("LAN mod preview awaiting refresh", 0));
+				const auto firstPreviewSize = readDirectLog().size();
+				ASSERT_TRUE(sendEnter()); // Only Refresh, not Join, may be the default action.
+				ASSERT_TRUE(waitForMarker(mismatchMarker, firstPreviewSize));
+				ASSERT_TRUE(waitForMarker("LAN mod preview awaiting refresh", firstPreviewSize));
+				const auto previewLog = readDirectLog();
+				EXPECT_EQ(previewLog.find("LAN mod preview ready with installed mods only"), std::string::npos);
+				EXPECT_EQ(previewLog.find("LAN mod preview ready for direct join"), std::string::npos);
+				EXPECT_EQ(previewLog.find("LAN mod preview awaiting explicit archive consent"), std::string::npos);
+				EXPECT_EQ(previewLog.find("Rejoining selected LAN host after mod preset relaunch"), std::string::npos);
+				EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+				EXPECT_EQ(hostPayloadBytes(), payloadBefore);
+				EXPECT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(directSettings)));
+				{
+					std::ifstream input(directSettings, std::ios::binary);
+					const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+					ASSERT_FALSE(bytes.empty());
+					const JsonNode state(bytes.data(), bytes.size(), "Blocked inactive private LAN preview");
+					EXPECT_TRUE(state["lanSession"].isNull());
+					EXPECT_EQ(state["activePreset"].String(), original["activePreset"].String());
+					EXPECT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
+				}
+				{
+					std::ifstream input(definitionPath, std::ios::binary);
+					ASSERT_TRUE(input);
+					const std::string after((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+					EXPECT_EQ(after, changedBytes);
+				}
+				ASSERT_EQ(::kill(directPid, SIGKILL), 0);
+				int status = 0;
+				while(::waitpid(directPid, &status, 0) == -1 && errno == EINTR) {}
+				directPid = -1;
+				fs::remove(directLogs / "VCMI_Client_log.txt");
+				ASSERT_TRUE(AtomicModSettings::replace(definitionPath, definitionBytes));
+				ASSERT_TRUE(AtomicModSettings::replace(directSettings, directOriginal.toCompactString()));
+				RecordProperty("guiInactiveContentMismatchBeforeRelaunch", "passed");
+			}
 			// Reserve a loopback port without listening. The real GUI must offer
 			// an explicit fresh preview on TCP refusal, including a second refusal.
 			// No connection, cache transfer or temporary preset may be created.
