@@ -1,1 +1,1 @@
-Linux checkpoint: compile the real GUI automatic-rejoin regression for a full room with an unchanged approved host offer; require exact personal preset reload, no player registration and zero additional payload. Prior Linux #48585214731 passed 120 LAN tests. Parent 5a59946628e1cc38c69fb31c4c459db5610fa619.
+Linux checkpoint: validate installed-only GUI join after archive withdrawal and real TCP stale-registration rejection followed by a fresh zero-payload join; prior Linux #48599281914 passed 120 LAN tests. Parent f6bca27809483260f82b95ca6bbb7094d57cfd34.

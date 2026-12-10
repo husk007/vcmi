@@ -6752,6 +6752,37 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		firstPreview.connection->close();
 
+		if(shareWithdrawn)
+		{
+			// A stale archive-bound registration must not occupy a seat. The
+			// installed-only guest can still register with the fresh offer below.
+			JoinGuest staleInstalledGuest;
+			staleInstalledGuest.playerName = "LAN withdrawn offer guest";
+			staleInstalledGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+				+ savedHost.approvedHostModsSha256 + ":00000000-0000-4000-8000-000000000029";
+			network->getContext().restart();
+			network->connectToRemote(staleInstalledGuest, firstTarget->hostname, firstTarget->port);
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(staleInstalledGuest.disconnected);
+			ASSERT_FALSE(staleInstalledGuest.joined);
+			EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
+				staleInstalledGuest.playerName), 0);
+			if(installedJoinPayload)
+				EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload);
+
+			PreviewGuest afterStaleRegistration(true);
+			network->getContext().restart();
+			network->connectToRemote(afterStaleRegistration, firstTarget->hostname, firstTarget->port);
+			network->getContext().run_for(std::chrono::seconds(4));
+			ASSERT_TRUE(afterStaleRegistration.error.empty()) << afterStaleRegistration.error;
+			const auto * reopened = dynamic_cast<LobbyModSyncPreview *>(afterStaleRegistration.response.get());
+			ASSERT_NE(reopened, nullptr);
+			EXPECT_TRUE(reopened->acceptingPlayers);
+			EXPECT_EQ(reopened->participantNames, firstLobby->participantNames);
+			EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives), firstLiveOffer);
+			afterStaleRegistration.connection->close();
+		}
+
 		JoinGuest firstPreparedConnection;
 		firstPreparedConnection.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
 			+ firstLiveOffer + ":" + firstPreparedConnection.uuid;
