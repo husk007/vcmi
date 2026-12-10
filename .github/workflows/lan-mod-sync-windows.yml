@@ -182,6 +182,24 @@ jobs:
           python utils/lan_windows_validation.py @validationArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify abrupt Windows host loss during a separate live match
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        shell: pwsh
+        env:
+          KIT_PACKAGING_OUTCOME: ${{ steps.package.outcome }}
+        run: |
+          $validationArgs = @(
+            "--binaries", "out/build/windows-msvc-ninja-release/bin",
+            "--archive", "$env:RUNNER_TEMP/heroes3.7z",
+            "--workspace", "$env:RUNNER_TEMP/lan-windows-active-loss",
+            "--active-loss"
+          )
+          if ($env:KIT_PACKAGING_OUTCOME -eq "success") {
+            $validationArgs += @("--kit-archive", "$env:RUNNER_TEMP/lan-windows-gui-kit.zip")
+          }
+          python utils/lan_windows_validation.py @validationArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish tested Windows GUI acceptance kit
         uses: actions/upload-artifact@v4
         with:
@@ -206,5 +224,7 @@ jobs:
           path: |
             ${{ runner.temp }}/lan-windows-test/reports/*.log
             ${{ runner.temp }}/lan-windows-test/reports/*.xml
+            ${{ runner.temp }}/lan-windows-active-loss/reports/*.log
+            ${{ runner.temp }}/lan-windows-active-loss/reports/*.xml
           if-no-files-found: warn
           retention-days: 7

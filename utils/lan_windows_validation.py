@@ -166,7 +166,7 @@ def run(args):
         (data / "Maps").mkdir(exist_ok=True)
         shutil.copyfile(maps[0], data / "Maps" / maps[0].name)
 
-    port = "3030"
+    port = "3031" if args.active_loss else "3030"
     env.update({
         "VCMI_LAN_TEST_SERVER_HOST": "127.0.0.1",
         "VCMI_LAN_TEST_SERVER_PORT": port,
@@ -192,12 +192,18 @@ def run(args):
             if host.poll() is not None:
                 raise RuntimeError(f"Real Windows server exited: {host.returncode}")
             env["VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID"] = str(host.pid)
-            result = run_test(binaries, reports, "lan-tests", "LanModSyncTest.*", env)
+            if args.active_loss:
+                env["VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH"] = "1"
+            pattern = ("LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"
+                       if args.active_loss else "LanModSyncTest.*")
+            result = run_test(binaries, reports, "lan-tests", pattern, env)
             if host.wait(timeout=30) != 1:
                 raise RuntimeError("Independent Windows host did not exit via the match-loss fixture")
-            for required in ("RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview",
-                             "RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
-                             "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"):
+            required_tests = ["RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview"]
+            if not args.active_loss:
+                required_tests += ["RealDesktopClientProcessesResumeInstalledModThenRecoverAfterCrash",
+                                   "SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsGuestConnected"]
+            for required in required_tests:
                 test = next((case for case in result.iter("testcase")
                              if case.get("name") == required), None)
                 if (test is None or test.find("skipped") is not None
@@ -206,28 +212,34 @@ def run(args):
                     raise RuntimeError(f"Required Windows integration test did not pass: {required}")
             live_host_test = next(case for case in result.iter("testcase")
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
-            for property_name in ("windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
-                                  "windowsRepeatCacheMountZeroPayload",
-                                  "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload",
-                                  "installedOnlyLiveOfferChangedDuringRelaunch",
-                                  "windowsMatchHostLossAfterResult"):
+            required_properties = ["windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
+                                   "windowsRepeatCacheMountZeroPayload", "installedOnlyMatchZeroPayload",
+                                   "installedOnlyLiveOfferChangedDuringRelaunch"]
+            if args.active_loss:
+                required_properties.append("windowsMatchHostLossDuringTurn")
+                if live_host_test.find("./properties/property[@name='negotiatedAndLegacyCompleteMatch']") is not None:
+                    raise RuntimeError("Interrupted match unexpectedly reported a completed game")
+            else:
+                required_properties += ["negotiatedAndLegacyCompleteMatch", "windowsMatchHostLossAfterResult"]
+            for property_name in required_properties:
                 evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
                 if evidence is None or evidence.get("value") != "passed":
                     raise RuntimeError(f"Required Windows live-host evidence missing: {property_name}")
                 print(f"Windows live-host evidence: {property_name} passed", flush=True)
-            # The packaged client includes the recent cross-platform connection fixes.
-            # Do not publish a green checkpoint if their real TCP test was skipped.
-            tcp = next((case for case in result.iter("testcase")
-                        if case.get("classname") == "LanModSyncTest"
-                        and case.get("name") == "RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback"), None)
-            if (tcp is None or tcp.get("status") != "run"
-                    or any(tcp.find(tag) is not None for tag in ("skipped", "failure", "error"))):
-                raise RuntimeError("Required Windows TCP cancellation/retry test did not pass")
-            for name in ("boundedConnectImmediateRetry", "cancelledConnectImmediateRetry"):
-                proof = tcp.find(f"./properties/property[@name='{name}']")
-                if proof is None or proof.get("value") != "passed":
-                    raise RuntimeError(f"Required Windows TCP evidence missing: {name}")
-                print(f"Windows TCP evidence: {name} passed", flush=True)
+            if not args.active_loss:
+                # The packaged client includes the recent cross-platform connection fixes.
+                # Do not publish a green checkpoint if their real TCP test was skipped.
+                tcp = next((case for case in result.iter("testcase")
+                            if case.get("classname") == "LanModSyncTest"
+                            and case.get("name") == "RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback"), None)
+                if (tcp is None or tcp.get("status") != "run"
+                        or any(tcp.find(tag) is not None for tag in ("skipped", "failure", "error"))):
+                    raise RuntimeError("Required Windows TCP cancellation/retry test did not pass")
+                for name in ("boundedConnectImmediateRetry", "cancelledConnectImmediateRetry"):
+                    proof = tcp.find(f"./properties/property[@name='{name}']")
+                    if proof is None or proof.get("value") != "passed":
+                        raise RuntimeError(f"Required Windows TCP evidence missing: {name}")
+                    print(f"Windows TCP evidence: {name} passed", flush=True)
             cases = list(result.iter("testcase"))
             failures = sum(case.find("failure") is not None or case.find("error") is not None for case in cases)
             skipped = sum(case.find("skipped") is not None for case in cases)
@@ -253,4 +265,6 @@ if __name__ == "__main__":
     parser.add_argument("--kit-archive", type=Path,
                         help="Run against an extracted copy of the frozen Windows GUI kit")
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--active-loss", action="store_true",
+                        help="Require a second-day host failure before the victory objective")
     run(parser.parse_args())

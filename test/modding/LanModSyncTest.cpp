@@ -5394,8 +5394,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 #if defined(__linux__) && !defined(VCMI_MOBILE)
 		ASSERT_TRUE(mixedMatchRequested);
 		ASSERT_NE(std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"), nullptr);
+#elif defined(_WIN32) && !defined(VCMI_MOBILE)
+		ASSERT_FALSE(cacheMatchRequested);
+		ASSERT_NE(std::getenv("VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID"), nullptr);
 #else
-		FAIL() << "Active-turn host-loss fixture requires a disposable Linux host";
+		FAIL() << "Active-turn host-loss fixture requires a disposable desktop host";
 #endif
 	}
 	std::function<void()> recoverMixedMatch;
@@ -7296,7 +7299,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			if(generatedThreeHumanMap && !HasFailure())
 			{
-				if(!cacheMatchRequested)
+				if(!cacheMatchRequested && !interruptActiveMatch)
 					RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 				if(installedJoinPayload)
 					RecordProperty("installedOnlyMatchZeroPayload", "passed");
@@ -7311,7 +7314,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(stagedData, requiredMod,
 						syncedMods->archives.at(requiredMod).sha256));
 					ASSERT_FALSE(std::filesystem::exists(stagedData / "Mods" / requiredMod));
-					RecordProperty("windowsMatchHostLossAfterResult", "passed");
+					RecordProperty(interruptActiveMatch ? "windowsMatchHostLossDuringTurn"
+						: "windowsMatchHostLossAfterResult", "passed");
 				}
 #endif
 			}
