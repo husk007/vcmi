@@ -7868,19 +7868,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
 		bool cancelledInstalledProfile = false;
-		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT };
-		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT})
+		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT, FULL_ROOM };
+		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT, PreviewFailure::FULL_ROOM})
 		{
 			const bool silentPreview = failure == PreviewFailure::TIMEOUT;
 			const bool cancelPreview = failure == PreviewFailure::CANCEL;
 			const char * suspendedHost = silentPreview ? silentHostForPreview : (cancelPreview ? cancelHostForPreview : nullptr);
 			const bool changedContent = failure == PreviewFailure::CONTENT_MISMATCH;
+			const bool fullRoom = failure == PreviewFailure::FULL_ROOM;
 			// Change only the synthetic CI mod in a disposable, isolated profile.
 			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost)
-				|| (changedContent && std::string(requiredMod) != "lan-ci-fixture"))
+				|| (changedContent && std::string(requiredMod) != "lan-ci-fixture")
+				|| (fullRoom && !freshInstalledJoin))
 				continue;
 			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-"
-				: (changedContent ? "changed-content-" : "rejected-"));
+				: (changedContent ? "changed-content-" : (fullRoom ? "full-room-" : "rejected-")));
 			// In match mode both the stale offer and cancellation must recover
 			// the same installed-only profile that subsequently joins and plays.
 			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview);
@@ -7926,7 +7928,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const std::string rejectedName = reuseInstalledProfile ? guiGuestName
 				: (silentPreview ? "LAN GUI silent preview guest"
 					: (cancelPreview ? "LAN GUI cancelled preview guest"
-						: (changedContent ? "LAN GUI different content guest" : "LAN GUI stale offer guest")));
+						: (changedContent ? "LAN GUI different content guest"
+							: (fullRoom ? "LAN GUI full room guest" : "LAN GUI stale offer guest"))));
 			LanModSessionState::setRejoinTarget(rejectedStaged,
 				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
@@ -7935,6 +7938,65 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedOriginalBytes));
 			ASSERT_TRUE(LanModRecoveryJournal::persist(rejectedSettings, rejectedOriginalBytes));
 			ASSERT_TRUE(AtomicModSettings::replace(rejectedSettings, rejectedStaged.toCompactString()));
+
+			const auto payloadBeforeRejectedRejoin = hostPayloadBytes();
+			JoinGuest seatHolder;
+			const auto releaseSeats = vstd::makeScopeGuard([&]()
+			{
+				if(seatHolder.connection && !seatHolder.disconnected)
+				{
+					seatHolder.connection->close();
+					network->getContext().restart();
+					network->getContext().run_for(std::chrono::milliseconds(500));
+				}
+			});
+			if(fullRoom)
+			{
+				// The approved mod list stays unchanged while the last seats are taken.
+				const char * mapResource = std::getenv("VCMI_LAN_TEST_START_MAP");
+				ASSERT_NE(mapResource, nullptr);
+				auto capacityMap = std::make_shared<CMapInfo>();
+				ASSERT_NO_THROW(capacityMap->mapInit(mapResource));
+				ASSERT_GE(capacityMap->amountOfHumanControllablePlayers, 3U);
+				LobbySetMap selectCapacityMap;
+				selectCapacityMap.mapInfo = capacityMap;
+				host.peer->sendPack(selectCapacityMap);
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(500));
+
+				PreviewGuest openRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(openRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_TRUE(openRoom.error.empty()) << openRoom.error;
+				const auto * open = dynamic_cast<LobbyModSyncPreview *>(openRoom.response.get());
+				ASSERT_NE(open, nullptr);
+				ASSERT_EQ(open->humanPlayerSlots, capacityMap->amountOfHumanControllablePlayers);
+				ASSERT_EQ(open->participantNames.size(), 1U);
+				ASSERT_TRUE(open->acceptingPlayers);
+				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(open->mods, open->archives), approvedFingerprint);
+				openRoom.connection->close();
+
+				seatHolder.uuid = "00000000-0000-4000-8000-000000000098";
+				seatHolder.playerName = "LAN rejoin temporary capacity holder";
+				for(std::size_t seat = 2; seat < open->humanPlayerSlots; ++seat)
+					seatHolder.additionalPlayerNames.push_back("LAN rejoin temporary seat " + std::to_string(seat));
+				network->getContext().restart();
+				network->connectToRemote(seatHolder, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(seatHolder.joined) << seatHolder.error;
+
+				PreviewGuest occupiedRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(occupiedRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_TRUE(occupiedRoom.error.empty()) << occupiedRoom.error;
+				const auto * occupied = dynamic_cast<LobbyModSyncPreview *>(occupiedRoom.response.get());
+				ASSERT_NE(occupied, nullptr);
+				ASSERT_EQ(occupied->getJoinAvailability(1), LobbyModSyncPreview::JoinAvailability::FULL);
+				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(occupied->mods, occupied->archives), approvedFingerprint);
+				occupiedRoom.connection->close();
+			}
 
 			pid_t silentPreviewPid = -1;
 			if(suspendedHost)
@@ -8080,9 +8142,32 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				const std::string after((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 				EXPECT_EQ(after, changedDefinition) << "Recovery must not overwrite the privately installed mod";
 			}
+			ASSERT_EQ(hostPayloadBytes(), payloadBeforeRejectedRejoin);
+			if(fullRoom)
+			{
+				ASSERT_NE(rejectedOutput.find("LAN automatic rejoin rejected: room status full"), std::string::npos);
+				seatHolder.connection->close();
+				bool seatsReleased = false;
+				const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while(!seatsReleased && std::chrono::steady_clock::now() < releaseDeadline)
+				{
+					PreviewGuest reopened(true);
+					network->getContext().restart();
+					network->connectToRemote(reopened, hostAddress, static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(reopened.error.empty()) << reopened.error;
+					const auto * room = dynamic_cast<LobbyModSyncPreview *>(reopened.response.get());
+					ASSERT_NE(room, nullptr);
+					seatsReleased = room->participantNames.size() == 1
+						&& room->getJoinAvailability(1) == LobbyModSyncPreview::JoinAvailability::OPEN;
+					reopened.connection->close();
+				}
+				ASSERT_TRUE(seatsReleased);
+			}
 			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload"
 				: (cancelPreview ? "guiCancelledPreviewPersonalReload"
-					: (changedContent ? "guiChangedGameplayContentPersonalReload" : "guiRejectedOfferPersonalReload")), "passed");
+					: (changedContent ? "guiChangedGameplayContentPersonalReload"
+						: (fullRoom ? "guiFullRoomRejoinPersonalReload" : "guiRejectedOfferPersonalReload"))), "passed");
 		}
 
 		ASSERT_NE(hostLog, nullptr);

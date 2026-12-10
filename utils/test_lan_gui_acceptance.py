@@ -257,6 +257,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report), {"guiChangedGameplayContentPersonalReload"})
         write_report(required - {"guiInactiveContentMismatchBeforeRelaunch"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiInactiveContentMismatchBeforeRelaunch"})
+        write_report(required - {"guiFullRoomRejoinPersonalReload"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiFullRoomRejoinPersonalReload"})
         write_report(required)
         self.assertFalse(missing_gui_match_evidence(report))
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
@@ -269,7 +271,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiInstalledOnlyChangedOfferPreservedProfile", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
                           "guiChangedGameplayContentPersonalReload",
-                          "guiInactiveContentMismatchBeforeRelaunch"})
+                          "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
                                           "guiNoArchivePayloadDuringMatch"}

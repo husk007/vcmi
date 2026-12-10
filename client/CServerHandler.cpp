@@ -2238,6 +2238,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				: room->joinIfCompatible());
 			if(!joinStarted)
 			{
+				if(unchangedHostMods && canPreviewLocalPreparation && roomDescription.statusID != "open")
+					logNetwork->info("LAN automatic rejoin rejected: room status %s", roomDescription.statusID);
 				// An installed mod can have the correct version but different loaded
 				// gameplay settings. Report this separately from a changed host offer.
 				if(unchangedHostMods && canPreviewLocalPreparation)
