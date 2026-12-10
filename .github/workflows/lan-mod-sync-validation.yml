@@ -538,7 +538,7 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
+          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")

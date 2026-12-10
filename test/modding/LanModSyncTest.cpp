@@ -60,6 +60,7 @@
 #include "../../lib/modding/ModManager.h"
 #include "../../lib/modding/ModVerificationInfo.h"
 #include "../../lib/modding/CModHandler.h"
+#include "../../lib/modding/ContentTypeHandler.h"
 #include "../../lib/modding/ModDescription.h"
 #include "../../lib/modding/ModScope.h"
 #include "../../lib/GameLibrary.h"
@@ -5485,10 +5486,46 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// An otherwise identical offer with different gameplay content must not
 	// authorize registration, even when the version and archive digests match.
 	auto differentContent = syncedMods->mods;
-	const auto fingerprintedMod = std::find_if(differentContent.begin(), differentContent.end(),
-		[](const auto & entry){ return entry.second.checksum != 0; });
-	ASSERT_NE(fingerprintedMod, differentContent.end());
-	fingerprintedMod->second.checksum = fingerprintedMod->second.checksum == 1u ? 2u : 1u;
+	bool changedResolverRules = false;
+#if defined(__linux__) && !defined(VCMI_MOBILE)
+	if(requiredMod && secondMod && std::string(requiredMod) == "lan-ci-fixture"
+		&& std::string(secondMod) == "lan-ci-extra" && !std::getenv("VCMI_LAN_TEST_GUI_CLIENT"))
+	{
+		// The independent CI host loads the same inline-only fixture as the
+		// disabled local mod. Compare the actual TCP checksum before changing
+		// a resolver rule in the guest's candidate configuration.
+		const auto & localMod = LIBRARY->modh->getModInfo(requiredMod);
+		const auto contentTypes = LIBRARY->modh->content->getContentTypeNames();
+		ASSERT_FALSE(contentTypes.empty());
+		JsonNode definitions;
+		for(const auto & type : contentTypes)
+		{
+			ASSERT_FALSE(localMod.getLocalConfig()[type].isVector()) << type;
+			definitions[type] = localMod.getLocalConfig()[type];
+		}
+		auto required = differentContent.find(requiredMod);
+		ASSERT_NE(required, differentContent.end());
+		ASSERT_EQ(localMod.getVersion(), required->second.version);
+		const auto originalChecksum = CModHandler::calculateLanGameplayChecksum(definitions, contentTypes, localMod);
+		ASSERT_EQ(originalChecksum, required->second.checksum) << "Host must advertise the loaded fixture checksum";
+		ASSERT_FALSE(localMod.getSoftDependencies().contains(secondMod));
+		JsonNode changedConfig = localMod.getLocalConfig();
+		changedConfig["softDepends"].Vector().emplace_back(secondMod);
+		const ModDescription changedMod(requiredMod, changedConfig, JsonNode());
+		ASSERT_EQ(changedMod.getVersion(), localMod.getVersion());
+		const auto changedChecksum = CModHandler::calculateLanGameplayChecksum(definitions, contentTypes, changedMod);
+		ASSERT_NE(changedChecksum, originalChecksum);
+		required->second.checksum = changedChecksum;
+		changedResolverRules = true;
+	}
+#endif
+	if(!changedResolverRules)
+	{
+		const auto fingerprintedMod = std::find_if(differentContent.begin(), differentContent.end(),
+			[](const auto & entry){ return entry.second.checksum != 0; });
+		ASSERT_NE(fingerprintedMod, differentContent.end());
+		fingerprintedMod->second.checksum = fingerprintedMod->second.checksum == 1u ? 2u : 1u;
+	}
 	const auto differentFingerprint = ModVerificationInfo::fingerprintLanHostOffer(differentContent, syncedMods->archives);
 	ASSERT_NE(differentFingerprint, approvedJoinFingerprint);
 	JoinGuest changedContentGuest;
@@ -5502,6 +5539,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	ASSERT_FALSE(changedContentGuest.joined);
 	EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), changedContentGuest.playerName), 0);
 	RecordProperty("changedGameplayChecksumRegistrationRejected", "passed");
+	if(changedResolverRules)
+		RecordProperty("liveResolverRulesChecksumRegistrationRejected", "passed");
 
 	guest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix) + approvedJoinFingerprint + ":" + guest.uuid;
 	network->getContext().restart();
