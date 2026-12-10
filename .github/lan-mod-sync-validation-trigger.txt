@@ -1,1 +1,1 @@
-Linux checkpoint: fix the cancelled-read listener lifetime in the live stale-registration regression after the segmentation fault in #48621377118; retain all stale rejection, fresh preview, zero-payload and restoration assertions. Parent 92e2ce7240e00da269a7a3193ad979556b145bb2.
+Linux checkpoint: validate fresh negotiated direct join with unchanged gameplay and withdrawn archive, preserving the selected preparation; prior #48634035961 passed 120 LAN tests after the stale-registration listener fix. Parent 3fbc68ca646a679a5dc2d67b36f1e3a6d56190aa.

@@ -936,7 +936,7 @@ void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)
 		GAME->server().startLobbyPreview(addr, port, [addr, port]()
 		{
 			GAME->server().connectToServer(addr, port);
-		}, supportsLanPreview, autoJoinAfterRelaunch, approvedHostModsSha256, false, false, installedOnlyApproval);
+		}, supportsLanPreview, autoJoinAfterRelaunch, approvedHostModsSha256, false, std::nullopt, installedOnlyApproval);
 	}
 }
 

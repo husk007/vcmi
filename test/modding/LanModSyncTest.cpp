@@ -8211,8 +8211,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 
 		// A compatible personal preset needs no relaunch. Withdraw a published
-		// archive after this client's preview, so real registration rejects the
-		// old offer. The recovery dialog must re-query instead of auto-registering.
+		// archive after this client's preview: Join must refresh the full offer
+		// and register without further approval or archive transfer.
 		if(freshInstalledJoin && !freshDownloadMatch)
 		{
 			const auto directConfig = sandbox / "direct-config";
@@ -8432,16 +8432,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", 0));
 			fs::rename(liveShare, withdrawn);
 			ASSERT_TRUE(sendEnter());
-			ASSERT_TRUE(waitForMarker("LAN registration preview refresh offered", 0));
-			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
-			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
-			fs::rename(withdrawn, liveShare);
-			const auto oldLogSize = readDirectLog().size();
-			ASSERT_TRUE(sendEnter());
-			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", oldLogSize));
-			// Refresh must display the new offer, not silently register.
-			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
-			ASSERT_TRUE(sendEnter());
+			ASSERT_TRUE(waitForMarker("LAN direct join confirmed by fresh lobby preview", 0));
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 			while(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName) == 0
 				&& std::chrono::steady_clock::now() < deadline)
@@ -8451,6 +8442,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 1);
 			ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+			ASSERT_EQ(readDirectLog().find("LAN registration preview refresh offered"), std::string::npos);
+			fs::rename(withdrawn, liveShare);
 			std::ifstream input(directSettings, std::ios::binary);
 			const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 			ASSERT_FALSE(bytes.empty());
@@ -8478,7 +8471,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				afterCrash.connection->close();
 			}
 			ASSERT_TRUE(seatReleased);
-			RecordProperty("guiRegistrationRefreshRejoin", "passed");
+			RecordProperty("guiDirectArchiveWithdrawalZeroPayload", "passed");
 		}
 
 		// The mixed GUI guest has an unrelated personal gameplay root and submod.
