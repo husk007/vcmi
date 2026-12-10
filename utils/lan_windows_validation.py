@@ -214,6 +214,7 @@ def run(args):
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
             required_properties = ["windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
                                    "windowsRepeatCacheMountZeroPayload", "windowsRepeatCacheRegisteredZeroPayload",
+                                   "windowsMixedInstalledCachedRecoveryZeroPayload",
                                    "installedOnlyMatchZeroPayload",
                                    "installedOnlyLiveOfferChangedDuringRelaunch"]
             if args.active_loss:

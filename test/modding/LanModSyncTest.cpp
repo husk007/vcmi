@@ -3526,7 +3526,8 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 #if !defined(VCMI_MOBILE)
 static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {}, bool repeat = false,
 	const LanRejoinTarget * liveTarget = nullptr,
-	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {})
+	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {},
+	const ModArchiveManifest & hostArchives = {})
 {
 	ASSERT_EQ(liveTarget != nullptr, static_cast<bool>(verifyStagedJoin));
 	// Exercise the linked desktop executable, not a simulated ModManager.
@@ -3564,13 +3565,36 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 		return content.find(needle) != std::string::npos;
 	};
 	std::optional<std::string> stagedDigest;
+	std::optional<LanModPackageStage::CachedHostPreparation> mixedPlan;
+	std::map<fs::path, std::string> installedDigests;
+	std::optional<fs::path> secondCachedArchive;
 	if(staged)
 	{
 		ASSERT_FALSE(downloadedDigest.empty());
 		ASSERT_FALSE(fs::exists(userData / "Mods" / requiredMod));
 		stagedDigest = downloadedDigest;
 		ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, requiredMod, *stagedDigest));
-		ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(userData, requiredMod, *stagedDigest));
+		ASSERT_TRUE(hostArchives.contains(requiredMod));
+		ASSERT_EQ(hostArchives.at(requiredMod).sha256, *stagedDigest);
+		ASSERT_TRUE(hostArchives.contains("lan-ci-extra"));
+		secondCachedArchive = LanModArchiveCache::findVerifiedArchive(userData, "lan-ci-extra", hostArchives.at("lan-ci-extra").sha256);
+		const auto installedRoot = userData / "Mods" / "lan-ci-extra";
+		for(const auto & file : {installedRoot / "mod.json", installedRoot / "Mods" / "units" / "mod.json",
+			installedRoot / "assets" / "payload.bin"})
+		{
+			const auto digest = ModArchiveDigest::sha256File(file);
+			ASSERT_TRUE(digest) << file;
+			installedDigests.emplace(file, *digest);
+		}
+		const ModListVerificationStatus statuses = {{requiredMod, ModVerificationStatus::NOT_INSTALLED},
+			{"lan-ci-extra", ModVerificationStatus::DISABLED}, {"lan-ci-extra.units", ModVerificationStatus::DISABLED}};
+		mixedPlan = LanModPackageStage::prepareCachedHostPlan(statuses, hostArchives,
+			{"lan-ci-extra", "lan-ci-extra.units"}, userData);
+		ASSERT_TRUE(mixedPlan);
+		const ModArchiveHashes expectedStaged = {{requiredMod, *stagedDigest}};
+		ASSERT_EQ(mixedPlan->staged, expectedStaged);
+		ASSERT_TRUE(mixedPlan->plan.activate.contains("lan-ci-extra"));
+		ASSERT_TRUE(mixedPlan->plan.activate.contains("lan-ci-extra.units"));
 	}
 #else
 	ASSERT_FALSE(staged);
@@ -3624,7 +3648,7 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 	installedOnly.activate.insert(requiredMod);
 	#ifdef _WIN32
 	if(staged)
-		LanModSessionState::applyStagedPlan(session, installedOnly, {{requiredMod, *stagedDigest}});
+		LanModSessionState::applyStagedPlan(session, mixedPlan->plan, mixedPlan->staged);
 	else
 #endif
 		LanModSessionState::applyInstalledOnlyPlan(session, installedOnly);
@@ -3743,7 +3767,11 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 #ifdef _WIN32
 							&& fs::is_regular_file(LanModRecoveryJournal::pathForSettings(modSettings))
 							&& (!staged || (logContains(processLog, std::string("Mounted verified LAN host mod: ") + requiredMod)
-								&& logContains(processLog, "Mod filesystems:")))
+								&& logContains(processLog, "Mod filesystems:")
+								&& !logContains(processLog, "Mounted verified LAN host mod: lan-ci-extra")
+								&& std::find(temporary.Vector().begin(), temporary.Vector().end(), JsonNode("lan-ci-extra")) != temporary.Vector().end()
+								&& current["presets"][LanModSessionState::temporaryPresetName()]["settings"]["lan-ci-extra"]["units"].Bool()
+								&& current["presets"]["alternate"].toCompactString() == original["presets"]["alternate"].toCompactString()))
 #endif
 							)
 							return true;
@@ -3847,6 +3875,9 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 		EXPECT_FALSE(logContains(processLog, std::string("Mounted verified LAN host mod: ") + requiredMod));
 		EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, requiredMod, *stagedDigest));
 		EXPECT_FALSE(fs::exists(userData / "Mods" / requiredMod));
+		EXPECT_EQ(LanModArchiveCache::findVerifiedArchive(userData, "lan-ci-extra", hostArchives.at("lan-ci-extra").sha256), secondCachedArchive);
+		for(const auto & [file, digest] : installedDigests)
+			EXPECT_EQ(ModArchiveDigest::sha256File(file), std::optional<std::string>(digest)) << file;
 	}
 #endif
 }
@@ -6046,7 +6077,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		if(stagedConfig)
 		{
 			// Mount the archive in the exact profile that received the live TCP chunks.
-			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(true, archive.sha256));
+			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(true, archive.sha256, false, nullptr, {}, syncedMods->archives));
 			const auto afterRecovery = ModVerificationInfo::buildSyncPlanFromPersistentCache(
 				missing, expected, guestDataPaths.front());
 			EXPECT_TRUE(afterRecovery.downloadOrUpdate.empty());
@@ -6129,7 +6160,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				registered = true;
 			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(
-				true, repeatLobby->archives.at(requiredMod).sha256, true, &repeatTarget, verifyRepeatJoin));
+				true, repeatLobby->archives.at(requiredMod).sha256, true, &repeatTarget, verifyRepeatJoin, repeatLobby->archives));
 			ASSERT_TRUE(registered);
 			RecordProperty("windowsRepeatCacheMountRecovery", "passed");
 			network->getContext().restart();
@@ -6141,6 +6172,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					RecordProperty("windowsRepeatCacheMountZeroPayload", "passed");
 					RecordProperty("windowsRepeatCacheRegisteredZeroPayload", "passed");
+					RecordProperty("windowsMixedInstalledCachedRecoveryZeroPayload", "passed");
 				}
 			}
 		}
