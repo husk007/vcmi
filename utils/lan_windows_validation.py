@@ -213,7 +213,8 @@ def run(args):
             live_host_test = next(case for case in result.iter("testcase")
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
             required_properties = ["windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
-                                   "windowsRepeatCacheMountZeroPayload", "installedOnlyMatchZeroPayload",
+                                   "windowsRepeatCacheMountZeroPayload", "windowsRepeatCacheRegisteredZeroPayload",
+                                   "installedOnlyMatchZeroPayload",
                                    "installedOnlyLiveOfferChangedDuringRelaunch"]
             if args.active_loss:
                 required_properties.append("windowsMatchHostLossDuringTurn")

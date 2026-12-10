@@ -3524,8 +3524,11 @@ TEST(LanModSyncTest, SuccessfulDesktopRelaunchPreservesMarkerForReplacement)
 
 
 #if !defined(VCMI_MOBILE)
-static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {}, bool repeat = false)
+static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string & downloadedDigest = {}, bool repeat = false,
+	const LanRejoinTarget * liveTarget = nullptr,
+	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {})
 {
+	ASSERT_EQ(liveTarget != nullptr, static_cast<bool>(verifyStagedJoin));
 	// Exercise the linked desktop executable, not a simulated ModManager.
 	// Use only the tiny redistributable test mod created by the CI workflow.
 	const char * requiredMod = std::getenv("VCMI_LAN_TEST_REQUIRED_MOD");
@@ -3626,8 +3629,12 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 #endif
 		LanModSessionState::applyInstalledOnlyPlan(session, installedOnly);
 #ifdef _WIN32
-	// This process test must not register with the independent integration host.
-	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 1, true, {"Guest"}, false});
+	// Headless startup mounts the archive; the optional live fixture then
+	// registers a peer using the target persisted by that startup.
+	if(liveTarget)
+		LanModSessionState::setRejoinTarget(session, *liveTarget);
+	else
+		LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 1, true, {"Guest"}, false});
 #else
 	LanModSessionState::setRejoinTarget(session, {"127.0.0.1", 3030, true, {"Guest"}, false});
 #endif
@@ -3797,6 +3804,23 @@ static void verifyDesktopClientRecoveryAfterCrash(bool staged, const std::string
 		fs::rename(processLog, controlledLog);
 	}
 #endif
+
+	if(liveTarget)
+	{
+		std::ifstream input(modSettings, std::ios::binary);
+		ASSERT_TRUE(input.good());
+		const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+		const JsonNode persisted(bytes.data(), bytes.size(), "Controlled desktop LAN settings");
+		const auto target = LanModSessionState::getRejoinTarget(persisted);
+		ASSERT_TRUE(target.has_value());
+		ASSERT_EQ(target->hostname, liveTarget->hostname);
+		ASSERT_EQ(target->port, liveTarget->port);
+		ASSERT_EQ(target->previewCapability, liveTarget->previewCapability);
+		ASSERT_EQ(target->playerNames, liveTarget->playerNames);
+		ASSERT_EQ(target->loadGame, liveTarget->loadGame);
+		ASSERT_EQ(target->approvedHostModsSha256, liveTarget->approvedHostModsSha256);
+		ASSERT_NO_FATAL_FAILURE(verifyStagedJoin(*target));
+	}
 
 	// A fresh client without a one-shot token must recover the exact personal
 	// preset after the first client is forcibly terminated.
@@ -6058,17 +6082,66 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(repeatedPlan.reuseCachedArchive.contains(requiredMod));
 			repeatPreview.connection->close();
 
-			// No archive chunk is requested between the first recovery and this second launch.
+			// Register with the real host using the endpoint and approved offer
+			// read back from the Windows client's controlled startup settings.
+			const LanRejoinTarget repeatTarget{hostAddress, static_cast<std::uint16_t>(port), true,
+				{"LAN recovered Windows cache guest"}, false, approvedJoinFingerprint};
+			ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(
+				guestDataPaths.front(), repeatTarget.approvedHostModsSha256));
+			bool registered = false;
+			const auto verifyRepeatJoin = [&](const LanRejoinTarget & target)
+			{
+				ASSERT_TRUE(target.previewCapability);
+				ASSERT_EQ(target.playerNames.size(), 1U);
+				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(
+					guestDataPaths.front(), target.approvedHostModsSha256));
+				PreviewGuest preview(target.previewCapability);
+				network->getContext().restart();
+				network->connectToRemote(preview, target.hostname, target.port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(preview.error.empty()) << preview.error;
+				const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+				ASSERT_NE(room, nullptr);
+				ASSERT_TRUE(room->acceptingPlayers);
+				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(room->mods, room->archives),
+					target.approvedHostModsSha256);
+				const auto local = ModVerificationInfo::inspectHostArchiveAvailability(
+					missing, room->archives, guestDataPaths.front());
+				ASSERT_EQ(local.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(local, room->archives), 0U);
+				preview.connection->close();
+
+				JoinGuest cachedGuest;
+				cachedGuest.playerName = target.playerNames.front();
+				cachedGuest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ target.approvedHostModsSha256 + ":00000000-0000-4000-8000-000000000025";
+				network->getContext().restart();
+				network->connectToRemote(cachedGuest, target.hostname, target.port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(cachedGuest.joined) << cachedGuest.error;
+				ASSERT_EQ(cachedGuest.assignedHostId, originalHostId);
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(),
+					cachedGuest.playerName), 1);
+				cachedGuest.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+				ASSERT_TRUE(cachedGuest.disconnected);
+				registered = true;
+			};
 			ASSERT_NO_FATAL_FAILURE(verifyDesktopClientRecoveryAfterCrash(
-				true, repeatLobby->archives.at(requiredMod).sha256, true));
+				true, repeatLobby->archives.at(requiredMod).sha256, true, &repeatTarget, verifyRepeatJoin));
+			ASSERT_TRUE(registered);
 			RecordProperty("windowsRepeatCacheMountRecovery", "passed");
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(250));
 			if(repeatPayload)
 			{
-				ASSERT_EQ(hostPayloadBytes(), *repeatPayload) << "Windows repeat cache mount retransmitted archive bytes";
+				ASSERT_EQ(hostPayloadBytes(), *repeatPayload) << "Windows repeat cache mount or registration retransmitted archive bytes";
 				if(!HasFailure())
+				{
 					RecordProperty("windowsRepeatCacheMountZeroPayload", "passed");
+					RecordProperty("windowsRepeatCacheRegisteredZeroPayload", "passed");
+				}
 			}
 		}
 #elif defined(__linux__) && !defined(VCMI_MOBILE)

@@ -1,1 +1,1 @@
-Validate Windows production server termination after the authoritative match result: require both guest TCP disconnect callbacks, exact installed-only preset restoration, unchanged verified cache and zero extra payload. Previous verified Windows checkpoint 6bd7ac8d5cc6eb6151dab57a70ce7905a554b654.
+Windows checkpoint: require live repeat-cache registration from the persisted controlled Windows client target, exact preset recovery and zero payload across the registration. Previous verified checkpoint ba0415aba2ed4980b7b1192f1bde227d450bb0d8.
