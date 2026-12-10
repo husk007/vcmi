@@ -212,7 +212,9 @@ def run(args):
                     raise RuntimeError(f"Required Windows integration test did not pass: {required}")
             live_host_test = next(case for case in result.iter("testcase")
                                   if case.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
-            required_properties = ["windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
+            required_properties = ["changedGameplayChecksumRegistrationRejected",
+                                   "liveResolverRulesChecksumRegistrationRejected",
+                                   "windowsTcpMountRecovery", "windowsRepeatCacheMountRecovery",
                                    "windowsRepeatCacheMountZeroPayload", "windowsRepeatCacheRegisteredZeroPayload",
                                    "windowsMixedInstalledCachedRecoveryZeroPayload",
                                    "installedOnlyMatchZeroPayload",

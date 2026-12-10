@@ -5487,7 +5487,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	// authorize registration, even when the version and archive digests match.
 	auto differentContent = syncedMods->mods;
 	bool changedResolverRules = false;
-#if defined(__linux__) && !defined(VCMI_MOBILE)
+#if (defined(__linux__) || defined(_WIN32)) && !defined(VCMI_MOBILE)
 	if(requiredMod && secondMod && std::string(requiredMod) == "lan-ci-fixture"
 		&& std::string(secondMod) == "lan-ci-extra" && !std::getenv("VCMI_LAN_TEST_GUI_CLIENT"))
 	{
