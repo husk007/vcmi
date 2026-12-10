@@ -636,12 +636,11 @@ def verify_installed_only_guest(data: Path, config: Path, baseline: Path,
                 host_result / "client.log", guest_result / "client.log")}
 
 
-def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
-    """Check restoration and the actual content-addressed cache after a real match."""
+def verify_manual_guest_content(data: Path, baseline: Path, expected_digest: str) -> dict:
+    """Check the original installed files and verified cache, including during a match."""
     expected_digest = expected_digest.lower()
     if len(expected_digest) != 64 or any(c not in "0123456789abcdef" for c in expected_digest):
         raise ValueError("expected SHA-256 must be the host's 64-character lan-ci-extra digest")
-    verify_restored_guest_preset(config, baseline)
     inventory = baseline.parent / "original-installed-mods.json"
     if not inventory.is_file():
         raise ValueError("use a new manual guest profile with an original installed-mod inventory")
@@ -663,8 +662,14 @@ def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_diges
     if actual_digest != expected_digest:
         raise ValueError("cached host archive SHA-256 does not match")
     metadata = archive.stat()
-    return {"preset_restored": True, "sha256": actual_digest, "bytes": metadata.st_size,
+    return {"sha256": actual_digest, "bytes": metadata.st_size,
             "cache_mtime_ns": metadata.st_mtime_ns, "archive": str(archive)}
+
+
+def verify_manual_guest(data: Path, config: Path, baseline: Path, expected_digest: str) -> dict:
+    """Check restoration and the actual content-addressed cache after a real match."""
+    verify_restored_guest_preset(config, baseline)
+    return dict(verify_manual_guest_content(data, baseline, expected_digest), preset_restored=True)
 
 
 def capture_manual_guest_round(data: Path, config: Path, baseline: Path,
@@ -765,6 +770,11 @@ def begin_desktop_round(workspace: Path, role: str, round_name: str):
     folder = workspace / "desktop-evidence" / round_name
     if round_name == "repeat" and not (folder.parent / "first" / "result" / "client.log").is_file():
         raise ValueError("capture the first desktop result before launching the repeat round")
+    if round_name == "loss":
+        if not (folder.parent / "repeat" / "result" / "client.log").is_file():
+            raise ValueError("complete the repeat desktop match before the interruption round")
+        if role == "guest" and not (folder.parent / "repeat" / "restored.log").is_file():
+            raise ValueError("capture the repeat guest restoration before the interruption round")
     if folder.exists():
         raise ValueError(f"desktop round already started: {folder}; keep its evidence or use a new profile")
     before = {name: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
@@ -799,22 +809,28 @@ def native_publication_evidence(workspace: Path, round_name: str, server_log: st
     return evidence
 
 
-def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
-    """Capture live result and host transfer logs before a normal client relaunch."""
-    folder = workspace / "desktop-evidence" / round_name
-    started = json.loads((folder / "started.json").read_text(encoding="utf-8"))
+def read_desktop_round_logs(workspace: Path, role: str, round_name: str) -> dict:
+    started = json.loads((workspace / "desktop-evidence" / round_name / "started.json").read_text(encoding="utf-8"))
     logs = desktop_round_logs(workspace, role)
     if started.get("role") != role or set(started["before"]) != set(logs):
         raise ValueError("desktop round does not match the launched role")
-    destination = folder / "result"
-    if destination.exists():
-        raise ValueError(f"desktop result already captured: {destination}")
     snapshots = {}
     for name, path in logs.items():
         content = path.read_bytes()
         if hashlib.sha256(content).hexdigest() == started["before"][name]:
             raise ValueError(f"desktop log is unchanged since round launch: {path}")
         snapshots[name] = content
+    return snapshots
+
+
+def capture_desktop_result(workspace: Path, role: str, round_name: str) -> dict:
+    """Capture live result and host transfer logs before a normal client relaunch."""
+    folder = workspace / "desktop-evidence" / round_name
+    destination = folder / "result"
+    if destination.exists():
+        raise ValueError(f"desktop result already captured: {destination}")
+    logs = desktop_round_logs(workspace, role)
+    snapshots = read_desktop_round_logs(workspace, role, round_name)
     match = read_client_match(snapshots["client"].decode("utf-8", errors="replace"), logs["client"])
     if role == "guest":
         # The result screen alone does not prove that the host's required
@@ -889,6 +905,82 @@ def verify_captured_desktop_rounds(host_evidence: Path, guest_evidence: Path,
         if first != repeat or first.get("lan-ci-extra") != {"sha256": digest, "bytes": archive_bytes}:
             raise ValueError("native host archive evidence does not match the guest cache")
         evidence["native_host_publication_verified"] = True
+    return evidence
+
+
+def desktop_unfinished_player(content: str) -> str:
+    humans = re.findall(r"Player ([^\r\n]+?) will be lead by human\b", content)
+    if len(humans) != 1 or "Scenario result screen opened:" in content:
+        raise ValueError("capture an unfinished desktop match with one human player")
+    return humans[0]
+
+
+def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, phase: str,
+                         *, expected_digest=None, host_evidence=None) -> dict:
+    """Capture a separate-device cached match before loss and the guest after restoration."""
+    workspace = baseline.parent
+    folder = workspace / "desktop-evidence" / "loss"
+    destination = folder / phase
+    if destination.exists():
+        raise ValueError(f"desktop loss phase already captured: {destination}")
+    if phase == "active":
+        snapshots = read_desktop_round_logs(workspace, role, "loss")
+        content = snapshots["client"].decode("utf-8", errors="replace")
+        evidence = {"role": role, "color": desktop_unfinished_player(content)}
+        if role == "guest":
+            original = json.loads(baseline.read_text(encoding="utf-8"))
+            current = json.loads((config / "vcmi" / "modSettings.json").read_text(encoding="utf-8"))
+            session = current.get("lanSession")
+            active = current["presets"][current["activePreset"]]
+            if (not isinstance(session, dict) or session.get("relaunchToken") is not None
+                    or session.get("originalPresetName") != original["activePreset"]
+                    or current["activePreset"] == original["activePreset"]
+                    or not {"lan-ci-fixture", "lan-ci-extra"} <= set(active["mods"])
+                    or "lan-guest-private" in active["mods"]
+                    or active.get("settings", {}).get("lan-ci-extra", {}).get("units") is not True):
+                raise ValueError("guest must use the temporary host preset during the unfinished match")
+            verify_guest_runtime_mod_loads(desktop_round_logs(workspace, role)["client"],
+                                           personal=False, content=content)
+            cache = verify_manual_guest_content(data, baseline, expected_digest)
+            first = json.loads((workspace / "first-round-evidence.json").read_text(encoding="utf-8"))
+            if first != dict(cache, preset_restored=True):
+                raise ValueError("interruption round did not reuse the original verified cache")
+            evidence.update(temporary_preset_active=True, cache=cache)
+    elif phase == "restored" and role == "guest":
+        active = folder / "active"
+        previous = json.loads((active / "evidence.json").read_text(encoding="utf-8"))
+        host_active = host_evidence / "loss" / "active"
+        host = json.loads((host_active / "evidence.json").read_text(encoding="utf-8"))
+        guest_color = desktop_unfinished_player((active / "client.log").read_text(encoding="utf-8", errors="replace"))
+        host_color = desktop_unfinished_player((host_active / "client.log").read_text(encoding="utf-8", errors="replace"))
+        if (previous.get("role") != "guest" or previous.get("color") != guest_color
+                or host.get("role") != "host" or host.get("color") != host_color or host_color == guest_color):
+            raise ValueError("interruption evidence requires two distinct human clients")
+        verify_guest_runtime_mod_loads(active / "client.log", personal=False)
+        cache = verify_manual_guest_content(data, baseline, expected_digest)
+        if previous.get("cache") != cache or not previous.get("temporary_preset_active"):
+            raise ValueError("guest cache changed since the active interruption checkpoint")
+        if read_host_payload_bytes(host_active / "server.log", cache["sha256"], "lan-ci-extra") != 0:
+            raise ValueError("interruption match transferred archives before host loss")
+        verify_restored_guest_preset(config, baseline)
+        live = desktop_round_logs(workspace, "guest")["client"]
+        snapshots = {"client": live.read_bytes()}
+        verify_guest_runtime_mod_loads(live, personal=True,
+                                       content=snapshots["client"].decode("utf-8", errors="replace"))
+        evidence = {"role": role, "host_color": host_color, "guest_color": guest_color,
+                    "preset_restored": True, "personal_mods_loaded": True,
+                    "installed_mods_unchanged": True, "cache_unchanged": True,
+                    "host_payload_bytes_before_interruption": 0,
+                    "host_loss_requires_operator_confirmation": True}
+    else:
+        raise ValueError("invalid desktop loss capture phase or role")
+    with tempfile.TemporaryDirectory(prefix=".loss-", dir=folder) as temp:
+        staging = Path(temp) / phase
+        staging.mkdir()
+        for name, content in snapshots.items():
+            (staging / (name + ".log")).write_bytes(content)
+        (staging / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+        staging.rename(destination)
     return evidence
 
 
@@ -1712,12 +1804,14 @@ def stage_manual_windows_runtime(binaries: Path, data: Path, config: Path, works
 
 def run_manual(args: argparse.Namespace) -> int:
     capture_round = getattr(args, "capture_desktop_result", None)
+    capture_loss = getattr(args, "capture_desktop_loss", None)
     repeat_host = getattr(args, "repeat_join_host", None)
     installed_only = getattr(args, "installed_only", False)
     native = getattr(args, "native_host_publication", False)
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role,
-        existing_only=args.verify_only or bool(capture_round) or bool(repeat_host),
+        existing_only=args.verify_only or bool(capture_round) or bool(capture_loss) or bool(repeat_host)
+        or getattr(args, "manual_round", None) == "loss",
         fresh_only=bool(args.first_join_host), installed_only=installed_only,
         native_host_publication=native)
     installed_record = baseline.parent / "first-installed-only-evidence.json"
@@ -1734,6 +1828,15 @@ def run_manual(args: argparse.Namespace) -> int:
         first = json.loads(record.read_text(encoding="utf-8"))
         if verify_manual_guest(data, config, baseline, first["sha256"]) != first:
             raise ValueError("first-round guest cache evidence differs before repeat join")
+    if capture_loss:
+        print(json.dumps(capture_desktop_loss(
+            data, config, baseline, args.manual_role, capture_loss,
+            expected_digest=args.expected_sha256, host_evidence=args.desktop_host_evidence), indent=2))
+        if capture_loss == "active":
+            print("Active match captured. Capture the other device before interrupting the host.")
+        else:
+            print("Personal runtime and cache recovered. Independently confirm the host was lost during play.")
+        return 0
     if capture_round:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
         return 0
@@ -1860,9 +1963,14 @@ def run_manual(args: argparse.Namespace) -> int:
     round_name = getattr(args, "manual_round", None)
     if round_name:
         begin_desktop_round(workspace, args.manual_role, round_name)
-        print(f"While the result screen is open, run the same tool in a second terminal "
-              f"with --manual-role {args.manual_role} --workspace and --assets-dir as before, "
-              f"and --capture-desktop-result {round_name} (omit --manual-round).", flush=True)
+        if round_name == "loss":
+            print("During the unfinished match, capture --capture-desktop-loss active on both devices "
+                  "(guest also supplies --expected-sha256). Then interrupt the isolated host and "
+                  "capture --capture-desktop-loss restored on the guest with the copied host evidence.", flush=True)
+        else:
+            print(f"While the result screen is open, run the same tool in a second terminal "
+                  f"with --manual-role {args.manual_role} --workspace and --assets-dir as before, "
+                  f"and --capture-desktop-result {round_name} (omit --manual-round).", flush=True)
     # Use the normal desktop UI and its production restart path, not staged tokens.
     command = [str(client), "--nointro"]
     if args.first_join_host:
@@ -1936,12 +2044,14 @@ def main() -> int:
                         help="TCP port for --repeat-join-host")
     parser.add_argument("--manual-map", type=Path,
                         help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
-    parser.add_argument("--manual-round", choices=("first", "repeat"),
+    parser.add_argument("--manual-round", choices=("first", "repeat", "loss"),
                         help="mark a fresh desktop launch for result and transfer-log capture")
     parser.add_argument("--capture-desktop-result", choices=("first", "repeat"),
                         help="capture live result logs from a marked desktop round before dismissing the screen")
+    parser.add_argument("--capture-desktop-loss", choices=("active", "restored"),
+                        help="capture an unfinished cached third match or the guest after witnessed host loss")
     parser.add_argument("--desktop-host-evidence", type=Path,
-                        help="copied host desktop-evidence directory for final guest --verify-only")
+                        help="copied host desktop-evidence directory for final guest verification")
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
     parser.add_argument("--record-first", action="store_true",
@@ -1991,9 +2101,25 @@ def main() -> int:
                                 or args.prepare_android_fixture):
         parser.error("--match-evidence requires an automated generated-map GUI match")
     if args.native_host_publication and (args.manual_role != "host"
-            or not (args.manual_round or args.capture_desktop_result) or args.verify_only
+            or not (args.manual_round or args.capture_desktop_result or args.capture_desktop_loss) or args.verify_only
             or args.capture_android or args.android_data or args.prepare_android_fixture):
         parser.error("--native-host-publication requires a marked manual host round or result capture")
+    if args.capture_desktop_loss or args.manual_round == "loss":
+        if (not args.manual_role or not args.workspace or args.installed_only
+                or args.capture_android or args.android_data or args.prepare_android_fixture):
+            parser.error("desktop loss requires an existing cached-mode desktop profile")
+        if args.capture_desktop_loss:
+            if (args.manual_round or args.capture_desktop_result or args.verify_only
+                    or args.first_join_host or args.repeat_join_host or args.manual_map or args.record_first):
+                parser.error("desktop loss capture is separate from launch or match-result capture")
+            if args.manual_role == "guest" and not args.expected_sha256:
+                parser.error("desktop guest loss capture requires --expected-sha256")
+            if args.capture_desktop_loss == "restored" and (args.manual_role != "guest" or not args.desktop_host_evidence):
+                parser.error("restored loss capture requires guest and copied --desktop-host-evidence")
+            if args.capture_desktop_loss == "active" and args.desktop_host_evidence:
+                parser.error("active loss capture uses only the local device")
+        elif args.first_join_host or args.repeat_join_host:
+            parser.error("launch the loss round and join using the normal LAN menu")
     if args.installed_only:
         if (args.manual_role != "guest" or args.first_host_log or args.repeat_host_log
                 or args.capture_android or args.android_data or args.prepare_android_fixture):
@@ -2011,7 +2137,7 @@ def main() -> int:
         if args.capture_desktop_result and (args.verify_only or args.first_join_host
                                             or args.repeat_join_host or args.manual_map or args.expected_sha256):
             parser.error("--capture-desktop-result is a separate live result capture")
-        if args.desktop_host_evidence and (args.manual_role != "guest" or not args.verify_only
+        if args.desktop_host_evidence and args.capture_desktop_loss != "restored" and (args.manual_role != "guest" or not args.verify_only
                                            or (args.record_first and not args.installed_only)
                                            or args.first_host_log or args.repeat_host_log):
             parser.error("--desktop-host-evidence requires guest --verify-only without explicit host logs")

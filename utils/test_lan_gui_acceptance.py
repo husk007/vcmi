@@ -20,7 +20,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_native_host_payload, manual_session, verify_manual_guest,
                                       stage_manual_windows_runtime, stage_manual_acceptance_map,
                                       capture_manual_guest_round, begin_desktop_round,
-                                      capture_desktop_result, desktop_round_logs,
+                                      capture_desktop_result, desktop_round_logs, capture_desktop_loss,
                                       capture_desktop_guest_restoration,
                                       verify_captured_desktop_rounds,
                                       verify_manual_host_transfers, verify_manual_client_matches,
@@ -857,6 +857,68 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "runtime mod load mismatch"):
             verify_captured_desktop_rounds(host / "desktop-evidence",
                                            guest / "desktop-evidence", digest, 7)
+
+    def test_desktop_loss_round_requires_active_guest_and_restores_original_cache(self):
+        host = self.base / "loss-host"
+        guest = self.base / "loss-guest"
+        host_data, host_config, host_baseline = manual_session(self.owned, host, "host")
+        data, config, baseline = manual_session(self.owned, guest, "guest")
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        archive = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest() / (digest + ".zip")
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b"fixture")
+        capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+        for workspace, role in ((host, "host"), (guest, "guest")):
+            with self.assertRaisesRegex(ValueError, "complete the repeat"):
+                begin_desktop_round(workspace, role, "loss")
+            result = workspace / "desktop-evidence" / "repeat" / "result"
+            result.mkdir(parents=True)
+            (result / "client.log").write_text("completed repeat")
+            if role == "guest":
+                (result.parent / "restored.log").write_text("personal")
+            begin_desktop_round(workspace, role, "loss")
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        host_logs = desktop_round_logs(host, "host")
+        guest_log = desktop_round_logs(guest, "guest")["client"]
+        host_logs["client"].parent.mkdir(parents=True)
+        guest_log.parent.mkdir(parents=True)
+        host_logs["client"].write_text("Player red will be lead by human\n")
+        host_logs["server"].write_text(offer)
+        guest_log.write_text("Loading mod: OK (lan-ci-fixture)\n"
+                             "Loading mod: OK (lan-ci-extra)\n"
+                             "Loading mod: OK (lan-ci-extra.units)\n"
+                             "Player blue will be lead by human\n")
+        capture_desktop_loss(host_data, host_config, host_baseline, "host", "active")
+        with self.assertRaisesRegex(ValueError, "temporary host preset"):
+            capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest)
+        settings = config / "vcmi" / "modSettings.json"
+        current = json.loads(baseline.read_text())
+        current["lanSession"] = {"originalPresetName": "personal"}
+        current["activePreset"] = "__vcmi_lan_session"
+        current["presets"]["__vcmi_lan_session"] = {
+            "mods": ["vcmi", "lan-ci-fixture", "lan-ci-extra"],
+            "settings": {"lan-ci-extra": {"units": True}}}
+        settings.write_text(json.dumps(current))
+        capture_desktop_loss(data, config, baseline, "guest", "active", expected_digest=digest)
+        with self.assertRaisesRegex(ValueError, "not fully restored"):
+            capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                 expected_digest=digest, host_evidence=host / "desktop-evidence")
+        settings.write_bytes(baseline.read_bytes())
+        guest_log.write_text("Loading mod: OK (lan-guest-private)\n"
+                             "Loading mod: OK (lan-guest-private.units)\n"
+                             "Initialization of VCMI (together):\n")
+        captured_server = host / "desktop-evidence/loss/active/server.log"
+        captured_server.write_text(offer + f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=7\n")
+        with self.assertRaisesRegex(ValueError, "transferred archives"):
+            capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                 expected_digest=digest, host_evidence=host / "desktop-evidence")
+        captured_server.write_text(offer)
+        evidence = capture_desktop_loss(data, config, baseline, "guest", "restored",
+                                        expected_digest=digest, host_evidence=host / "desktop-evidence")
+        self.assertTrue(evidence["preset_restored"])
+        self.assertTrue(evidence["cache_unchanged"])
+        self.assertTrue(evidence["host_loss_requires_operator_confirmation"])
+        self.assertEqual(evidence["host_payload_bytes_before_interruption"], 0)
 
     def test_native_host_gui_rounds_require_publication_and_reuse_original_digests(self):
         workspace = self.base / "native-host"
