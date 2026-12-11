@@ -280,7 +280,6 @@ void CPlayerInterface::yourTurn(QuestionID questionID)
 {
 	logNetwork->info("Human turn received for player %s", playerID.toString());
 	closeAllDialogs();
-	CTutorialWindow::openWindowFirstTime(TutorialMode::TOUCH_ADVENTUREMAP);
 
 	EVENT_HANDLER_CALLED_BY_CLIENT;
 
@@ -318,6 +317,8 @@ void CPlayerInterface::yourTurn(QuestionID questionID)
 		}
 
 	acceptTurn(questionID, hotseatWait);
+	// The tutorial must not occupy the dialog gate while accepting the turn.
+	CTutorialWindow::openWindowFirstTime(TutorialMode::TOUCH_ADVENTUREMAP);
 }
 
 void CPlayerInterface::acceptTurn(QuestionID questionID, bool hotseatWait)

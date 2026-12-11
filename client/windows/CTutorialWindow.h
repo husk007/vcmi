@@ -40,12 +40,12 @@ class CTutorialWindow : public CWindowObject
 
 	int page;
 
-	void exit();
 	void next();
 	void previous();
 	void setContent();
 
 public:
 	CTutorialWindow(const TutorialMode & m);
+	void close() override;
 	static void openWindowFirstTime(const TutorialMode & m);	
 };
