@@ -9722,9 +9722,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_NE(opened, std::string::npos) << "GUI guest must open a new loading screen on retry: " << logDir;
 					const auto completed = output.find("Lobby loading screen received final progress", opened);
 					ASSERT_NE(completed, std::string::npos) << logDir;
+					const auto finished = output.find("LAN guest loading screen finished before gameplay initialization", completed);
+					ASSERT_NE(finished, std::string::npos) << "GUI guest did not finish its loading UI on LobbyStartGame: " << logDir;
 					const auto gameplay = output.find(" will be lead by human");
 					ASSERT_NE(gameplay, std::string::npos) << logDir;
-					ASSERT_LT(completed, gameplay) << "GUI guest must finish the loading screen before entering gameplay: " << logDir;
+					ASSERT_LT(finished, gameplay) << "GUI guest must finish the loading screen before entering gameplay: " << logDir;
 				}
 				ASSERT_EQ(host.observedGuestNames.size(), registrationsBeforeRejectedStart);
 				ASSERT_EQ(hostPayloadBytes(), payloadBeforeRejectedStart);

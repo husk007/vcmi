@@ -224,6 +224,17 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyStartGame(LobbyStartGame & pac
 		handler.cancelLanArchiveDownload();
 		return; // Missing mod must not enter gameplay.
 	}
+
+	// Finish the guest's loading UI before local game initialization can replace it.
+	if(ENGINE && !settings["session"]["headless"].Bool()
+		&& handler.isGuest() && !handler.isServerLocal() && handler.serverMode == EServerMode::LOCAL
+		&& handler.loadMode == ELoadMode::MULTI && !handler.hotseatMode
+		&& ENGINE->windows().topWindow<CLoadingScreen>())
+	{
+		handler.applyPackOnLobbyScreen(pack);
+		logGlobal->info("LAN guest loading screen finished before gameplay initialization");
+		result = false; // The screen visitor has already handled this pack.
+	}
 	handler.setState(EClientState::STARTING);
 	if(handler.si->mode != EStartMode::LOAD_GAME)
 	{
