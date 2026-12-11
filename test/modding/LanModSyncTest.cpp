@@ -7303,6 +7303,49 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(pendingPreview.disconnected);
 			ASSERT_FALSE(pendingArchive.disconnected);
 
+			// A map with a valid header but missing contents passes the lobby
+			// preflight and fails during actual server-side game initialization.
+			auto unavailableMap = std::make_shared<CMapInfo>();
+			ASSERT_NO_THROW(unavailableMap->mapInit(mapResource));
+			unavailableMap->fileURI = "MAPS/LAN-VALIDATION-MISSING-MAP-CONTENT.H3M";
+			LobbySetMap selectUnavailable;
+			selectUnavailable.mapInfo = unavailableMap;
+			host.peer->sendPack(selectUnavailable);
+			const auto hostMessagesBeforeLoadFailure = host.lobbyMessages;
+			const auto resumedMessagesBeforeLoadFailure = resumedConnection.lobbyMessages;
+			const auto concurrentMessagesBeforeLoadFailure = playingConcurrentPlayer.lobbyMessages;
+			LobbyPrepareStartGame prepareUnavailable;
+			host.peer->sendPack(prepareUnavailable);
+			LobbyStartGame startUnavailable;
+			host.peer->sendPack(startUnavailable);
+			const auto failedLoadDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			network->getContext().restart();
+			while((host.lobbyMessages == hostMessagesBeforeLoadFailure
+				|| resumedConnection.lobbyMessages == resumedMessagesBeforeLoadFailure
+				|| playingConcurrentPlayer.lobbyMessages == concurrentMessagesBeforeLoadFailure)
+				&& std::chrono::steady_clock::now() < failedLoadDeadline)
+				network->getContext().run_one_for(std::chrono::milliseconds(100));
+			ASSERT_GT(host.lobbyMessages, hostMessagesBeforeLoadFailure);
+			ASSERT_GT(resumedConnection.lobbyMessages, resumedMessagesBeforeLoadFailure);
+			ASSERT_GT(playingConcurrentPlayer.lobbyMessages, concurrentMessagesBeforeLoadFailure);
+			ASSERT_FALSE(host.receivedInitializedStart);
+			ASSERT_FALSE(resumedConnection.receivedInitializedStart);
+			ASSERT_FALSE(playingConcurrentPlayer.receivedInitializedStart);
+
+			// Restore the real map on the same connection. The server processes
+			// this request after the failed initialization and its progress thread.
+			LobbySetMap restoreSelectedMap;
+			restoreSelectedMap.mapInfo = chosenMap;
+			host.peer->sendPack(restoreSelectedMap);
+			network->getContext().restart();
+			network->getContext().run_for(std::chrono::seconds(2));
+			const auto completeProgress = std::numeric_limits<unsigned char>::max();
+			EXPECT_NE(host.lastLoadProgress, completeProgress);
+			EXPECT_NE(resumedConnection.lastLoadProgress, completeProgress);
+			EXPECT_NE(playingConcurrentPlayer.lastLoadProgress, completeProgress);
+			EXPECT_FALSE(pendingPreview.disconnected);
+			EXPECT_FALSE(pendingArchive.disconnected);
+
 			// A retry must send a fresh prepare and finish loading for every playing peer.
 			const auto hostPreparationsBeforeRetry = host.startPreparations;
 			const auto resumedPreparationsBeforeRetry = resumedConnection.startPreparations;

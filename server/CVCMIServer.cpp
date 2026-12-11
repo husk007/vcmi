@@ -355,20 +355,17 @@ bool CVCMIServer::prepareToStartGame()
 
 		while(!progressTracking.finished())
 		{
-			if(progressTracking.get() != currentProgress)
+			const auto progress = progressTracking.get();
+			if(progress != currentProgress && progress != std::numeric_limits<Load::Type>::max())
 			{
 				//FIXME: UNGUARDED MULTITHREADED ACCESS!!!
-				currentProgress = progressTracking.get();
+				currentProgress = progress;
 				LobbyLoadProgress loadProgress;
 				loadProgress.progress = currentProgress;
 				announcePack(loadProgress);
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
-		//send final progress
-		LobbyLoadProgress loadProgress;
-		loadProgress.progress = std::numeric_limits<Load::Type>::max();
-		announcePack(loadProgress);
 	});
 
 	auto newGH = std::make_shared<CGameHandler>(*this);
@@ -460,6 +457,11 @@ bool CVCMIServer::prepareToStartGame()
 	}
 
 	gh = std::move(newGH);
+
+	// Only a successfully initialized game may complete lobby loading.
+	LobbyLoadProgress loadProgress;
+	loadProgress.progress = std::numeric_limits<Load::Type>::max();
+	announcePack(loadProgress);
 
 	if(lobbyProcessor)
 		lobbyProcessor->sendGameStarted();

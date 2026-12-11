@@ -1,1 +1,1 @@
-Linux checkpoint: validate GUI guest rejection and fresh loading retry without re-registration or archive payload; include latest GUI evidence gates. Parent 59ffb2b0f458f32aca180b9ecd31378ab8272234.
+Linux checkpoint: validate guest loading UI completion before gameplay and a rejected map initialization without false 100% loading progress, followed by a successful retry on the same connections. Parent deb9484be83d3a4b772a24918c946b81a204011b.
