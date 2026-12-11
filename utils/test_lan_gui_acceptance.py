@@ -1360,6 +1360,39 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(baseline["fresh_cache"])
             self.assertTrue(baseline["apk_matches_kit"])
             self.assertEqual(baseline["apk_sha256"], "a" * 64)
+            # Capture the live first match without requiring victory or interrupting either phone.
+            settings_path = guest / "config/modSettings.json"
+            original_first = settings_path.read_text()
+            temporary_first = json.loads(original_first)
+            temporary_first["activePreset"] = "__vcmi_lan_session"
+            temporary_first["presets"]["__vcmi_lan_session"] = {
+                "mods": ["vcmi", "lan-ci-fixture", root],
+                "settings": {root: {"units": True}}}
+            temporary_first["lanSession"] = {"originalPresetName": json.loads(original_first)["activePreset"]}
+            settings_path.write_text(json.dumps(temporary_first))
+            if not installed_only:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(host_archive, cached)
+            host_log.write_text((offer if installed_only else first_payload)
+                                + "Player red will be lead by human\n"
+                                  "Human turn received for player red\n"
+                                  "Human turn accepted for player red\n")
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n"
+                                 "Human turn received for player blue\n")
+            with self.assertRaisesRegex(ValueError, "guest has not accepted"):
+                capture("first-turn")
+            self.assertFalse((workspace / "first-turn").exists())
+            with guest_log.open("a") as log:
+                log.write("Human turn accepted for player blue\n")
+            live = capture("first-turn")
+            self.assertTrue(live["both_clients_accepted_gameplay_turn"])
+            self.assertEqual(live["host_payload_bytes"], 0 if installed_only else size)
+            self.assertTrue(live["temporary_preset_active"])
+            self.assertEqual(settings_path.read_text(), json.dumps(temporary_first))
+            settings_path.write_text(original_first)
+            if not installed_only:
+                cached.unlink()
+                cached.parent.rmdir()
             if installed_only:
                 self.assertTrue(baseline["installed_only"])
                 with self.assertRaisesRegex(ValueError, "match result before restoration"):

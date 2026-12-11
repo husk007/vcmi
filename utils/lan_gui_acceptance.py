@@ -1097,6 +1097,9 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "Android's host runs in the client process: its log is cache/VCMI_Client_log.txt.\n"
         "Capture after each match before restarting the host; restart the host before round two\n"
         "so its log covers only that round. Do not clear the guest cache.\n"
+        "Optional first-turn checkpoint: after the host ends its first turn and the guest\n"
+        "accepts its turn, use --capture-android first-turn before either player wins.\n"
+        "It checks the live temporary preset, archive bytes and both human turn handlers.\n"
         "For full evidence use --capture-android baseline, first-result, first, repeat-result,\n"
         "repeat from a computer connected to both phones. Capture each -result while both\n"
         "result screens are open, before leaving the game and restoring the guest preset.\n"
@@ -1345,14 +1348,15 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     """Collect only generated fixture evidence from two real ADB devices."""
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
-    if phase not in ("baseline", "first-result", "first", "repeat-result", "repeat",
+    if phase not in ("baseline", "first-turn", "first-result", "first", "repeat-result", "repeat",
                      "loss-active", "loss-restored", "crash-active", "crash-restored",
                      "first-loss-active", "first-loss-restored",
                      "first-loss-rejoin-result", "first-loss-rejoin"):
         raise ValueError("invalid Android capture phase")
     initial_path = phase.startswith("first-loss-")
     initial_loss = phase in ("first-loss-active", "first-loss-restored")
-    active_phase = phase in ("loss-active", "crash-active", "first-loss-active")
+    first_turn = phase == "first-turn"
+    active_phase = first_turn or phase in ("loss-active", "crash-active", "first-loss-active")
     restored_phase = phase in ("loss-restored", "crash-restored", "first-loss-restored")
     result_phase = phase.endswith("-result")
     round_name = phase.removesuffix("-result")
@@ -1405,7 +1409,9 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 raise ValueError("capture the recovered guest's match result before restoration")
         elif (workspace / "first-loss-active").exists():
             raise ValueError("continue the first-download loss scenario or start a new baseline")
-        if (active_phase or restored_phase) and not initial_loss and not (workspace / "repeat").is_dir():
+        if first_turn and any((workspace / name).exists() for name in ("first-result", "first", "repeat-result", "repeat")):
+            raise ValueError("capture the first turn before completing the first match")
+        if (active_phase or restored_phase) and not (initial_loss or first_turn) and not (workspace / "repeat").is_dir():
             raise ValueError("complete both normal rounds before the interruption scenario")
         if restored_phase and not (workspace / phase.replace("-restored", "-active")).is_dir():
             raise ValueError("capture the active LAN match before interrupting a peer")
@@ -1628,15 +1634,27 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     content = log.read_text(encoding="utf-8", errors="replace")
                     humans = re.findall(r"Player ([^\r\n]+?) will be lead by human\b", content)
                     if len(humans) != 1 or "Scenario result screen opened:" in content:
+                        if first_turn:
+                            raise ValueError("capture an unfinished first match after both players accept a turn")
                         if initial_loss:
                             raise ValueError("capture an unfinished first match before the interruption")
                         raise ValueError("capture an unfinished third match after restarting the host and guest")
+                    if first_turn:
+                        initialized = content.index(f"Player {humans[0]} will be lead by human")
+                        received = content.find(f"Human turn received for player {humans[0]}", initialized)
+                        accepted = content.find(f"Human turn accepted for player {humans[0]}", received) if received >= 0 else -1
+                        if accepted < 0:
+                            raise ValueError(f"{role} has not accepted its first gameplay turn")
                     colors.append(humans[0])
                 if colors[0] == colors[1]:
-                    raise ValueError("connection-loss match requires distinct human colors")
+                    raise ValueError("active match requires distinct human colors")
                 verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
                 transferred = read_host_payload_bytes(stage / "host.log", digest, root)
-                if initial_loss:
+                if first_turn:
+                    required_bytes = 0 if installed_only else size
+                    if transferred != required_bytes:
+                        raise ValueError(f"first turn requires {required_bytes} host payload bytes; log shows {transferred}")
+                elif initial_loss:
                     if transferred != size:
                         raise ValueError("first-download loss requires the full initial archive payload")
                 elif transferred != 0:
@@ -1648,6 +1666,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                             "host_color": colors[0], "guest_color": colors[1],
                             "host_payload_bytes": transferred, "guest_game_pid": guest_pid,
                             **archive_evidence}
+                if first_turn:
+                    if guest_process() != guest_pid:
+                        raise ValueError("guest game process changed during first-turn capture")
+                    evidence["both_clients_accepted_gameplay_turn"] = True
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
                     (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
@@ -2122,7 +2144,7 @@ def main() -> int:
     parser.add_argument("--deploy-android-fixture", type=Path,
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
-                        choices=("baseline", "first-result", "first", "repeat-result", "repeat",
+                        choices=("baseline", "first-turn", "first-result", "first", "repeat-result", "repeat",
                                  "loss-active", "loss-restored", "crash-active", "crash-restored",
                                  "first-loss-active", "first-loss-restored",
                                  "first-loss-rejoin-result", "first-loss-rejoin"),

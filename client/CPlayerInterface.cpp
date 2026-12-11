@@ -278,6 +278,7 @@ void CPlayerInterface::gamePause(bool pause)
 
 void CPlayerInterface::yourTurn(QuestionID questionID)
 {
+	logNetwork->info("Human turn received for player %s", playerID.toString());
 	closeAllDialogs();
 	CTutorialWindow::openWindowFirstTime(TutorialMode::TOUCH_ADVENTUREMAP);
 
@@ -369,6 +370,7 @@ void CPlayerInterface::acceptTurn(QuestionID questionID, bool hotseatWait)
 	if (questionID.hasValue())
 		cb->selectionMade(0, questionID);
 	movementController->onPlayerTurnStarted();
+	logNetwork->info("Human turn accepted for player %s", playerID.toString());
 }
 
 void CPlayerInterface::heroMoved(const TryMoveHero & details, bool verbose)
