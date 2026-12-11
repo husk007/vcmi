@@ -1,1 +1,1 @@
-Linux checkpoint: notify registered players when a prepared game start is rejected and verify valid retry; include read-only prepare-only refresh. Parent 973bcaa6cfad74af5b5100f90da97e2ebd7c9251.
+Linux checkpoint: guest loading screen and real independent server retry preparation/progress before gameplay, excluding archive-only peers. Parent d93e5d57e5576c49eb9bbd17fb922ea50c336a4c.

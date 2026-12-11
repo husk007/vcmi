@@ -20,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <thread>
 
 #if defined(__linux__)
@@ -5001,7 +5002,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::unique_ptr<GameConnection> peer;
 		std::string error;
 		bool joined = false;
-		bool receivedStartPreparation = false;
+		std::size_t startPreparations = 0;
+		std::optional<unsigned char> lastLoadProgress;
+		std::optional<unsigned char> loadProgressAtStart;
 		std::size_t lobbyMessages = 0;
 		bool receivedInitializedStart = false;
 		std::set<std::string> initializedHumanPlayers;
@@ -5040,7 +5043,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			auto packet = peer->retrievePack(bytes);
 			if(dynamic_cast<LobbyPrepareStartGame *>(packet.get()))
 			{
-				receivedStartPreparation = true;
+				++startPreparations;
+				lastLoadProgress.reset();
+				return;
+			}
+			if(const auto * progress = dynamic_cast<LobbyLoadProgress *>(packet.get()))
+			{
+				lastLoadProgress = progress->progress;
 				return;
 			}
 			if(dynamic_cast<LobbyShowMessage *>(packet.get()))
@@ -5050,6 +5059,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			if(const auto * started = dynamic_cast<LobbyStartGame *>(packet.get()))
 			{
+				loadProgressAtStart = lastLoadProgress;
 				receivedInitializedStart = started->initializedStartInfo && started->initializedGameState;
 				if(receivedInitializedStart)
 				{
@@ -5406,7 +5416,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::unique_ptr<GameConnection> peer;
 		std::string error;
 		bool joined = false;
-		bool receivedStartPreparation = false;
+		std::size_t startPreparations = 0;
+		std::optional<unsigned char> lastLoadProgress;
+		std::optional<unsigned char> loadProgressAtStart;
 		std::size_t lobbyMessages = 0;
 		bool receivedInitializedStart = false;
 		std::set<std::string> initializedHumanPlayers;
@@ -5458,7 +5470,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			auto packet = peer->retrievePack(bytes);
 			if(dynamic_cast<LobbyPrepareStartGame *>(packet.get()))
 			{
-				receivedStartPreparation = true;
+				++startPreparations;
+				lastLoadProgress.reset();
+				return;
+			}
+			if(const auto * progress = dynamic_cast<LobbyLoadProgress *>(packet.get()))
+			{
+				lastLoadProgress = progress->progress;
 				return;
 			}
 			if(dynamic_cast<LobbyShowMessage *>(packet.get()))
@@ -5468,6 +5486,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			if(const auto * started = dynamic_cast<LobbyStartGame *>(packet.get()))
 			{
+				loadProgressAtStart = lastLoadProgress;
 				receivedInitializedStart = started->initializedStartInfo && started->initializedGameState;
 				if(receivedInitializedStart)
 				{
@@ -6962,12 +6981,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	host.peer->sendPack(prepareStart);
 	network->getContext().restart();
 	const auto prepareDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-	while((!host.receivedStartPreparation || !resumedConnection.receivedStartPreparation
-		|| !concurrentPlayer.receivedStartPreparation) && std::chrono::steady_clock::now() < prepareDeadline)
+	while((!host.startPreparations || !resumedConnection.startPreparations
+		|| !concurrentPlayer.startPreparations) && std::chrono::steady_clock::now() < prepareDeadline)
 		network->getContext().run_one_for(std::chrono::milliseconds(50));
-	EXPECT_TRUE(host.receivedStartPreparation) << "Real host did not receive its own lobby pre-start signal";
-	EXPECT_TRUE(resumedConnection.receivedStartPreparation) << "Relaunched LAN guest missed the host's pre-start signal";
-	EXPECT_TRUE(concurrentPlayer.receivedStartPreparation) << "Second LAN guest missed the host's pre-start signal";
+	EXPECT_TRUE(host.startPreparations) << "Real host did not receive its own lobby pre-start signal";
+	EXPECT_TRUE(resumedConnection.startPreparations) << "Relaunched LAN guest missed the host's pre-start signal";
+	EXPECT_TRUE(concurrentPlayer.startPreparations) << "Second LAN guest missed the host's pre-start signal";
 
 	// Starting without a selected map must end the loading phase for every
 	// registered player, without dropping the prepared guest or legacy peer.
@@ -7284,7 +7303,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(pendingPreview.disconnected);
 			ASSERT_FALSE(pendingArchive.disconnected);
 
-			// The real client prepares the selected map before starting gameplay.
+			// A retry must send a fresh prepare and finish loading for every playing peer.
+			const auto hostPreparationsBeforeRetry = host.startPreparations;
+			const auto resumedPreparationsBeforeRetry = resumedConnection.startPreparations;
+			const auto concurrentPreparationsBeforeRetry = playingConcurrentPlayer.startPreparations;
 			LobbyPrepareStartGame prepareSelectedMap;
 			host.peer->sendPack(prepareSelectedMap);
 			LobbyStartGame start;
@@ -7300,6 +7322,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "Prepared LAN guest did not receive the initialized game state";
 			EXPECT_TRUE(playingConcurrentPlayer.receivedInitializedStart)
 				<< "Second LAN guest did not receive the initialized game state";
+			EXPECT_EQ(host.startPreparations, hostPreparationsBeforeRetry + 1);
+			EXPECT_EQ(resumedConnection.startPreparations, resumedPreparationsBeforeRetry + 1);
+			EXPECT_EQ(playingConcurrentPlayer.startPreparations, concurrentPreparationsBeforeRetry + 1);
+			const auto finishedLoading = std::numeric_limits<unsigned char>::max();
+			EXPECT_EQ(host.loadProgressAtStart, finishedLoading);
+			EXPECT_EQ(resumedConnection.loadProgressAtStart, finishedLoading)
+				<< "Prepared guest did not receive completed loading progress before game state";
+			EXPECT_EQ(playingConcurrentPlayer.loadProgressAtStart, finishedLoading)
+				<< "Legacy guest did not receive completed loading progress before game state";
 			network->getContext().restart();
 			const auto retireDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 			while((!pendingPreview.disconnected || !pendingArchive.disconnected)
@@ -7307,7 +7338,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->getContext().run_one_for(std::chrono::milliseconds(50));
 			EXPECT_TRUE(pendingPreview.disconnected) << "Preview socket stayed open after gameplay start";
 			EXPECT_TRUE(pendingArchive.disconnected) << "Archive-only guest stayed connected after gameplay start";
-			EXPECT_FALSE(pendingArchive.receivedStartPreparation);
+			EXPECT_EQ(pendingArchive.startPreparations, 0U);
+			EXPECT_FALSE(pendingArchive.lastLoadProgress.has_value());
 			EXPECT_FALSE(pendingArchive.receivedInitializedStart);
 			EXPECT_EQ(host.initializedPlayableHeroes, 3U);
 			EXPECT_EQ(resumedConnection.initializedPlayableHeroes, 3U);
