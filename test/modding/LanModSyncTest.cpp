@@ -8924,6 +8924,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared without join approval; waiting for manual join", beforeConsent));
+						ASSERT_TRUE(waitForPreparationMarker("LAN prepare-only requesting read-only lobby preview", beforeConsent));
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeConsent));
 
 						const auto pausedLog = readPreparationLog();
 						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
@@ -8947,8 +8949,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
 						}
 
-						// Join is now available in the refreshed open room, but only on a
-						// second explicit action. Do not fetch or approve the cached ZIP again.
+						// The read-only refresh shows verified cache and current capacity.
+						// Joining still requires a second explicit action, without fetching or
+						// approving the cached ZIP again.
 						ASSERT_EQ(readPreparationLog().find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);
 						ASSERT_EQ(readPreparationLog().find("LAN archive trust dialog opened", beforeConsent), std::string::npos);
 						ASSERT_EQ(fs::last_write_time(*preparedArchive), preparedWriteTime);

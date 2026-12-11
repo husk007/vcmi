@@ -139,6 +139,19 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 			if(!autoJoin)
 			{
 				logNetwork->info("LAN archives prepared without join approval; waiting for manual join");
+				// Refresh cache badges and live seat availability without granting Join.
+				// Keep the in-memory approval if it could not be persisted.
+				const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
+				if(!ENGINE->windows().isTopWindow(openRoom.get())
+					|| !LanModArchiveCache::hasApprovedHostOffer(userData, fingerprint))
+					return;
+				const auto address = serverHostname;
+				const auto port = serverPort;
+				auto join = onLobbyPreviewJoin;
+				ENGINE->windows().popWindows(1);
+				const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
+				logNetwork->info("LAN prepare-only requesting read-only lobby preview");
+				startLobbyPreview(address, port, std::move(join), supportsPreview);
 				return;
 			}
 			if(!ENGINE->windows().isTopWindow(openRoom.get()))
