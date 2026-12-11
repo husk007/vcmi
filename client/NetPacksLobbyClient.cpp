@@ -9,6 +9,8 @@
  */
 #include "StdInc.h"
 
+#include <limits>
+
 #include "LobbyClientNetPackVisitors.h"
 #include "lobby/CSelectionBase.h"
 #include "lobby/CLobbyScreen.h"
@@ -205,6 +207,7 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareS
 		&& !ENGINE->windows().topWindow<CLoadingScreen>())
 	{
 		ENGINE->windows().createAndPushWindow<CLoadingScreen>();
+		logGlobal->info("LAN guest loading screen opened");
 	}
 }
 
@@ -249,6 +252,8 @@ void ApplyOnLobbyScreenNetPackVisitor::visitLobbyLoadProgress(LobbyLoadProgress 
 		w->set(pack.progress);
 		w->tick(0);
 		w->redraw();
+		if(pack.progress == std::numeric_limits<unsigned char>::max())
+			logGlobal->info("Lobby loading screen received final progress");
 	}
 }
 

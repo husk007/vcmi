@@ -9674,6 +9674,20 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				if(!firstHuman.empty() && !secondHuman.empty())
 					EXPECT_NE(firstHuman, secondHuman)
 						<< "Both LAN guests were assigned the same playable color";
+				for(const auto & logDir : {firstLogs, secondLogs})
+				{
+					std::ifstream input(logDir / "VCMI_Client_log.txt");
+					const std::string output((std::istreambuf_iterator<char>(input)),
+						std::istreambuf_iterator<char>());
+					const auto opened = output.find("LAN guest loading screen opened");
+					ASSERT_NE(opened, std::string::npos) << logDir;
+					const auto completed = output.find("Lobby loading screen received final progress", opened);
+					ASSERT_NE(completed, std::string::npos) << logDir;
+					const auto gameplay = output.find(" will be lead by human");
+					ASSERT_NE(gameplay, std::string::npos) << logDir;
+					ASSERT_LT(completed, gameplay) << "GUI guest must finish the loading screen before entering gameplay: " << logDir;
+				}
+				RecordProperty("guiBothGuestsFinishedLoadingBeforeGameplay", "passed");
 				if(!secondHuman.empty())
 				{
 					std::ifstream clientLog(secondLogs / "VCMI_Client_log.txt");
