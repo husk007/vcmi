@@ -1379,9 +1379,26 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                   "Human turn accepted for player red\n")
             guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n"
                                  "Human turn received for player blue\n")
-            with self.assertRaisesRegex(ValueError, "guest has not accepted"):
+            with self.assertRaisesRegex(ValueError, "guest has not accepted.*received but not accepted"):
                 capture("first-turn")
             self.assertFalse((workspace / "first-turn").exists())
+            failed, = workspace.glob("first-turn-failed-*")
+            self.assertEqual((failed / "host.log").read_text(), host_log.read_text())
+            self.assertEqual((failed / "guest.log").read_text(), guest_log.read_text())
+            failure = json.loads((failed / "failure.json").read_text())
+            self.assertEqual(failure["status"], "NOT_PASS")
+            self.assertIn("received but not accepted", failure["reason"])
+            self.assertFalse((failed / "evidence.json").exists())
+            # A second failed attempt must not replace the first diagnostic pair.
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+            with self.assertRaisesRegex(ValueError, "guest has not accepted.*not received"):
+                capture("first-turn")
+            self.assertEqual(len(list(workspace.glob("first-turn-failed-*"))), 2)
+            self.assertEqual((failed / "guest.log").read_text(),
+                             guest_host_loads + "Player blue will be lead by human\n"
+                             "Human turn received for player blue\n")
+            with guest_log.open("a") as log:
+                log.write("Human turn received for player blue\n")
             with guest_log.open("a") as log:
                 log.write("Human turn accepted for player blue\n")
             live = capture("first-turn")
