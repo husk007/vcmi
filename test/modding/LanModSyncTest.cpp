@@ -9625,6 +9625,43 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NO_THROW(chosenMap->mapInit(mapResource));
 				ASSERT_GE(chosenMap->amountOfHumanControllablePlayers, 3)
 					<< "Select an owned map with three human-controllable player slots";
+
+				// The same graphical processes must survive an invalid start and
+				// enter the next game without rejoining or downloading any mods.
+				const auto payloadBeforeRejectedStart = hostPayloadBytes();
+				const auto registrationsBeforeRejectedStart = host.observedGuestNames.size();
+				const auto messagesBeforeRejectedStart = host.lobbyMessages;
+				const auto readClientLog = [](const fs::path & logDir)
+				{
+					std::ifstream input(logDir / "VCMI_Client_log.txt");
+					return std::string((std::istreambuf_iterator<char>(input)),
+						std::istreambuf_iterator<char>());
+				};
+				LobbySetMap clearMap;
+				host.peer->sendPack(clearMap);
+				LobbyPrepareStartGame rejectedPrepare;
+				host.peer->sendPack(rejectedPrepare);
+				LobbyStartGame rejectedStart;
+				host.peer->sendPack(rejectedStart);
+				const auto rejectedLoading = [&](const fs::path & logDir)
+				{
+					const auto output = readClientLog(logDir);
+					const auto opened = output.find("LAN guest loading screen opened");
+					return opened != std::string::npos && output.find(
+						"LAN guest loading screen closed by lobby message", opened) != std::string::npos;
+				};
+				const auto rejectionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+				network->getContext().restart();
+				while((host.lobbyMessages == messagesBeforeRejectedStart || !rejectedLoading(firstLogs)
+					|| !rejectedLoading(secondLogs)) && std::chrono::steady_clock::now() < rejectionDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(100));
+				ASSERT_GT(host.lobbyMessages, messagesBeforeRejectedStart);
+				ASSERT_TRUE(rejectedLoading(firstLogs)) << "First GUI guest remained on the rejected loading screen";
+				ASSERT_TRUE(rejectedLoading(secondLogs)) << "Second GUI guest remained on the rejected loading screen";
+				ASSERT_FALSE(host.receivedInitializedStart);
+				ASSERT_EQ(host.observedGuestNames.size(), registrationsBeforeRejectedStart);
+				ASSERT_EQ(hostPayloadBytes(), payloadBeforeRejectedStart);
+
 				LobbySetMap selectMap;
 				selectMap.mapInfo = chosenMap;
 				host.peer->sendPack(selectMap);
@@ -9679,14 +9716,19 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					std::ifstream input(logDir / "VCMI_Client_log.txt");
 					const std::string output((std::istreambuf_iterator<char>(input)),
 						std::istreambuf_iterator<char>());
-					const auto opened = output.find("LAN guest loading screen opened");
-					ASSERT_NE(opened, std::string::npos) << logDir;
+					const auto rejected = output.find("LAN guest loading screen closed by lobby message");
+					ASSERT_NE(rejected, std::string::npos) << logDir;
+					const auto opened = output.find("LAN guest loading screen opened", rejected);
+					ASSERT_NE(opened, std::string::npos) << "GUI guest must open a new loading screen on retry: " << logDir;
 					const auto completed = output.find("Lobby loading screen received final progress", opened);
 					ASSERT_NE(completed, std::string::npos) << logDir;
 					const auto gameplay = output.find(" will be lead by human");
 					ASSERT_NE(gameplay, std::string::npos) << logDir;
 					ASSERT_LT(completed, gameplay) << "GUI guest must finish the loading screen before entering gameplay: " << logDir;
 				}
+				ASSERT_EQ(host.observedGuestNames.size(), registrationsBeforeRejectedStart);
+				ASSERT_EQ(hostPayloadBytes(), payloadBeforeRejectedStart);
+				RecordProperty("guiBothGuestsRecoveredRejectedStart", "passed");
 				RecordProperty("guiBothGuestsFinishedLoadingBeforeGameplay", "passed");
 				if(!secondHuman.empty())
 				{

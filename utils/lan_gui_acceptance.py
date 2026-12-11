@@ -235,6 +235,8 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiBothGuestsReloadedPersonalResourcesAfterMatch",
     "guiPreparedArchivesFreshPreview",
     "guiNoArchivePayloadDuringMatch",
+    "guiBothGuestsRecoveredRejectedStart",
+    "guiBothGuestsFinishedLoadingBeforeGameplay",
 })
 
 

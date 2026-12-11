@@ -27,6 +27,7 @@ public:
 	void toggleChat();
 
 	void updateAfterStateChange();
+	void updateStartButtonState();
 	void onRemoteClientLobbyStateChanged();
 
 	const CMapInfo * getMapInfo() final;
@@ -50,5 +51,4 @@ private:
 	bool isLanOrOnlineMultiplayerHost() const;
 	void updateCompatibilityNotice(size_t requiredHumanPlayers);
 	void updateHostLobbyChatState();
-	void updateStartButtonState();
 };

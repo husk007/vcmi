@@ -246,6 +246,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 f'<properties>{entries}</properties>{extra}</testcase>'
                 '</testsuite></testsuites>', encoding="utf-8")
 
+        for marker in ("guiBothGuestsRecoveredRejectedStart", "guiBothGuestsFinishedLoadingBeforeGameplay"):
+            write_report(required - {marker})
+            self.assertEqual(missing_gui_match_evidence(report), {marker})
+            write_report(FRESH_GUI_MATCH_PROPERTIES - {marker})
+            self.assertEqual(missing_gui_match_evidence(report, fresh_match=True), {marker})
         write_report(required - {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})

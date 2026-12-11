@@ -320,8 +320,17 @@ void ApplyOnLobbyScreenNetPackVisitor::visitLobbyShowMessage(LobbyShowMessage & 
 	if(!lobby) //stub: ignore message for game mode
 		return;
 	
-	lobby->buttonStart->block(handler.isGuest());
+	const bool lanMultiplayer = handler.serverMode == EServerMode::LOCAL
+		&& handler.loadMode == ELoadMode::MULTI && !handler.hotseatMode;
+	const bool guestWasLoading = lanMultiplayer && handler.isGuest()
+		&& ENGINE->windows().topWindow<CLoadingScreen>();
+	if(lanMultiplayer && lobby->curTab != lobby->tabBattleOnlyMode)
+		lobby->updateStartButtonState();
+	else
+		lobby->buttonStart->block(handler.isGuest());
 	handler.showServerError(pack.message.toString(&GAME->translator()));
+	if(guestWasLoading)
+		logGlobal->info("LAN guest loading screen closed by lobby message");
 }
 
 void ApplyOnLobbyScreenNetPackVisitor::visitLobbySetBattleOnlyModeStartInfo(LobbySetBattleOnlyModeStartInfo & pack)
