@@ -9751,9 +9751,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(host.observedGuestNames.size(), registrationsBeforeRejectedStart);
 				ASSERT_EQ(hostPayloadBytes(), payloadBeforeRejectedStart);
 
+				std::string mapName = fs::path(mapResource).filename().string();
+				std::transform(mapName.begin(), mapName.end(), mapName.begin(),
+					[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+				generatedGuiMatch = mapName == "lanthreehumanstartmap.h3m";
+				const bool simultaneousGuiMatch = generatedGuiMatch && !freshDownloadMatch
+					&& !std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID")
+					&& !std::getenv("VCMI_LAN_TEST_DROP_HOST_PID");
+
 				LobbySetMap selectMap;
 				selectMap.mapInfo = chosenMap;
 				host.peer->sendPack(selectMap);
+				if(simultaneousGuiMatch)
+				{
+					LobbySetSimturns simturns;
+					simturns.simturnsInfo.requiredTurns = 3;
+					simturns.simturnsInfo.optionalTurns = 3;
+					host.peer->sendPack(simturns);
+				}
 				LobbyPrepareStartGame prepare;
 				host.peer->sendPack(prepare);
 				LobbyStartGame start;
@@ -9840,10 +9855,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				}
 				// Both GUI guests must remain connected while the production server
 				// processes gameplay packets from its registered human host.
-				std::string mapName = fs::path(mapResource).filename().string();
-				std::transform(mapName.begin(), mapName.end(), mapName.begin(),
-					[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
-				generatedGuiMatch = mapName == "lanthreehumanstartmap.h3m";
 				if(generatedGuiMatch)
 				{
 					ASSERT_TRUE(host.ownedGameplayColor.has_value());
@@ -9879,6 +9890,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						<< "Production server rejected host movement while both GUI guests were present";
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
 					EXPECT_EQ(*host.lastSuccessfulHeroDestination, destination);
+
+					if(simultaneousGuiMatch)
+					{
+						// The host remains in its first turn while both SDL clients submit EndTurn.
+						const auto guestsDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+						network->getContext().restart();
+						while(host.completedGameplayTurns.size() < 2
+							&& std::chrono::steady_clock::now() < guestsDeadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_EQ(host.notifiedGameplayTurns.size(), 3U);
+						ASSERT_EQ(host.completedGameplayTurns.size(), 2U)
+							<< "Both GUI guests must complete their simultaneous turn before the host";
+						ASSERT_FALSE(host.completedGameplayTurns.contains(*host.ownedGameplayColor));
+						ASSERT_FALSE(host.observedGameplayDays.contains(2U));
+						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
+						ASSERT_EQ(hostPayloadBytes(), *guiArchivePayloadAfterJoin);
+						RecordProperty("guiRepeatSimultaneousTurns", "passed");
+					}
 
 					EndTurn finishTurn;
 					finishTurn.player = *host.ownedGameplayColor;

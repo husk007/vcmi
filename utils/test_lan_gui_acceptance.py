@@ -251,6 +251,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertEqual(missing_gui_match_evidence(report), {marker})
             write_report(FRESH_GUI_MATCH_PROPERTIES - {marker})
             self.assertEqual(missing_gui_match_evidence(report, fresh_match=True), {marker})
+        write_report(required - {"guiRepeatSimultaneousTurns"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiRepeatSimultaneousTurns"})
+        self.assertNotIn("guiRepeatSimultaneousTurns", FRESH_GUI_MATCH_PROPERTIES)
         write_report(required - {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
@@ -279,10 +282,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
                           "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
-                          "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"})
+                          "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
+                          "guiRepeatSimultaneousTurns"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
-                                          "guiNoArchivePayloadDuringMatch"}
+                                          "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}
         for mode, marker in (("silent", "guiSilentHostLossPersonalReload"),
                              ("abrupt", "guiAbruptHostLossPersonalReload")):
             write_report(interruption_common)
@@ -318,7 +322,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         log += "\nprivate /home/owner/Heroes3/Data/H3sprite.lod"
         interruption_common = REQUIRED_GUI_MATCH_PROPERTIES - {
             "guiDownloadedGuestCompletedMatch", "guiBothGuestsReloadedPersonalResourcesAfterMatch",
-            "guiNoArchivePayloadDuringMatch"}
+            "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}
         for fresh, interruption, mode, required in (
                 (False, None, "repeat-cache", REQUIRED_GUI_MATCH_PROPERTIES),
                 (True, None, "fresh-match", FRESH_GUI_MATCH_PROPERTIES),

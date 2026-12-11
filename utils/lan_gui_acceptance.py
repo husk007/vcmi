@@ -237,6 +237,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiNoArchivePayloadDuringMatch",
     "guiBothGuestsRecoveredRejectedStart",
     "guiBothGuestsFinishedLoadingBeforeGameplay",
+    "guiRepeatSimultaneousTurns",
 })
 
 
@@ -245,7 +246,8 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
                                  "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
                                  "guiStaleArchiveConsentRefresh", "guiChangedGameplayContentPersonalReload",
-                                 "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload"}
+                                 "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
+                                 "guiRepeatSimultaneousTurns"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",
                                  "guiFreshArchiveCapacityChangedBeforeConsent"})
@@ -260,7 +262,7 @@ def required_gui_match_properties(*, fresh_match=False, interruption=None):
                   "abrupt": "guiAbruptHostLossPersonalReload"}[interruption]
         required = (required - {"guiDownloadedGuestCompletedMatch",
                                 "guiBothGuestsReloadedPersonalResourcesAfterMatch",
-                                "guiNoArchivePayloadDuringMatch"}) | {marker}
+                                "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}) | {marker}
     return required
 
 
