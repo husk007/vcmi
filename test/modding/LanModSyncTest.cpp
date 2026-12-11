@@ -7337,6 +7337,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LobbySetMap restoreSelectedMap;
 			restoreSelectedMap.mapInfo = chosenMap;
 			host.peer->sendPack(restoreSelectedMap);
+			// Exercise simultaneous turns in the cache-only Linux repeat match;
+			// the ordinary and mixed matches retain their sequential turn coverage.
+			const bool simultaneousCacheMatch = cacheMatchRequested && !mixedMatchRequested
+				&& std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID");
+			if(simultaneousCacheMatch)
+			{
+				LobbySetSimturns simturns;
+				simturns.simturnsInfo.requiredTurns = 3;
+				simturns.simturnsInfo.optionalTurns = 3;
+				host.peer->sendPack(simturns);
+			}
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::seconds(2));
 			const auto completeProgress = std::numeric_limits<unsigned char>::max();
@@ -7446,6 +7457,27 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(ownedPlayers.size(), players.size())
 				<< "The three LAN connections must own different player colors";
 
+			if(simultaneousCacheMatch)
+			{
+				const auto allTurnsStarted = [&]()
+				{
+					for(const auto color : ownedPlayers)
+						if(!host.notifiedGameplayTurns.contains(color)
+							|| !resumedConnection.notifiedGameplayTurns.contains(color)
+							|| !playingConcurrentPlayer.notifiedGameplayTurns.contains(color))
+							return false;
+					return true;
+				};
+				network->getContext().restart();
+				const auto simultaneousDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				while(!allTurnsStarted() && std::chrono::steady_clock::now() < simultaneousDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(allTurnsStarted()) << "All three peers must see simultaneous human turns before any ends";
+				ASSERT_TRUE(host.completedGameplayTurns.empty());
+				ASSERT_TRUE(resumedConnection.completedGameplayTurns.empty());
+				ASSERT_TRUE(playingConcurrentPlayer.completedGameplayTurns.empty());
+			}
+
 			std::string mapFilename = std::filesystem::path(mapResource).filename().string();
 			std::transform(mapFilename.begin(), mapFilename.end(), mapFilename.begin(),
 				[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
@@ -7465,7 +7497,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					activeClient = std::find_if(players.begin(), players.end(), [&](const ActiveTurnClient & client)
 					{
 						return client.ownColor && !endedPlayers.contains(*client.ownColor)
-							&& client.startedTurns->contains(*client.ownColor);
+							&& client.startedTurns->contains(*client.ownColor)
+							&& (!simultaneousCacheMatch || client.peer != host.peer.get()
+								|| endedPlayers.size() == players.size() - 1);
 					});
 					if(activeClient != players.end())
 						break;
@@ -7521,6 +7555,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(*host.lastSuccessfulHeroDestination, destination);
 					ASSERT_EQ(*resumedConnection.lastSuccessfulHeroDestination, destination);
 					ASSERT_EQ(*playingConcurrentPlayer.lastSuccessfulHeroDestination, destination);
+					if(simultaneousCacheMatch)
+						ASSERT_FALSE(host.completedGameplayTurns.contains(*host.ownedGameplayColor))
+							<< "Both guests must be able to move before the host ends its turn";
 					guestsWithHeroMove.insert(move.player);
 				}
 				EndTurn finishTurn;
@@ -7759,6 +7796,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{
 						RecordProperty(mixedMatchRequested ? "linuxMixedInstalledCachedCompleteMatchZeroPayload"
 							: "linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
+						if(simultaneousCacheMatch)
+							RecordProperty("linuxCacheSimultaneousTurns", "passed");
 						if(lostHostAfterMatch)
 							RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
 					}

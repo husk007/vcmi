@@ -247,14 +247,16 @@ void CPlayerInterface::playerStartsTurn(PlayerColor player)
 	}
 
 	EVENT_HANDLER_CALLED_BY_CLIENT;
-	if (player != playerID && GAME->interface() == this)
+	// During simultaneous turns another player's start must not wait on our local dialog.
+	if (player != playerID && GAME->interface() == this && !makingTurn)
 	{
 		waitWhileDialog();
 
-		bool isHuman = cb->getStartInfo()->playerInfos.count(player) && cb->getStartInfo()->playerInfos.at(player).isControlledByHuman();
-
-		if (makingTurn == false)
+		if (GAME->interface() == this && !makingTurn)
+		{
+			bool isHuman = cb->getStartInfo()->playerInfos.count(player) && cb->getStartInfo()->playerInfos.at(player).isControlledByHuman();
 			adventureInt->onEnemyTurnStarted(player, isHuman);
+		}
 	}
 }
 
