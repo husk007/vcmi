@@ -1,1 +1,1 @@
-Linux checkpoint: validate explicit open-room Prepare only alongside Prepare & join, including the preceding consent disclosure and real GUI regression fixture; parent 438773de8c720d57dad9dcb638aefbd9b5ed9b63.
+Linux checkpoint: notify registered players when a prepared game start is rejected and verify valid retry; include read-only prepare-only refresh. Parent 973bcaa6cfad74af5b5100f90da97e2ebd7c9251.

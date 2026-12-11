@@ -5002,6 +5002,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::string error;
 		bool joined = false;
 		bool receivedStartPreparation = false;
+		std::size_t lobbyMessages = 0;
 		bool receivedInitializedStart = false;
 		std::set<std::string> initializedHumanPlayers;
 		std::size_t initializedPlayableHeroes = 0;
@@ -5040,6 +5041,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(dynamic_cast<LobbyPrepareStartGame *>(packet.get()))
 			{
 				receivedStartPreparation = true;
+				return;
+			}
+			if(dynamic_cast<LobbyShowMessage *>(packet.get()))
+			{
+				++lobbyMessages;
 				return;
 			}
 			if(const auto * started = dynamic_cast<LobbyStartGame *>(packet.get()))
@@ -5401,6 +5407,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::string error;
 		bool joined = false;
 		bool receivedStartPreparation = false;
+		std::size_t lobbyMessages = 0;
 		bool receivedInitializedStart = false;
 		std::set<std::string> initializedHumanPlayers;
 		std::size_t initializedPlayableHeroes = 0;
@@ -5452,6 +5459,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(dynamic_cast<LobbyPrepareStartGame *>(packet.get()))
 			{
 				receivedStartPreparation = true;
+				return;
+			}
+			if(dynamic_cast<LobbyShowMessage *>(packet.get()))
+			{
+				++lobbyMessages;
 				return;
 			}
 			if(const auto * started = dynamic_cast<LobbyStartGame *>(packet.get()))
@@ -6956,6 +6968,32 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_TRUE(host.receivedStartPreparation) << "Real host did not receive its own lobby pre-start signal";
 	EXPECT_TRUE(resumedConnection.receivedStartPreparation) << "Relaunched LAN guest missed the host's pre-start signal";
 	EXPECT_TRUE(concurrentPlayer.receivedStartPreparation) << "Second LAN guest missed the host's pre-start signal";
+
+	// Starting without a selected map must end the loading phase for every
+	// registered player, without dropping the prepared guest or legacy peer.
+	const auto hostMessagesBefore = host.lobbyMessages;
+	const auto resumedMessagesBefore = resumedConnection.lobbyMessages;
+	const auto concurrentMessagesBefore = concurrentPlayer.lobbyMessages;
+	LobbyStartGame invalidStart;
+	host.peer->sendPack(invalidStart);
+	network->getContext().restart();
+	const auto rejectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+	while((host.lobbyMessages == hostMessagesBefore
+		|| resumedConnection.lobbyMessages == resumedMessagesBefore
+		|| concurrentPlayer.lobbyMessages == concurrentMessagesBefore)
+		&& std::chrono::steady_clock::now() < rejectDeadline)
+		network->getContext().run_one_for(std::chrono::milliseconds(50));
+	EXPECT_GT(host.lobbyMessages, hostMessagesBefore) << "Host must receive the start rejection";
+	EXPECT_GT(resumedConnection.lobbyMessages, resumedMessagesBefore) << "Prepared guest must leave loading mode on a rejected start";
+	EXPECT_GT(concurrentPlayer.lobbyMessages, concurrentMessagesBefore) << "Legacy guest must receive the same start rejection";
+	EXPECT_FALSE(host.receivedInitializedStart);
+	EXPECT_FALSE(resumedConnection.receivedInitializedStart);
+	EXPECT_FALSE(concurrentPlayer.receivedInitializedStart);
+	EXPECT_FALSE(resumedConnection.disconnected);
+	EXPECT_FALSE(concurrentPlayer.disconnected);
+	if(installedJoinPayload)
+		EXPECT_EQ(hostPayloadBytes(), *installedJoinPayload) << "Rejected start must not transfer mod archives";
+	RecordProperty("invalidStartNotifiedAllPlayers", "passed");
 
 	// With an owner-supplied map, verify actual game-state delivery to both
 	// headless clients after one guest prepared its disabled host mod.

@@ -454,6 +454,7 @@ bool CVCMIServer::prepareToStartGame()
 		{
 			logGlobal->error("Human player %s has no heroes and no towns! Aborting game start!", color.toString());
 			auto str = MetaString::createFromTextID("vcmi.broadcast.failedLoadGame");
+			announceMessage(str);
 			return false;
 		}
 	}

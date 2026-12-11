@@ -18,6 +18,7 @@
 #include "../lib/GameLibrary.h"
 #include "../lib/modding/CModHandler.h"
 #include "../lib/modding/ModDescription.h"
+#include "../lib/modding/ModIncompatibility.h"
 
 #include "../lib/CRandomGenerator.h"
 #include "../lib/campaign/CampaignState.h"
@@ -389,8 +390,19 @@ void ApplyOnServerNetPackVisitor::visitLobbyStartGame(LobbyStartGame & pack)
 	{
 		srv.verifyStateBeforeStart(true);
 	}
-	catch(const std::exception &)
+	catch(const ModIncompatibility & e)
 	{
+		logNetwork->warn("Game start rejected: %s", e.what());
+		srv.announceMessage(e.getFullErrorMsg());
+		result = false;
+		return;
+	}
+	catch(const std::exception & e)
+	{
+		logNetwork->warn("Game start rejected: %s", e.what());
+		// All registered players received LobbyPrepareStartGame. Send the
+		// existing error packet so they can leave loading mode and retry.
+		srv.announceMessage(std::string(e.what()));
 		result = false;
 		return;
 	}
