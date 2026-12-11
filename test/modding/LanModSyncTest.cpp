@@ -7454,7 +7454,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// Finish a complete human round through three independent connections.
 			// Player turns may become available sequentially or simultaneously.
 			std::set<PlayerColor> endedPlayers;
-			bool guestHeroMoved = false;
+			std::set<PlayerColor> guestsWithHeroMove;
 			for(std::size_t turnIndex = 0; turnIndex < players.size(); ++turnIndex)
 			{
 				network->getContext().restart();
@@ -7474,52 +7474,54 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(activeClient, players.end())
 					<< "Production server never granted a gameplay turn to the remaining LAN player";
 				ASSERT_FALSE(activeClient->appliedResult->has_value());
-				// The guest which activated the host's disabled mod must also be able
-				// to execute a real hero action, not only acknowledge a turn.
-				// The generated CI map has an unobstructed tile east of each hero.
-				if(generatedThreeHumanMap && activeClient->peer == resumedConnection.peer.get())
+				// Exercise both guests, including the cache-backed guest in the repeat
+				// match. A successful turn alone does not prove that the loaded mod
+				// set supports gameplay requests and their broadcast to other peers.
+				if(generatedThreeHumanMap && activeClient->peer != host.peer.get())
 				{
+					auto & movingGuest = activeClient->peer == resumedConnection.peer.get()
+						? resumedConnection : playingConcurrentPlayer;
+					ASSERT_NE(movingGuest.activeGameState, nullptr);
 					const CGHeroInstance * selectedHero = nullptr;
 					for(int heroIndex = 0; heroIndex < 3; ++heroIndex)
 					{
-						const auto * candidate = resumedConnection.activeGameState->getMap().getHero(HeroTypeID(heroIndex));
+						const auto * candidate = movingGuest.activeGameState->getMap().getHero(HeroTypeID(heroIndex));
 						if(candidate && candidate->getOwner() == *activeClient->ownColor)
 							selectedHero = candidate;
 					}
 					ASSERT_NE(selectedHero, nullptr);
 					const auto origin = selectedHero->anchorPos();
 					const int3 destination(origin.x + 1, origin.y, origin.z);
+					movingGuest.heroMoveAccepted.reset();
+					host.lastSuccessfulHeroDestination.reset();
+					resumedConnection.lastSuccessfulHeroDestination.reset();
+					playingConcurrentPlayer.lastSuccessfulHeroDestination.reset();
 					MoveHero move({destination}, EPathfindingLayer::LAND, selectedHero->id, false);
 					move.player = *activeClient->ownColor;
 					move.requestID = 2;
 					activeClient->peer->sendPack(move);
 					network->getContext().restart();
 					const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-					while((!resumedConnection.heroMoveAccepted.has_value()
-						|| !resumedConnection.lastSuccessfulHeroDestination.has_value())
+					while((!movingGuest.heroMoveAccepted.has_value()
+						|| !host.lastSuccessfulHeroDestination.has_value()
+						|| !resumedConnection.lastSuccessfulHeroDestination.has_value()
+						|| !playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
 						&& std::chrono::steady_clock::now() < moveDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(resumedConnection.heroMoveAccepted.has_value())
-						<< "Production server never acknowledged the prepared guest's hero move";
-					ASSERT_TRUE(resumedConnection.heroMoveAccepted.value())
-						<< "Production server rejected the prepared guest's hero move";
-					ASSERT_TRUE(resumedConnection.lastSuccessfulHeroDestination.has_value())
-						<< "Prepared guest did not receive its successful hero movement packet";
-					EXPECT_EQ(*resumedConnection.lastSuccessfulHeroDestination, destination);
-					// Gameplay movement must reach every connected player, not just its initiator.
-					network->getContext().restart();
-					const auto movementBroadcastDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-					while((!host.lastSuccessfulHeroDestination.has_value()
-						|| !playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
-						&& std::chrono::steady_clock::now() < movementBroadcastDeadline)
-						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(movingGuest.heroMoveAccepted.has_value())
+						<< "Production server never acknowledged the guest's hero move";
+					ASSERT_TRUE(movingGuest.heroMoveAccepted.value())
+						<< "Production server rejected the guest's hero move";
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value())
-						<< "Host never received the prepared guest's successful hero movement";
+						<< "Host never received the guest's successful hero movement";
+					ASSERT_TRUE(resumedConnection.lastSuccessfulHeroDestination.has_value())
+						<< "Prepared guest missed the successful hero movement";
 					ASSERT_TRUE(playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
-						<< "Second LAN guest never received the prepared guest's successful hero movement";
-					EXPECT_EQ(*host.lastSuccessfulHeroDestination, destination);
-					EXPECT_EQ(*playingConcurrentPlayer.lastSuccessfulHeroDestination, destination);
-					guestHeroMoved = true;
+						<< "Second guest missed the successful hero movement";
+					ASSERT_EQ(*host.lastSuccessfulHeroDestination, destination);
+					ASSERT_EQ(*resumedConnection.lastSuccessfulHeroDestination, destination);
+					ASSERT_EQ(*playingConcurrentPlayer.lastSuccessfulHeroDestination, destination);
+					guestsWithHeroMove.insert(move.player);
 				}
 				EndTurn finishTurn;
 				finishTurn.player = *activeClient->ownColor;
@@ -7550,7 +7552,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				endedPlayers.insert(finishTurn.player);
 			}
 			if(generatedThreeHumanMap)
-				EXPECT_TRUE(guestHeroMoved) << "Prepared LAN guest never completed a hero move";
+			{
+				ASSERT_EQ(guestsWithHeroMove.size(), 2U);
+				ASSERT_TRUE(guestsWithHeroMove.contains(*resumedConnection.ownedGameplayColor));
+				ASSERT_TRUE(guestsWithHeroMove.contains(*playingConcurrentPlayer.ownedGameplayColor));
+			}
 			EXPECT_EQ(endedPlayers, ownedPlayers)
 				<< "Not every human player completed their first gameplay turn";
 
@@ -7760,6 +7766,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			if(generatedThreeHumanMap && !HasFailure())
 			{
+				RecordProperty("bothLanGuestsMovedHeroes", "passed");
 				if(!cacheMatchRequested && !interruptActiveMatch)
 					RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 				if(installedJoinPayload)
