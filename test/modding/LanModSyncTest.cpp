@@ -9926,6 +9926,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							<< "Both GUI guests must complete their simultaneous turn before the host";
 						ASSERT_FALSE(host.completedGameplayTurns.contains(*host.ownedGameplayColor));
 						ASSERT_FALSE(host.observedGameplayDays.contains(2U));
+						// These guests own one local human each, despite three humans in the match.
+						for(const auto & [logDir, color] : {std::make_pair(firstLogs, firstHuman),
+							std::make_pair(secondLogs, secondHuman)})
+						{
+							const auto output = readClientLog(logDir);
+							const auto mode = output.find("Human turn confirmation mode for player " + color + ": direct");
+							ASSERT_NE(mode, std::string::npos) << "Network guest incorrectly required local hotseat handover";
+							ASSERT_NE(output.find("Human turn accepted for player " + color, mode), std::string::npos);
+						}
 						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
 						ASSERT_EQ(hostPayloadBytes(), *guiArchivePayloadAfterJoin);
 						RecordProperty("guiRepeatSimultaneousTurns", "passed");

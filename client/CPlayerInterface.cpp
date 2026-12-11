@@ -285,12 +285,15 @@ void CPlayerInterface::yourTurn(QuestionID questionID)
 
 	EVENT_HANDLER_CALLED_BY_CLIENT;
 
-	int humanPlayersCount = 0;
-	for(const auto & info : cb->getStartInfo()->playerInfos)
-		if (info.second.isControlledByHuman())
-			humanPlayersCount++;
+	// Only players sharing this client need a blocking handover of the adventure map.
+	int localHumanPlayersCount = 0;
+	for(const auto & [color, interface] : GAME->server().client->playerint)
+		if(color.isValidPlayer() && interface->human)
+			localHumanPlayersCount++;
 
-	bool hotseatWait = humanPlayersCount > 1;
+	const bool hotseatWait = localHumanPlayersCount > 1;
+	logNetwork->info("Human turn confirmation mode for player %s: %s", playerID.toString(),
+		hotseatWait ? "local hotseat" : "direct");
 
 		GAME->setInterfaceInstance(this);
 
@@ -300,7 +303,7 @@ void CPlayerInterface::yourTurn(QuestionID questionID)
 			performAutosave();
 		}
 
-		if (hotseatWait) //hot seat or MP message
+		if(hotseatWait)
 		{
 			adventureInt->onHotseatWaitStarted(playerID);
 
