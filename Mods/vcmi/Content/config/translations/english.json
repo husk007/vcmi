@@ -926,6 +926,7 @@
 	"vcmi.lobby.preview.lanArchiveUncached": "Uncached package size:",
 	"vcmi.lobby.preview.lanArchiveDownloadButton": "Prepare host mods",
 	"vcmi.lobby.preview.lanArchivePrepareAndJoinButton": "Prepare & join",
+	"vcmi.lobby.preview.lanArchivePrepareOnlyButton": "Prepare only",
 	"vcmi.lobby.preview.lanArchiveVerifying": "Verifying and unpacking host mods...",
 	"vcmi.lobby.preview.lanStagedJoinHint": "Prepare host mods, then confirm to join",
 	"vcmi.lobby.preview.lanApprovedCachedJoinHint": "Previously approved host mods are verified in cache. Select Join.",

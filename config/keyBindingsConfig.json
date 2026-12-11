@@ -172,6 +172,7 @@
 		"lobbySelectScenario":      "S",
 		"lobbyToggleChat":          "C",
 		"lobbyRefreshPreview":      "F5",
+		"lobbyPrepareOnly":         "F6",
 		"lobbyTurnOptions":         "T",
 		"lobbyCampaignSets":        "G",
 		"lobbyBattleMode":          "X",

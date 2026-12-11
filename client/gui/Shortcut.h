@@ -89,6 +89,7 @@ enum class EShortcut
 	LOBBY_RANDOM_MAP, // Open random map tab
 	LOBBY_TOGGLE_CHAT,
 	LOBBY_REFRESH_PREVIEW, // F5 - Refresh a joinable LAN room preview
+	LOBBY_PREPARE_ONLY, // F6 - Prepare LAN host packages without joining
 	LOBBY_ADDITIONAL_OPTIONS, // Open additional options tab
 	LOBBY_SELECT_SCENARIO,    // Open map list tab
 	LOBBY_REPLAY_VIDEO,

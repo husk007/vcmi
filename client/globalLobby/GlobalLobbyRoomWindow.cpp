@@ -135,7 +135,7 @@ static std::string getJoinRoomErrorMessage(const GlobalLobbyRoom & roomDescripti
 }
 
 GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel,
-	bool lanPreview, ModArchiveManifest hostArchives, std::function<void()> onDownload, std::function<void()> onRefresh)
+	bool lanPreview, ModArchiveManifest hostArchives, std::function<void(bool)> onDownload, std::function<void()> onRefresh)
 	: CWindowObject(BORDERED)
 	, onJoinCallback(onJoin)
 	, onCancelCallback(onCancel)
@@ -278,7 +278,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			&& std::all_of(archiveAvailability.begin(), archiveAvailability.end(),
 				[](const auto & entry){ return entry.second == LanArchivePreviewState::VERIFIED_IN_CACHE; });
 	}
-	if(allowCachedPreparation && !cachedLanJoinPrepared && onRefresh)
+	if(allowCachedPreparation && !cachedLanJoinPrepared && (onRefresh || cachedLanJoinAllowed))
 		pos.h += 40;
 
 	filledBackground = std::make_shared<FilledTexturePlayerColored>(Rect(0, 0, pos.w, pos.h));
@@ -314,11 +314,19 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		if(prepareIsDefault)
 			buttonJoin->assignedKey = EShortcut::NONE;
 		buttonDownload = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
-			CButton::tooltip(), [this](){ onDownloadCallback(); },
+			CButton::tooltip(), [this](){ onDownloadCallback(cachedLanJoinAllowed); },
 			prepareIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE);
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate(cachedLanJoinAllowed
 				? "vcmi.lobby.preview.lanArchivePrepareAndJoinButton" : "vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
+		// An open room must also allow prefetching without selecting a playing seat.
+		if(cachedLanJoinAllowed)
+		{
+			buttonPrepareOnly = std::make_shared<CButton>(Point(10, 400), AnimationPath::builtin("MuBchck"),
+				CButton::tooltip(), [this](){ onDownloadCallback(false); }, EShortcut::LOBBY_PREPARE_ONLY);
+			labelPrepareOnly = std::make_shared<CLabel>(90, 417, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
+				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchivePrepareOnlyButton"), 95);
+		}
 	}
 	// Refreshing an unapproved offer must not open the trust dialog or start a transfer.
 	if(onRefresh)
@@ -471,6 +479,11 @@ bool GlobalLobbyRoomWindow::approvePreparedLanJoin(const std::string & hostFinge
 		buttonDownload->block(true);
 		buttonDownload->assignedKey = EShortcut::NONE;
 	}
+	if(buttonPrepareOnly)
+	{
+		buttonPrepareOnly->block(true);
+		buttonPrepareOnly->assignedKey = EShortcut::NONE;
+	}
 	buttonJoin->assignedKey = cachedLanJoinAllowed ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE;
 	if(buttonRefresh)
 	{
@@ -494,6 +507,8 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 		return;
 	lanTransferInProgress = true;
 	buttonDownload->block(true);
+	if(buttonPrepareOnly)
+		buttonPrepareOnly->block(true);
 	if(buttonRefresh)
 		buttonRefresh->block(true);
 	if(currentPercent == 100)
@@ -512,6 +527,8 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 	lanTransferInProgress = false;
 	if(buttonDownload)
 		buttonDownload->block(false);
+	if(buttonPrepareOnly)
+		buttonPrepareOnly->block(false);
 	if(buttonRefresh)
 		buttonRefresh->block(false);
 	labelJoinStatus->setText(lanTransferOriginalStatus);

@@ -8910,6 +8910,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeOpenConsent));
 						ASSERT_NE(readPreparationLog().find("LAN mod preview awaiting explicit archive consent", beforeOpenConsent), std::string::npos);
+						// Decline the preserved full-room intent. The now-open preview must offer
+						// its own explicit Prepare only action, independent of the Join action.
+						const auto beforeOpenDecline = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust declined", beforeOpenDecline));
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						const auto beforeExplicitPrepare = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("F6")) << "Open LAN room must offer Prepare only";
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeExplicitPrepare));
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared without join approval; waiting for manual join", beforeConsent));

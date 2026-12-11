@@ -2186,7 +2186,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				ENGINE->windows().popWindows(1);
 		},
 		canPreviewLocalPreparation, hostArchives,
-		[this, selectedHost]()
+		[this, selectedHost](bool joinAfterPreparation)
 		{
 			// Prepare opens a fresh preview before asking the player to trust any archive.
 			// A changed offer is displayed for review, never approved automatically.
@@ -2194,8 +2194,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			if(!room || !room->allowsLanArchiveConsent() || selectedHost.approvedHostModsSha256.empty()
 				|| getState() != EClientState::NONE || networkConnection)
 				return;
-			// Prepare in a full room does not authorize joining if a seat opens.
-			const auto consentIntent = room->allowsLanArchiveJoinAfterPreparation()
+			// A prepare-only action never authorizes joining, even if a seat is available.
+			const auto consentIntent = joinAfterPreparation && room->allowsLanArchiveJoinAfterPreparation()
 				? LanArchiveConsentIntent::PREPARE_AND_JOIN : LanArchiveConsentIntent::PREPARE_ONLY;
 			const auto address = serverHostname;
 			const auto port = serverPort;

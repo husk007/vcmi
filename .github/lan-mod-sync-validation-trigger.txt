@@ -1,1 +1,1 @@
-Linux checkpoint: fix the failing GUI evidence contract test (repeat-only stale consent marker); retain both repeat and fresh acceptance gates and validate c3c21f8 production changes. Failed runs #48667256428 and #48667256301; parent c3c21f874ef8a70d45872bfd0539b423c5aa8899.
+Linux checkpoint: validate explicit open-room Prepare only alongside Prepare & join, including the preceding consent disclosure and real GUI regression fixture; parent 438773de8c720d57dad9dcb638aefbd9b5ed9b63.

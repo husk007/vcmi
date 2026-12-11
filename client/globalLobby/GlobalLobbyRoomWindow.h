@@ -65,7 +65,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::vector<GlobalLobbyRoomModInfo> modVerificationList;
 	std::function<void()> onJoinCallback;
 	std::function<void()> onCancelCallback;
-	std::function<void()> onDownloadCallback;
+	std::function<void(bool)> onDownloadCallback;
 	bool directJoinAllowed = false;
 	bool installedOnlyLanJoinAllowed = false;
 	bool cachedLanJoinCandidate = false;
@@ -95,6 +95,8 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::shared_ptr<CButton> buttonClose;
 	std::shared_ptr<CButton> buttonDownload;
 	std::shared_ptr<CLabel> labelDownload;
+	std::shared_ptr<CButton> buttonPrepareOnly;
+	std::shared_ptr<CLabel> labelPrepareOnly;
 	std::shared_ptr<CButton> buttonRefresh;
 	std::shared_ptr<CLabel> labelRefresh;
 
@@ -103,7 +105,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 
 public:
 	GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel = nullptr,
-		bool lanPreview = false, ModArchiveManifest hostArchives = {}, std::function<void()> onDownload = {},
+		bool lanPreview = false, ModArchiveManifest hostArchives = {}, std::function<void(bool)> onDownload = {},
 		std::function<void()> onRefresh = {});
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
 	/// Complete an approved LAN join only if the fresh preview is compatible.
