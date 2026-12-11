@@ -1351,8 +1351,11 @@ def android_native_archive_identity(archive: Path, expected_files: dict) -> tupl
 
 def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str,
-                             require_receive_timeout: bool = False, *, installed_only=False) -> dict:
+                             require_receive_timeout: bool = False, *, installed_only=False,
+                             require_direct_turn=False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
+    if require_direct_turn and phase not in ("first-turn", "repeat-turn"):
+        raise ValueError("direct-turn requirement must be selected at first-turn or repeat-turn")
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
     if phase not in ("baseline", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
@@ -1674,6 +1677,12 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                         if accepted < 0:
                             state = "not received" if received < 0 else "received but not accepted"
                             fail_turn(f"{role} has not accepted its first gameplay turn ({state})")
+                        if require_direct_turn:
+                            modes = re.findall(r"Human turn confirmation mode for player "
+                                               + re.escape(humans[0]) + r": ([^\r\n]+)",
+                                               content[received:accepted])
+                            if modes != ["direct"]:
+                                fail_turn(f"{role}: expected direct network turn confirmation, got {modes}")
                     colors.append(humans[0])
                 if colors[0] == colors[1]:
                     raise ValueError("active match requires distinct human colors")
@@ -1700,6 +1709,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     if guest_process() != guest_pid:
                         fail_turn("guest game process changed during turn capture")
                     evidence["both_clients_accepted_gameplay_turn"] = True
+                    if require_direct_turn:
+                        evidence["both_clients_direct_turn_confirmation"] = True
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
                     (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
@@ -2185,6 +2196,8 @@ def main() -> int:
                         help="with crash-active, explicitly force-stop only the isolated guest during gameplay")
     parser.add_argument("--require-android-receive-timeout", action="store_true",
                         help="with loss-active or first-loss-active, require a fresh native receive timeout at restoration")
+    parser.add_argument("--require-android-direct-turn", action="store_true",
+                        help="with first-turn or repeat-turn, require direct turn confirmation on both clients")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
@@ -2256,6 +2269,8 @@ def main() -> int:
         parser.error("crash-active requires explicit --interrupt-android-guest")
     if args.interrupt_android_host and args.capture_android != "loss-active":
         parser.error("--interrupt-android-host requires --capture-android loss-active")
+    if args.require_android_direct_turn and args.capture_android not in ("first-turn", "repeat-turn"):
+        parser.error("--require-android-direct-turn requires first-turn or repeat-turn")
     if args.require_android_receive_timeout and (args.capture_android not in ("loss-active", "first-loss-active")
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active or first-loss-active without force-stop")
@@ -2324,7 +2339,8 @@ def main() -> int:
                                                     args.fixture_expected, args.host_serial,
                                                     args.guest_serial,
                                                     require_receive_timeout=args.require_android_receive_timeout,
-                                                    installed_only=args.android_installed_only)
+                                                    installed_only=args.android_installed_only,
+                                                    require_direct_turn=args.require_android_direct_turn)
             print(json.dumps(evidence, indent=2))
             if args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")

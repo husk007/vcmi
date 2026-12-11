@@ -1,1 +1,1 @@
-Linux checkpoint after e02e5ca2439a8efab7f234c1d0a79b9271ff23a7: validate remote hero movement dialog fix and overlapping guest movement requests in the cache-backed match; verify both hero identities on all three peers before completing the match.
+Linux checkpoint after f0207994ced8e76ea074754c69784a0059c355dc: compile local hotseat-only turn handover and validate direct-turn acceptance collector regression on first/repeat Android captures. Prior overlapping guest moves checkpoint 48873310131 passed.

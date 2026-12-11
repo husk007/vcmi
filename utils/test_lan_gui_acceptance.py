@@ -1405,7 +1405,23 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 log.write("Human turn received for player blue\n")
             with guest_log.open("a") as log:
                 log.write("Human turn accepted for player blue\n")
-            live = capture("first-turn")
+            with self.assertRaisesRegex(ValueError, "host: expected direct network turn confirmation"):
+                capture("first-turn", require_direct_turn=True)
+            self.assertFalse((workspace / "first-turn").exists())
+
+            def mark_turn_mode(log_path, color, mode):
+                accepted = f"Human turn accepted for player {color}"
+                log_path.write_text(log_path.read_text().replace(
+                    accepted, f"Human turn confirmation mode for player {color}: {mode}\n" + accepted))
+
+            mark_turn_mode(host_log, "red", "direct")
+            mark_turn_mode(guest_log, "blue", "local hotseat")
+            with self.assertRaisesRegex(ValueError, "guest: expected direct network turn confirmation"):
+                capture("first-turn", require_direct_turn=True)
+            self.assertFalse((workspace / "first-turn").exists())
+            guest_log.write_text(guest_log.read_text().replace(": local hotseat", ": direct"))
+            live = capture("first-turn", require_direct_turn=True)
+            self.assertTrue(live["both_clients_direct_turn_confirmation"])
             with self.assertRaisesRegex(ValueError, "complete the first match"):
                 capture("repeat-turn")
             self.assertTrue(live["both_clients_accepted_gameplay_turn"])
@@ -1460,7 +1476,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 host_log.write_text(offer + "Player red will be lead by human\n"
                                     "Human turn received for player red\n"
                                     "Human turn accepted for player red\n")
-                live_repeat = capture("repeat-turn")
+                mark_turn_mode(host_log, "red", "direct")
+                mark_turn_mode(guest_log, "blue", "direct")
+                live_repeat = capture("repeat-turn", require_direct_turn=True)
+                self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
                 self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
                 self.assertEqual(live_repeat["host_payload_bytes"], 0)
                 self.assertTrue(live_repeat["temporary_preset_active"])
@@ -1642,7 +1661,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             host_log.write_text(offer + "Player red will be lead by human\n"
                                 "Human turn received for player red\n"
                                 "Human turn accepted for player red\n")
-            live_repeat = capture("repeat-turn")
+            mark_turn_mode(host_log, "red", "direct")
+            mark_turn_mode(guest_log, "blue", "direct")
+            live_repeat = capture("repeat-turn", require_direct_turn=True)
+            self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
             self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
             self.assertEqual(live_repeat["host_payload_bytes"], 0)
             self.assertTrue(live_repeat["temporary_preset_active"])
