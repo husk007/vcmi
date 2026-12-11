@@ -185,7 +185,8 @@ void HeroMovementController::onTryMoveHero(const CGHeroInstance * hero, const Tr
 
 	if(details.stopMovement())
 	{
-		if(duringMovement)
+		// Simultaneous turns also deliver stopping movement results for other heroes.
+		if(duringMovement && currentlyMovingHero == hero)
 			endMove(hero);
 		return;
 	}
@@ -275,6 +276,7 @@ void HeroMovementController::endMove(const CGHeroInstance * hero)
 {
 	assert(duringMovement == true);
 	assert(currentlyMovingHero != nullptr);
+	assert(currentlyMovingHero == hero);
 	duringMovement = false;
 	stoppingMovement = false;
 	currentlyMovingHero = nullptr;
