@@ -379,7 +379,6 @@ void CPlayerInterface::acceptTurn(QuestionID questionID, bool hotseatWait)
 void CPlayerInterface::heroMoved(const TryMoveHero & details, bool verbose)
 {
 	EVENT_HANDLER_CALLED_BY_CLIENT;
-	waitWhileDialog();
 	if(GAME->interface() != this)
 		return;
 
@@ -391,6 +390,17 @@ void CPlayerInterface::heroMoved(const TryMoveHero & details, bool verbose)
 
 	if (!hero)
 		return;
+
+	// Remote movement during our turn is not animated; do not stall packet processing on a local dialog.
+	if(!makingTurn || hero->tempOwner == playerID || replayFollowedPlayer())
+	{
+		waitWhileDialog();
+		if(GAME->interface() != this)
+			return;
+		hero = cb->getHero(details.id);
+		if(!hero)
+			return;
+	}
 
 	movementController->onTryMoveHero(hero, details);
 }
