@@ -8776,7 +8776,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						network->getContext().run_for(std::chrono::milliseconds(250));
 						std::ifstream log(freshLogs / "VCMI_Client_log.txt");
 						const std::string logText((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-						if(logText.find("LAN archive trust dialog opened") != std::string::npos)
+						if(logText.find("LAN archive trust dialog opened: prepare-and-join") != std::string::npos)
 						{
 							trustDialogOpened = true;
 							break;
@@ -8881,7 +8881,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
 						const auto beforeFullConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter()) << "Prepare must be available in the full room";
-						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeFullConsent));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeFullConsent));
 						// Keep the full-room preview, but decline the dialog before a seat opens.
 						const auto beforeFullDecline = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter("Escape"));
@@ -8908,7 +8908,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						// but the original action approved preparation only, not a playing seat.
 						const auto beforeOpenConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
-						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened", beforeOpenConsent));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeOpenConsent));
 						ASSERT_NE(readPreparationLog().find("LAN mod preview awaiting explicit archive consent", beforeOpenConsent), std::string::npos);
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
@@ -8988,7 +8988,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						}
 						const auto beforeRetry = trustLog().size();
 						ASSERT_TRUE(sendEnter());
-						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened", beforeRetry));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-and-join", beforeRetry));
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
@@ -9029,7 +9029,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
 						ASSERT_TRUE(sendEnter()) << "Unable to reopen the refreshed trust dialog";
-						ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened", refreshedAt), std::string::npos);
+						ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened: prepare-and-join", refreshedAt), std::string::npos);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_TRUE(sendEnter()) << "Unable to accept the refreshed trust dialog";
 						RecordProperty("guiArchiveOfferRefresh", "passed");

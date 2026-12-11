@@ -317,7 +317,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			CButton::tooltip(), [this](){ onDownloadCallback(); },
 			prepareIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE);
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
-			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
+			LIBRARY->generaltexth->translate(cachedLanJoinAllowed
+				? "vcmi.lobby.preview.lanArchivePrepareAndJoinButton" : "vcmi.lobby.preview.lanArchiveDownloadButton"), 120);
 	}
 	// Refreshing an unapproved offer must not open the trust dialog or start a transfer.
 	if(onRefresh)

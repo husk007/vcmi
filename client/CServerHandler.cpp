@@ -2075,7 +2075,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, hostArchives,
 			std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 		const auto bytes = ModVerificationInfo::estimateUncachedArchiveBytes(available, hostArchives);
-		std::string question = LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadConsent")
+		std::string question = LIBRARY->generaltexth->translate(autoJoin
+			? "vcmi.lobby.preview.lanArchiveConsentJoin" : "vcmi.lobby.preview.lanArchiveConsentPrepareOnly")
+			+ "\n" + LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadConsent")
 			+ "\n" + hostIdentity + "\n" + std::to_string((bytes + 1023) / 1024) + " KiB";
 		// Trust approval must identify the actual host packages, not just their combined size.
 		// Include cached archives too: a cache hit alone does not authorize first-time execution.
@@ -2087,7 +2089,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				if(!beginLanArchiveDownload(hostMods, hostArchives, autoJoin))
 					CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveDownloadFailed"), {});
 			}, []() { logGlobal->info("LAN archive trust declined"); });
-		logGlobal->info("LAN archive trust dialog opened");
+		logGlobal->info("LAN archive trust dialog opened: %s", autoJoin ? "prepare-and-join" : "prepare-only");
 	};
 	ENGINE->windows().createAndPushWindow<GlobalLobbyRoomWindow>(
 		roomDescription,
