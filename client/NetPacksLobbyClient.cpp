@@ -196,6 +196,16 @@ void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyPrepareStartGame(LobbyPrepareS
 	handler.logicConnection->enterLobbyConnectionMode();
 	// Host map generation can temporarily suspend its normal heartbeat loop.
 	handler.setLanPeerReceiveTimeout(std::chrono::minutes(10));
+
+	if(ENGINE && !settings["session"]["headless"].Bool()
+		&& handler.getState() == EClientState::LOBBY && handler.isGuest()
+		&& !handler.isServerLocal() && handler.serverMode == EServerMode::LOCAL
+		&& handler.loadMode == ELoadMode::MULTI && !handler.hotseatMode
+		&& !handler.isLanArchiveDownloading() && dynamic_cast<CLobbyScreen *>(SEL)
+		&& !ENGINE->windows().topWindow<CLoadingScreen>())
+	{
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>();
+	}
 }
 
 void ApplyOnLobbyHandlerNetPackVisitor::visitLobbyShowMessage(LobbyShowMessage &)
@@ -305,7 +315,7 @@ void ApplyOnLobbyScreenNetPackVisitor::visitLobbyShowMessage(LobbyShowMessage & 
 	if(!lobby) //stub: ignore message for game mode
 		return;
 	
-	lobby->buttonStart->block(false);
+	lobby->buttonStart->block(handler.isGuest());
 	handler.showServerError(pack.message.toString(&GAME->translator()));
 }
 
