@@ -1402,6 +1402,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with guest_log.open("a") as log:
                 log.write("Human turn accepted for player blue\n")
             live = capture("first-turn")
+            with self.assertRaisesRegex(ValueError, "complete the first match"):
+                capture("repeat-turn")
             self.assertTrue(live["both_clients_accepted_gameplay_turn"])
             self.assertEqual(live["host_payload_bytes"], 0 if installed_only else size)
             self.assertTrue(live["temporary_preset_active"])
@@ -1441,6 +1443,26 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                     capture("repeat")
                 # A second independent match must still require no archive, and
                 # both result screens must be captured before the preset is restored.
+                settings_path.write_text(json.dumps(temporary_first))
+                host_log.write_text(first_payload + "Player red will be lead by human\n"
+                                    "Human turn received for player red\n"
+                                    "Human turn accepted for player red\n")
+                guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n"
+                                     "Human turn received for player blue\n"
+                                     "Human turn accepted for player blue\n")
+                with self.assertRaisesRegex(ValueError, "repeat turn requires 0 host payload bytes"):
+                    capture("repeat-turn")
+                self.assertFalse((workspace / "repeat-turn").exists())
+                host_log.write_text(offer + "Player red will be lead by human\n"
+                                    "Human turn received for player red\n"
+                                    "Human turn accepted for player red\n")
+                live_repeat = capture("repeat-turn")
+                self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
+                self.assertEqual(live_repeat["host_payload_bytes"], 0)
+                self.assertTrue(live_repeat["temporary_preset_active"])
+                self.assertEqual(settings_path.read_text(), json.dumps(temporary_first))
+                settings_path.write_text(original_first)
+                self.assertTrue(live_repeat["installed_only"])
                 host_log.write_text(offer + host_result)
                 guest_log.write_text(guest_result)
                 self.assertEqual(capture("repeat-result")["host_payload_bytes"], 0)
@@ -1603,6 +1625,27 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(capture("first")["guest_personal_mods_loaded"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 capture("first-result")
+            settings_path.write_text(json.dumps(temporary_first))
+            host_log.write_text(first_payload + "Player red will be lead by human\n"
+                                "Human turn received for player red\n"
+                                "Human turn accepted for player red\n")
+            guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n"
+                                 "Human turn received for player blue\n"
+                                 "Human turn accepted for player blue\n")
+            with self.assertRaisesRegex(ValueError, "repeat turn requires 0 host payload bytes"):
+                capture("repeat-turn")
+            self.assertFalse((workspace / "repeat-turn").exists())
+            host_log.write_text(offer + "Player red will be lead by human\n"
+                                "Human turn received for player red\n"
+                                "Human turn accepted for player red\n")
+            live_repeat = capture("repeat-turn")
+            self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
+            self.assertEqual(live_repeat["host_payload_bytes"], 0)
+            self.assertTrue(live_repeat["temporary_preset_active"])
+            self.assertEqual(settings_path.read_text(), json.dumps(temporary_first))
+            settings_path.write_text(original_first)
+            self.assertEqual(live_repeat["sha256"], digest)
+            self.assertEqual(live_repeat["bytes"], size)
             host_log.write_text(first_payload)
             with self.assertRaisesRegex(ValueError, "0 repeat payload"):
                 capture("repeat")
