@@ -1,1 +1,1 @@
-Linux checkpoint after 422493149146eec26b1418cab2a32a5b867c22db: validate simultaneous-turn client movement ownership fix and prior real SDL repeat-match assertions where licensed runner is available. Remote stopping movement packets must not end a different locally moving hero's path.
+Linux checkpoint after e02e5ca2439a8efab7f234c1d0a79b9271ff23a7: validate remote hero movement dialog fix and overlapping guest movement requests in the cache-backed match; verify both hero identities on all three peers before completing the match.

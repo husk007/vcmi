@@ -5019,6 +5019,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
+		std::map<ObjectInstanceID, int3> successfulHeroDestinations;
 		std::vector<std::string> observedGuestNames;
 
 		void onConnectionFailed(const std::string & reason) override { error = reason; }
@@ -5105,7 +5106,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * moved = dynamic_cast<TryMoveHero *>(packet.get()))
 			{
 				if(moved->result == TryMoveHero::SUCCESS)
+				{
 					lastSuccessfulHeroDestination = moved->end;
+					successfulHeroDestinations.insert_or_assign(moved->id, moved->end);
+				}
 				return;
 			}
 			if(const auto * applied = dynamic_cast<PackageApplied *>(packet.get()))
@@ -5432,6 +5436,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
+		std::map<ObjectInstanceID, int3> successfulHeroDestinations;
 		bool archiveOnly = false;
 		bool disconnected = false;
 		std::size_t otherJoinNotifications = 0;
@@ -5536,7 +5541,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * moved = dynamic_cast<TryMoveHero *>(packet.get()))
 			{
 				if(moved->result == TryMoveHero::SUCCESS)
+				{
 					lastSuccessfulHeroDestination = moved->end;
+					successfulHeroDestinations.insert_or_assign(moved->id, moved->end);
+				}
 				return;
 			}
 			if(const auto * applied = dynamic_cast<PackageApplied *>(packet.get()))
@@ -7487,6 +7495,37 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// Player turns may become available sequentially or simultaneously.
 			std::set<PlayerColor> endedPlayers;
 			std::set<PlayerColor> guestsWithHeroMove;
+			std::map<PlayerColor, std::pair<ObjectInstanceID, int3>> pendingGuestMoves;
+			const auto submitGuestMove = [&](auto & guest, PlayerColor color)
+			{
+				ASSERT_NE(guest.activeGameState, nullptr);
+				const CGHeroInstance * selectedHero = nullptr;
+				for(int heroIndex = 0; heroIndex < 3; ++heroIndex)
+				{
+					const auto * candidate = guest.activeGameState->getMap().getHero(HeroTypeID(heroIndex));
+					if(candidate && candidate->getOwner() == color)
+						selectedHero = candidate;
+				}
+				ASSERT_NE(selectedHero, nullptr);
+				const auto origin = selectedHero->anchorPos();
+				const int3 destination(origin.x + 1, origin.y, origin.z);
+				guest.heroMoveAccepted.reset();
+				for(auto * destinations : {&host.successfulHeroDestinations,
+					&resumedConnection.successfulHeroDestinations, &playingConcurrentPlayer.successfulHeroDestinations})
+					destinations->erase(selectedHero->id);
+				ASSERT_TRUE(pendingGuestMoves.emplace(color, std::make_pair(selectedHero->id, destination)).second);
+				MoveHero move({destination}, EPathfindingLayer::LAND, selectedHero->id, false);
+				move.player = color;
+				move.requestID = 2;
+				guest.peer->sendPack(move);
+			};
+			if(generatedThreeHumanMap && simultaneousCacheMatch)
+			{
+				// Queue both guest moves before pumping either connection or ending a turn.
+				submitGuestMove(resumedConnection, *resumedConnection.ownedGameplayColor);
+				submitGuestMove(playingConcurrentPlayer, *playingConcurrentPlayer.ownedGameplayColor);
+				ASSERT_EQ(pendingGuestMoves.size(), 2U);
+			}
 			for(std::size_t turnIndex = 0; turnIndex < players.size(); ++turnIndex)
 			{
 				network->getContext().restart();
@@ -7515,50 +7554,33 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				{
 					auto & movingGuest = activeClient->peer == resumedConnection.peer.get()
 						? resumedConnection : playingConcurrentPlayer;
-					ASSERT_NE(movingGuest.activeGameState, nullptr);
-					const CGHeroInstance * selectedHero = nullptr;
-					for(int heroIndex = 0; heroIndex < 3; ++heroIndex)
+					const auto color = *activeClient->ownColor;
+					if(!simultaneousCacheMatch)
+						submitGuestMove(movingGuest, color);
+					ASSERT_TRUE(pendingGuestMoves.contains(color));
+					const auto & [heroId, destination] = pendingGuestMoves.at(color);
+					const auto allPeersReceivedMove = [&]()
 					{
-						const auto * candidate = movingGuest.activeGameState->getMap().getHero(HeroTypeID(heroIndex));
-						if(candidate && candidate->getOwner() == *activeClient->ownColor)
-							selectedHero = candidate;
-					}
-					ASSERT_NE(selectedHero, nullptr);
-					const auto origin = selectedHero->anchorPos();
-					const int3 destination(origin.x + 1, origin.y, origin.z);
-					movingGuest.heroMoveAccepted.reset();
-					host.lastSuccessfulHeroDestination.reset();
-					resumedConnection.lastSuccessfulHeroDestination.reset();
-					playingConcurrentPlayer.lastSuccessfulHeroDestination.reset();
-					MoveHero move({destination}, EPathfindingLayer::LAND, selectedHero->id, false);
-					move.player = *activeClient->ownColor;
-					move.requestID = 2;
-					activeClient->peer->sendPack(move);
+						return host.successfulHeroDestinations.contains(heroId)
+							&& resumedConnection.successfulHeroDestinations.contains(heroId)
+							&& playingConcurrentPlayer.successfulHeroDestinations.contains(heroId);
+					};
 					network->getContext().restart();
 					const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-					while((!movingGuest.heroMoveAccepted.has_value()
-						|| !host.lastSuccessfulHeroDestination.has_value()
-						|| !resumedConnection.lastSuccessfulHeroDestination.has_value()
-						|| !playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
+					while((!movingGuest.heroMoveAccepted.has_value() || !allPeersReceivedMove())
 						&& std::chrono::steady_clock::now() < moveDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(movingGuest.heroMoveAccepted.has_value())
-						<< "Production server never acknowledged the guest's hero move";
-					ASSERT_TRUE(movingGuest.heroMoveAccepted.value())
-						<< "Production server rejected the guest's hero move";
-					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value())
-						<< "Host never received the guest's successful hero movement";
-					ASSERT_TRUE(resumedConnection.lastSuccessfulHeroDestination.has_value())
-						<< "Prepared guest missed the successful hero movement";
-					ASSERT_TRUE(playingConcurrentPlayer.lastSuccessfulHeroDestination.has_value())
-						<< "Second guest missed the successful hero movement";
-					ASSERT_EQ(*host.lastSuccessfulHeroDestination, destination);
-					ASSERT_EQ(*resumedConnection.lastSuccessfulHeroDestination, destination);
-					ASSERT_EQ(*playingConcurrentPlayer.lastSuccessfulHeroDestination, destination);
+					ASSERT_TRUE(movingGuest.heroMoveAccepted.value_or(false))
+						<< "Production server did not accept the guest's hero move";
+					ASSERT_TRUE(allPeersReceivedMove())
+						<< "A LAN peer missed the successful move for this hero";
+					ASSERT_EQ(host.successfulHeroDestinations.at(heroId), destination);
+					ASSERT_EQ(resumedConnection.successfulHeroDestinations.at(heroId), destination);
+					ASSERT_EQ(playingConcurrentPlayer.successfulHeroDestinations.at(heroId), destination);
 					if(simultaneousCacheMatch)
 						ASSERT_FALSE(host.completedGameplayTurns.contains(*host.ownedGameplayColor))
 							<< "Both guests must be able to move before the host ends its turn";
-					guestsWithHeroMove.insert(move.player);
+					guestsWithHeroMove.insert(color);
 				}
 				EndTurn finishTurn;
 				finishTurn.player = *activeClient->ownColor;
