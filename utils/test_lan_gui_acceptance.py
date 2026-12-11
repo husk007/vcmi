@@ -1646,6 +1646,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             settings_path.write_text(original_first)
             self.assertEqual(live_repeat["sha256"], digest)
             self.assertEqual(live_repeat["bytes"], size)
+            guest_log.write_text(guest_personal_log)
             host_log.write_text(first_payload)
             with self.assertRaisesRegex(ValueError, "0 repeat payload"):
                 capture("repeat")
