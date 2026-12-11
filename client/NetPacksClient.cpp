@@ -607,6 +607,8 @@ void ApplyClientNetPackVisitor::visitTryMoveHero(TryMoveHero & pack)
 	}
 
 	GAME->map().waitForOngoingAnimations();
+	if(pack.result == TryMoveHero::SUCCESS && pack.start != pack.end)
+		logNetwork->debug("Hero movement applied for player %s", player.toString());
 }
 
 void ApplyClientNetPackVisitor::visitNewStructures(NewStructures & pack)

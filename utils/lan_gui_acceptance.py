@@ -237,6 +237,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiNoArchivePayloadDuringMatch",
     "guiBothGuestsRecoveredRejectedStart",
     "guiBothGuestsFinishedLoadingBeforeGameplay",
+    "guiBothGuestsAppliedHostMovement",
     "guiRepeatSimultaneousTurns",
 })
 

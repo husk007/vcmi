@@ -9913,6 +9913,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
 					EXPECT_EQ(*host.lastSuccessfulHeroDestination, destination);
 
+					// The server result alone cannot establish that either SDL client processed the move.
+					const auto movementMarker = "Hero movement applied for player " + host.ownedGameplayColor->toString();
+					const auto bothGuestsAppliedMove = [&]()
+					{
+						return readClientLog(firstLogs).find(movementMarker) != std::string::npos
+							&& readClientLog(secondLogs).find(movementMarker) != std::string::npos;
+					};
+					const auto guestMoveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+					network->getContext().restart();
+					while(!bothGuestsAppliedMove() && std::chrono::steady_clock::now() < guestMoveDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(bothGuestsAppliedMove())
+						<< "Both real graphical clients must apply the host's movement before the host ends its turn";
+					RecordProperty("guiBothGuestsAppliedHostMovement", "passed");
+
 					if(simultaneousGuiMatch)
 					{
 						// The host remains in its first turn while both SDL clients submit EndTurn.
