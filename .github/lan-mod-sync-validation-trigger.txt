@@ -1,1 +1,1 @@
-Linux checkpoint after failed run #48933409407 on 20cc8ef4205c1620240343a56c48aad7323de36b: validate the production TurnTimerHandler fix for absent player colors and existing timed repeat-match regression, including independent confirmations and zero repeat payload.
+Linux checkpoint after 76f7ea0c144d23609ac349c85e7fe3f96ecae535: validate independent paused/running clocks and frozen completed guest clocks in the real simultaneous cache-backed repeat match; previous full validation #48944069007 passed after absent-player timer fix.

@@ -7733,6 +7733,47 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(playingConcurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
 					<< "Second LAN guest missed a completed turn";
 				endedPlayers.insert(finishTurn.player);
+				if(simultaneousCacheMatch && finishTurn.player != *host.ownedGameplayColor)
+				{
+					// The host remains in its first turn while each guest finishes.
+					const auto hostColor = *host.ownedGameplayColor;
+					const std::array<const std::map<PlayerColor, TurnTimerInfo> *, 3> peerTimers{{
+						&host.observedTurnTimers, &resumedConnection.observedTurnTimers,
+						&playingConcurrentPlayer.observedTurnTimers
+					}};
+					std::array<int, 3> hostTimes{};
+					std::array<int, 3> guestTimes{};
+					for(std::size_t i = 0; i < peerTimers.size(); ++i)
+					{
+						const auto & timers = *peerTimers[i];
+						ASSERT_TRUE(timers.contains(finishTurn.player));
+						ASSERT_TRUE(timers.contains(hostColor));
+						ASSERT_TRUE(timers.at(finishTurn.player).isTurnEnded);
+						ASSERT_FALSE(timers.at(hostColor).isTurnEnded);
+						guestTimes[i] = timers.at(finishTurn.player).turnTimer;
+						hostTimes[i] = timers.at(hostColor).turnTimer;
+					}
+					const auto hostContinuesCounting = [&]()
+					{
+						for(std::size_t i = 0; i < peerTimers.size(); ++i)
+							if(peerTimers[i]->at(hostColor).turnTimer >= hostTimes[i])
+								return false;
+						return true;
+					};
+					const auto countdownDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+					network->getContext().restart();
+					while(!hostContinuesCounting() && std::chrono::steady_clock::now() < countdownDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(hostContinuesCounting())
+						<< "The host clock must keep counting after a guest ends its turn";
+					for(std::size_t i = 0; i < peerTimers.size(); ++i)
+					{
+						const auto & endedTimer = peerTimers[i]->at(finishTurn.player);
+						ASSERT_TRUE(endedTimer.isTurnEnded);
+						ASSERT_EQ(endedTimer.turnTimer, guestTimes[i])
+							<< "A completed guest turn must not consume time while the host is still playing";
+					}
+				}
 			}
 			if(generatedThreeHumanMap)
 			{
