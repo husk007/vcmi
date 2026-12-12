@@ -8218,6 +8218,133 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(*replacementInstalled.lastSuccessfulHeroDestination, destination);
 					ASSERT_EQ(*replacementCached.lastSuccessfulHeroDestination, destination);
 
+
+					// Complete the replacement match through all three independent connections.
+					const std::array<ActiveTurnClient, 3> replacementPlayers{{
+						{replacementHost.peer.get(), replacementHost.ownedGameplayColor,
+							&replacementHost.notifiedGameplayTurns, &replacementHost.endTurnAccepted},
+						{replacementInstalled.peer.get(), replacementInstalled.ownedGameplayColor,
+							&replacementInstalled.notifiedGameplayTurns, &replacementInstalled.endTurnAccepted},
+						{replacementCached.peer.get(), replacementCached.ownedGameplayColor,
+							&replacementCached.notifiedGameplayTurns, &replacementCached.endTurnAccepted}
+					}};
+					std::set<PlayerColor> replacementColors;
+					for(const auto & player : replacementPlayers)
+					{
+						ASSERT_TRUE(player.ownColor.has_value());
+						replacementColors.insert(*player.ownColor);
+					}
+					ASSERT_EQ(replacementColors.size(), replacementPlayers.size());
+					const auto verifyMove = [&](auto & player, ObjectInstanceID heroId, const int3 & target, int requestId)
+					{
+						for(auto * positions : {&replacementHost.successfulHeroDestinations,
+							&replacementInstalled.successfulHeroDestinations, &replacementCached.successfulHeroDestinations})
+							positions->erase(heroId);
+						MoveHero request({target}, EPathfindingLayer::LAND, heroId, false);
+						request.player = *player.ownedGameplayColor;
+						request.requestID = requestId;
+						player.peer->sendPack(request);
+						ASSERT_TRUE(pump([&]()
+						{
+							return player.heroMoveResults.contains(request.requestID)
+								&& replacementHost.successfulHeroDestinations.contains(heroId)
+								&& replacementInstalled.successfulHeroDestinations.contains(heroId)
+								&& replacementCached.successfulHeroDestinations.contains(heroId);
+						}, 20));
+						ASSERT_TRUE(player.heroMoveResults.at(request.requestID));
+						EXPECT_EQ(replacementHost.successfulHeroDestinations.at(heroId), target);
+						EXPECT_EQ(replacementInstalled.successfulHeroDestinations.at(heroId), target);
+						EXPECT_EQ(replacementCached.successfulHeroDestinations.at(heroId), target);
+					};
+					const auto moveGuest = [&](auto & guest)
+					{
+						ASSERT_NE(guest.activeGameState, nullptr);
+						const CGHeroInstance * guestHero = nullptr;
+						for(int index = 0; index < 3; ++index)
+						{
+							const auto * candidate = guest.activeGameState->getMap().getHero(HeroTypeID(index));
+							if(candidate && candidate->getOwner() == *guest.ownedGameplayColor)
+								guestHero = candidate;
+						}
+						ASSERT_NE(guestHero, nullptr);
+						const auto position = guestHero->anchorPos();
+						ASSERT_NO_FATAL_FAILURE(verifyMove(guest, guestHero->id,
+							int3(position.x + 1, position.y, position.z), 2));
+					};
+					std::set<PlayerColor> finishedReplacementTurns;
+					for(std::size_t turn = 0; turn < replacementPlayers.size(); ++turn)
+					{
+						auto active = replacementPlayers.end();
+						ASSERT_TRUE(pump([&]()
+						{
+							active = std::find_if(replacementPlayers.begin(), replacementPlayers.end(), [&](const ActiveTurnClient & player)
+							{
+								return !finishedReplacementTurns.contains(*player.ownColor)
+									&& player.startedTurns->contains(*player.ownColor);
+							});
+							return active != replacementPlayers.end();
+						}, 20));
+						if(active->peer == replacementInstalled.peer.get())
+							ASSERT_NO_FATAL_FAILURE(moveGuest(replacementInstalled));
+						else if(active->peer == replacementCached.peer.get())
+							ASSERT_NO_FATAL_FAILURE(moveGuest(replacementCached));
+						ASSERT_FALSE(active->appliedResult->has_value());
+						EndTurn end;
+						end.player = *active->ownColor;
+						end.requestID = 1;
+						active->peer->sendPack(end);
+						ASSERT_TRUE(pump([&]()
+						{
+							return active->appliedResult->has_value()
+								&& replacementHost.completedGameplayTurns.contains(end.player)
+								&& replacementInstalled.completedGameplayTurns.contains(end.player)
+								&& replacementCached.completedGameplayTurns.contains(end.player);
+						}, 20));
+						ASSERT_TRUE(active->appliedResult->value());
+						finishedReplacementTurns.insert(end.player);
+					}
+					ASSERT_EQ(finishedReplacementTurns, replacementColors);
+					ASSERT_TRUE(pump([&]()
+					{
+						const auto starts = replacementHost.gameplayTurnStarts.find(color);
+						return replacementHost.observedGameplayDays.contains(2U)
+							&& replacementInstalled.observedGameplayDays.contains(2U)
+							&& replacementCached.observedGameplayDays.contains(2U)
+							&& starts != replacementHost.gameplayTurnStarts.end() && starts->second >= 2;
+					}, 20));
+					ASSERT_TRUE(replacementHost.gameplayOutcomes.empty());
+					ASSERT_TRUE(replacementInstalled.gameplayOutcomes.empty());
+					ASSERT_TRUE(replacementCached.gameplayOutcomes.empty());
+
+					ASSERT_NO_FATAL_FAILURE(verifyMove(replacementHost, hero->id, origin, 3));
+					std::optional<int3> objective;
+					for(const auto & object : replacementHost.activeGameState->getMap().getObjects())
+					{
+						if(!object || object->ID != Obj::RESOURCE)
+							continue;
+						const auto target = hero->convertFromVisitablePos(object->visitablePos());
+						if(target.z == origin.z && std::abs(target.x - origin.x) <= 1
+							&& std::abs(target.y - origin.y) <= 1 && target != origin)
+						{
+							ASSERT_FALSE(objective.has_value());
+							objective = target;
+						}
+					}
+					ASSERT_TRUE(objective.has_value()) << "Replacement match has no reachable victory resource";
+					MoveHero collect({*objective}, EPathfindingLayer::LAND, hero->id, false);
+					collect.player = color;
+					collect.requestID = 4;
+					replacementHost.peer->sendPack(collect);
+					std::map<PlayerColor, bool> expectedReplacementOutcomes;
+					for(const auto playerColor : replacementColors)
+						expectedReplacementOutcomes.emplace(playerColor, playerColor == color);
+					ASSERT_TRUE(pump([&]()
+					{
+						return replacementHost.gameplayOutcomes == expectedReplacementOutcomes
+							&& replacementInstalled.gameplayOutcomes == expectedReplacementOutcomes
+							&& replacementCached.gameplayOutcomes == expectedReplacementOutcomes;
+					}, 30)) << "All replacement match peers must receive authoritative victory and defeat";
+
 					std::ifstream replacementLog(replacementLogPath);
 					ASSERT_TRUE(replacementLog.is_open());
 					const std::string telemetry((std::istreambuf_iterator<char>(replacementLog)),
@@ -8235,6 +8362,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					replacementNetwork->getContext().run_for(std::chrono::milliseconds(250));
 					replacementNetwork->stop();
 					RecordProperty("linuxHostLossReplacementGameplayZeroPayload", "passed");
+					RecordProperty("linuxHostLossReplacementCompleteMatch", "passed");
 				}
 #endif
 				if(!HasFailure())
