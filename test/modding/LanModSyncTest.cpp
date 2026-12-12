@@ -7402,11 +7402,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LobbySetMap restoreSelectedMap;
 			restoreSelectedMap.mapInfo = chosenMap;
 			host.peer->sendPack(restoreSelectedMap);
-			// Exercise simultaneous turns in the cache-only Linux repeat match;
-			// the ordinary and mixed matches retain their sequential turn coverage.
-			const bool simultaneousCacheMatch = cacheMatchRequested && !mixedMatchRequested
-				&& std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID");
-			if(simultaneousCacheMatch)
+			// Keep sequential coverage in the mixed and interrupted matches.
+			// The Windows completed match also exercises timed turns with a legacy guest.
+			const bool windowsTimedMatch = !cacheMatchRequested && !interruptActiveMatch
+				&& std::getenv("VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID");
+			const bool simultaneousTimedMatch = windowsTimedMatch || (cacheMatchRequested && !mixedMatchRequested
+				&& std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"));
+			if(simultaneousTimedMatch)
 			{
 				LobbySetSimturns simturns;
 				simturns.simturnsInfo.requiredTurns = 3;
@@ -7526,7 +7528,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(ownedPlayers.size(), players.size())
 				<< "The three LAN connections must own different player colors";
 
-			if(simultaneousCacheMatch)
+			if(simultaneousTimedMatch)
 			{
 				const auto allTurnsStarted = [&]()
 				{
@@ -7643,7 +7645,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				move.requestID = 2;
 				guest.peer->sendPack(move);
 			};
-			if(generatedThreeHumanMap && simultaneousCacheMatch)
+			if(generatedThreeHumanMap && simultaneousTimedMatch)
 			{
 				// Queue both guest moves before pumping either connection or ending a turn.
 				submitGuestMove(resumedConnection, *resumedConnection.ownedGameplayColor);
@@ -7661,7 +7663,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{
 						return client.ownColor && !endedPlayers.contains(*client.ownColor)
 							&& client.startedTurns->contains(*client.ownColor)
-							&& (!simultaneousCacheMatch || client.peer != host.peer.get()
+							&& (!simultaneousTimedMatch || client.peer != host.peer.get()
 								|| endedPlayers.size() == players.size() - 1);
 					});
 					if(activeClient != players.end())
@@ -7679,7 +7681,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					auto & movingGuest = activeClient->peer == resumedConnection.peer.get()
 						? resumedConnection : playingConcurrentPlayer;
 					const auto color = *activeClient->ownColor;
-					if(!simultaneousCacheMatch)
+					if(!simultaneousTimedMatch)
 						submitGuestMove(movingGuest, color);
 					ASSERT_TRUE(pendingGuestMoves.contains(color));
 					const auto & [heroId, destination] = pendingGuestMoves.at(color);
@@ -7701,12 +7703,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(host.successfulHeroDestinations.at(heroId), destination);
 					ASSERT_EQ(resumedConnection.successfulHeroDestinations.at(heroId), destination);
 					ASSERT_EQ(playingConcurrentPlayer.successfulHeroDestinations.at(heroId), destination);
-					if(simultaneousCacheMatch)
+					if(simultaneousTimedMatch)
 						ASSERT_FALSE(host.completedGameplayTurns.contains(*host.ownedGameplayColor))
 							<< "Both guests must be able to move before the host ends its turn";
 					guestsWithHeroMove.insert(color);
 				}
-				if(generatedThreeHumanMap && simultaneousCacheMatch && activeClient->peer == host.peer.get())
+				if(generatedThreeHumanMap && simultaneousTimedMatch && activeClient->peer == host.peer.get())
 				{
 					ASSERT_EQ(endedPlayers.size(), 2U);
 					ASSERT_TRUE(endedPlayers.contains(*resumedConnection.ownedGameplayColor));
@@ -7754,7 +7756,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					};
 					ASSERT_NO_FATAL_FAILURE(verifyHostMove(destination, 5));
 					ASSERT_NO_FATAL_FAILURE(verifyHostMove(origin, 6));
-					RecordProperty("linuxCacheHostMovesAfterGuestTurns", "passed");
+					RecordProperty(windowsTimedMatch ? "windowsTimedHostMovesAfterGuestTurns"
+						: "linuxCacheHostMovesAfterGuestTurns", "passed");
 				}
 				EndTurn finishTurn;
 				finishTurn.player = *activeClient->ownColor;
@@ -7783,7 +7786,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(playingConcurrentPlayer.completedGameplayTurns.contains(finishTurn.player))
 					<< "Second LAN guest missed a completed turn";
 				endedPlayers.insert(finishTurn.player);
-				if(simultaneousCacheMatch && finishTurn.player != *host.ownedGameplayColor)
+				if(simultaneousTimedMatch && finishTurn.player != *host.ownedGameplayColor)
 				{
 					// The host remains in its first turn while each guest finishes.
 					const auto hostColor = *host.ownedGameplayColor;
@@ -7867,7 +7870,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(secondHostTurn()) << "Host never received its second gameplay turn";
-				if(simultaneousCacheMatch)
+				if(simultaneousTimedMatch)
 				{
 					const auto allConfirmedAgain = [&]()
 					{
@@ -7883,7 +7886,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_FALSE(host.turnConfirmation.rejected);
 					ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
 					ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
-					RecordProperty("linuxCacheTimedTurnConfirmations", "passed");
+					RecordProperty(windowsTimedMatch ? "windowsTimedTurnConfirmations"
+						: "linuxCacheTimedTurnConfirmations", "passed");
 				}
 				if(interruptActiveMatch)
 				{
@@ -8051,7 +8055,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{
 						RecordProperty(mixedMatchRequested ? "linuxMixedInstalledCachedCompleteMatchZeroPayload"
 							: "linuxRecoveredCacheCompleteMatchZeroPayload", "passed");
-						if(simultaneousCacheMatch)
+						if(simultaneousTimedMatch)
 							RecordProperty("linuxCacheSimultaneousTurns", "passed");
 						if(lostHostAfterMatch)
 							RecordProperty("linuxCacheMatchHostLossAfterResult", "passed");
@@ -8061,6 +8065,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(generatedThreeHumanMap && !HasFailure())
 			{
 				RecordProperty("bothLanGuestsMovedHeroes", "passed");
+				if(windowsTimedMatch)
+					RecordProperty("windowsSimultaneousTurns", "passed");
 				if(!cacheMatchRequested && !interruptActiveMatch)
 					RecordProperty("negotiatedAndLegacyCompleteMatch", "passed");
 				if(installedJoinPayload)

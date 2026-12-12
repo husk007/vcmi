@@ -224,7 +224,9 @@ def run(args):
                 if live_host_test.find("./properties/property[@name='negotiatedAndLegacyCompleteMatch']") is not None:
                     raise RuntimeError("Interrupted match unexpectedly reported a completed game")
             else:
-                required_properties += ["negotiatedAndLegacyCompleteMatch", "windowsMatchHostLossAfterResult"]
+                required_properties += ["negotiatedAndLegacyCompleteMatch", "windowsMatchHostLossAfterResult",
+                                        "windowsTimedTurnConfirmations", "windowsTimedHostMovesAfterGuestTurns",
+                                        "windowsSimultaneousTurns"]
             for property_name in required_properties:
                 evidence = live_host_test.find(f"./properties/property[@name='{property_name}']")
                 if evidence is None or evidence.get("value") != "passed":
