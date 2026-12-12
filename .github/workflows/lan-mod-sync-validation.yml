@@ -580,7 +580,7 @@ jobs:
           for path, required in (
               (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult", "linuxCacheSimultaneousTurns",
-                             "linuxCacheTimedTurnConfirmations")),
+                             "linuxCacheTimedTurnConfirmations", "linuxCacheHostMovesAfterGuestTurns")),
               (sys.argv[2], ("linuxMixedInstalledCachedJoinZeroPayload",
                              "linuxMixedInstalledCachedCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult")),
