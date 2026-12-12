@@ -220,7 +220,10 @@ def run(args):
                                    "installedOnlyMatchZeroPayload",
                                    "installedOnlyLiveOfferChangedDuringRelaunch"]
             if args.active_loss:
-                required_properties.append("windowsMatchHostLossDuringTurn")
+                required_properties += ["windowsMatchHostLossDuringTurn",
+                                        "windowsTimedHostLossDuringPendingTurn",
+                                        "windowsTimedHostMovesAfterGuestTurns",
+                                        "windowsSimultaneousTurns"]
                 if live_host_test.find("./properties/property[@name='negotiatedAndLegacyCompleteMatch']") is not None:
                     raise RuntimeError("Interrupted match unexpectedly reported a completed game")
             else:

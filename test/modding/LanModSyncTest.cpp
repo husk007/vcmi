@@ -7402,9 +7402,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			LobbySetMap restoreSelectedMap;
 			restoreSelectedMap.mapInfo = chosenMap;
 			host.peer->sendPack(restoreSelectedMap);
-			// Keep sequential coverage in the mixed and interrupted matches.
-			// The Windows completed match also exercises timed turns with a legacy guest.
-			const bool windowsTimedMatch = !cacheMatchRequested && !interruptActiveMatch
+			// Keep sequential coverage in the Linux mixed match.
+			const bool windowsTimedMatch = !cacheMatchRequested
 				&& std::getenv("VCMI_LAN_TEST_WINDOWS_MATCH_HOST_PID");
 			const bool simultaneousTimedMatch = windowsTimedMatch || (cacheMatchRequested && !mixedMatchRequested
 				&& std::getenv("VCMI_LAN_TEST_CACHE_MATCH_HOST_PID"));
@@ -7759,6 +7758,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					RecordProperty(windowsTimedMatch ? "windowsTimedHostMovesAfterGuestTurns"
 						: "linuxCacheHostMovesAfterGuestTurns", "passed");
 				}
+				// Leave the prepared guest's second turn unconfirmed in the Windows loss match.
+				if(windowsTimedMatch && interruptActiveMatch && activeClient->peer == host.peer.get())
+					resumedConnection.turnConfirmation.deferred = true;
 				EndTurn finishTurn;
 				finishTurn.player = *activeClient->ownColor;
 				finishTurn.requestID = 1;
@@ -7870,7 +7872,45 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(secondHostTurn()) << "Host never received its second gameplay turn";
-				if(simultaneousTimedMatch)
+				if(windowsTimedMatch && interruptActiveMatch)
+				{
+					const auto waitingColor = *resumedConnection.ownedGameplayColor;
+					const auto hostColor = *host.ownedGameplayColor;
+					const auto pendingTurnObserved = [&]()
+					{
+						if(!resumedConnection.turnConfirmation.pending.has_value()
+							|| resumedConnection.turnConfirmation.accepted.size() != 1
+							|| host.turnConfirmation.accepted.size() != 2
+							|| playingConcurrentPlayer.turnConfirmation.accepted.size() != 2)
+							return false;
+						for(const auto * timers : {&host.observedTurnTimers,
+							&resumedConnection.observedTurnTimers, &playingConcurrentPlayer.observedTurnTimers})
+						{
+							const auto waiting = timers->find(waitingColor);
+							const auto running = timers->find(hostColor);
+							if(waiting == timers->end() || running == timers->end())
+								return false;
+							if(waiting->second.isActive || waiting->second.isTurnEnded
+								|| waiting->second.isBattle || waiting->second.turnTimer != 300000)
+								return false;
+							if(!running->second.isActive || running->second.isTurnEnded
+								|| running->second.isBattle || running->second.turnTimer <= 0
+								|| running->second.turnTimer >= 300000)
+								return false;
+						}
+						return true;
+					};
+					const auto confirmationDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+					network->getContext().restart();
+					while(!pendingTurnObserved() && std::chrono::steady_clock::now() < confirmationDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(pendingTurnObserved())
+						<< "Prepared guest must still be awaiting day-two confirmation when the host is lost";
+					ASSERT_FALSE(host.turnConfirmation.rejected);
+					ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
+					ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
+				}
+				else if(simultaneousTimedMatch)
 				{
 					const auto allConfirmedAgain = [&]()
 					{
@@ -8084,6 +8124,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_FALSE(std::filesystem::exists(stagedData / "Mods" / requiredMod));
 					RecordProperty(interruptActiveMatch ? "windowsMatchHostLossDuringTurn"
 						: "windowsMatchHostLossAfterResult", "passed");
+					if(windowsTimedMatch && interruptActiveMatch)
+					{
+						ASSERT_TRUE(resumedConnection.turnConfirmation.pending.has_value());
+						ASSERT_EQ(resumedConnection.turnConfirmation.accepted.size(), 1U);
+						RecordProperty("windowsTimedHostLossDuringPendingTurn", "passed");
+					}
 				}
 #endif
 			}
