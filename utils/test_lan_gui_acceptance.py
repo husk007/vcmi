@@ -1486,8 +1486,30 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                         require_timed_turn=True)
             with guest_log.open("a") as log:
                 log.write(clock_update("red", 299000))
+            # Existing host movement must not satisfy the waiting-guest checkpoint.
+            with self.assertRaisesRegex(ValueError, "no server-confirmed guest end turn"):
+                capture("first-turn", require_waiting_guest_movement=True)
+            for log_path in (host_log, guest_log):
+                with log_path.open("a") as log:
+                    log.write("Server gives turn to red\nServer ends turn of blue\n")
+            with self.assertRaisesRegex(ValueError, "host: expected two host movements"):
+                capture("first-turn", require_waiting_guest_movement=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player red\n" * 2)
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            with self.assertRaisesRegex(ValueError, "guest: expected two host movements"):
+                capture("first-turn", require_waiting_guest_movement=True)
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            before_next_turn = guest_log.read_text()
+            guest_log.write_text(before_next_turn + "Server gives turn to blue\n")
+            with self.assertRaisesRegex(ValueError, "guest has already started another turn"):
+                capture("first-turn", require_waiting_guest_movement=True)
+            guest_log.write_text(before_next_turn)
             live = capture("first-turn", require_direct_turn=True, require_second_turn=True,
-                           require_timed_turn=True)
+                           require_timed_turn=True, require_waiting_guest_movement=True)
+            self.assertTrue(live["both_clients_applied_two_host_moves_after_guest_end_turn"])
             self.assertTrue(live["both_clients_received_both_running_turn_clocks"])
             self.assertTrue(live["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(live["both_clients_applied_remote_hero_movement"])

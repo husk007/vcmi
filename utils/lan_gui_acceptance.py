@@ -1115,6 +1115,10 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "--require-android-timed-turn to both live captures. The client debug logs must show\n"
         "decreasing positive turn-clock updates for both colors on both phones after local\n"
         "acceptance. Keep network debug logging enabled for this scenario.\n"
+        "For simultaneous turns, have the guest end its turn while the host stays active.\n"
+        "Move the host hero at least two tiles after the guest ends, then capture with\n"
+        "--require-android-waiting-guest-movement before the host ends its turn. Both\n"
+        "client logs must show two fresh host movement packets in that waiting interval.\n"
         "If a player has not accepted a turn, the failed capture retains both client logs\n"
         "in a separate first-turn-failed-* directory; it does not count as acceptance.\n"
         "After first-result and first, join again and capture repeat-turn when both players\n"
@@ -1366,7 +1370,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              host_serial: str, guest_serial: str,
                              require_receive_timeout: bool = False, *, installed_only=False,
                              require_direct_turn=False, require_remote_movement=False,
-                             require_second_turn=False, require_timed_turn=False) -> dict:
+                             require_second_turn=False, require_timed_turn=False,
+                             require_waiting_guest_movement=False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
     if require_direct_turn and phase not in ("first-turn", "repeat-turn"):
         raise ValueError("direct-turn requirement must be selected at first-turn or repeat-turn")
@@ -1376,6 +1381,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         raise ValueError("second-turn requirement must be selected at first-turn or repeat-turn")
     if require_timed_turn and phase not in ("first-turn", "repeat-turn"):
         raise ValueError("timed-turn requirement must be selected at first-turn or repeat-turn")
+    if require_waiting_guest_movement and phase not in ("first-turn", "repeat-turn"):
+        raise ValueError("waiting-guest movement requirement must be selected at first-turn or repeat-turn")
     require_remote_movement = require_remote_movement or require_second_turn
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
@@ -1736,6 +1743,30 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                                 fail_turn(f"{role} has not applied a remote hero movement in the second turn of {remote_color}")
                         elif not any(line.endswith(marker) for line in lines):
                             fail_turn(f"{role} has not applied a remote hero movement for player {remote_color}")
+                if require_waiting_guest_movement:
+                    host_color, guest_color = colors
+                    for role, local_color in zip(("host", "guest"), colors):
+                        content = (stage / (role + ".log")).read_text(encoding="utf-8", errors="replace")
+                        initialized = content.index(f"Player {local_color} will be lead by human")
+                        lines = content[initialized:].splitlines()
+                        guest_ends = [i for i, line in enumerate(lines)
+                                      if line.endswith(f"Server ends turn of {guest_color}")]
+                        if not guest_ends:
+                            fail_turn(f"{role}: no server-confirmed guest end turn")
+                        end = guest_ends[-1]
+                        host_starts = [i for i, line in enumerate(lines[:end])
+                                       if line.endswith(f"Server gives turn to {host_color}")]
+                        if not host_starts or any(
+                                line.endswith(f"Server ends turn of {host_color}")
+                                for line in lines[host_starts[-1] + 1:]):
+                            fail_turn(f"{role}: host must still be in the same active turn")
+                        waiting = lines[end + 1:]
+                        if any(line.endswith(f"Server gives turn to {guest_color}") for line in waiting):
+                            fail_turn(f"{role}: guest has already started another turn")
+                        moves = sum(line.endswith(f"Hero movement applied for player {host_color}")
+                                    for line in waiting)
+                        if moves < 2:
+                            fail_turn(f"{role}: expected two host movements after guest ended its turn")
                 if require_timed_turn:
                     for role, local_color in zip(("host", "guest"), colors):
                         content = (stage / (role + ".log")).read_text(encoding="utf-8", errors="replace")
@@ -1778,6 +1809,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                         evidence["both_clients_accepted_second_turn_and_applied_remote_movement"] = True
                     if require_timed_turn:
                         evidence["both_clients_received_both_running_turn_clocks"] = True
+                    if require_waiting_guest_movement:
+                        evidence["both_clients_applied_two_host_moves_after_guest_end_turn"] = True
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
                     (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
@@ -2271,6 +2304,8 @@ def main() -> int:
                         help="with first-turn or repeat-turn, require both second turns and fresh remote moves")
     parser.add_argument("--require-android-timed-turn", action="store_true",
                         help="with first-turn or repeat-turn, require both clients to receive both running turn clocks")
+    parser.add_argument("--require-android-waiting-guest-movement", action="store_true",
+                        help="with first-turn or repeat-turn, require two fresh host moves on both clients after guest ends its turn")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
@@ -2350,6 +2385,8 @@ def main() -> int:
         parser.error("--require-android-second-turn requires first-turn or repeat-turn")
     if args.require_android_timed_turn and args.capture_android not in ("first-turn", "repeat-turn"):
         parser.error("--require-android-timed-turn requires first-turn or repeat-turn")
+    if args.require_android_waiting_guest_movement and args.capture_android not in ("first-turn", "repeat-turn"):
+        parser.error("--require-android-waiting-guest-movement requires first-turn or repeat-turn")
     if args.require_android_receive_timeout and (args.capture_android not in ("loss-active", "first-loss-active")
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active or first-loss-active without force-stop")
@@ -2422,7 +2459,8 @@ def main() -> int:
                                                     require_direct_turn=args.require_android_direct_turn,
                                                     require_remote_movement=args.require_android_remote_movement,
                                                     require_second_turn=args.require_android_second_turn,
-                                                    require_timed_turn=args.require_android_timed_turn)
+                                                    require_timed_turn=args.require_android_timed_turn,
+                                                    require_waiting_guest_movement=args.require_android_waiting_guest_movement)
             print(json.dumps(evidence, indent=2))
             if args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
