@@ -367,7 +367,11 @@ jobs:
           # must cross a veth link, not connect to a loopback listener.
           namespace=vcmi-lan-host
           host_pid=
+          replacement_watch_pid=
           cleanup_lan_host() {
+            if [ -n "$replacement_watch_pid" ]; then
+              kill "$replacement_watch_pid" 2>/dev/null || true
+            fi
             sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true
             if [ -n "$host_pid" ]; then
               wait "$host_pid" 2>/dev/null || true
@@ -504,14 +508,53 @@ jobs:
             )
             test "${#match_server_pids[@]}" -eq 1
             export VCMI_LAN_TEST_CACHE_MATCH_HOST_PID="${match_server_pids[0]}"
+            if [ "$match_kind" = interrupted ]; then
+              replacement_prefix="$RUNNER_TEMP/lan-replacement-match"
+              replacement_port=$((port + 1))
+              export VCMI_LAN_TEST_REPLACEMENT_PORT="$replacement_port"
+              export VCMI_LAN_TEST_REPLACEMENT_READY="$replacement_prefix-ready"
+              export VCMI_LAN_TEST_REPLACEMENT_LOG="$replacement_prefix-host-cache/vcmi/VCMI_Server_log.txt"
+              (
+                while kill -0 "$VCMI_LAN_TEST_CACHE_MATCH_HOST_PID" 2>/dev/null; do sleep 0.5; done
+                sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
+                  HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
+                  XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$replacement_prefix-host-cache" \
+                  ./vcmiserver --port "$replacement_port" &
+                replacement_server=$!
+                for attempt in $(seq 1 80); do
+                  kill -0 "$replacement_server"
+                  # Inspect the listener without making a disposable TCP connection.
+                  if sudo ip netns exec "$namespace" ss -H -ltn "sport = :$replacement_port" | grep -q .; then
+                    touch "$VCMI_LAN_TEST_REPLACEMENT_READY"
+                    break
+                  fi
+                  sleep 0.5
+                done
+                test -f "$VCMI_LAN_TEST_REPLACEMENT_READY"
+                wait "$replacement_server"
+              ) > "$replacement_prefix-host.log" 2>&1 &
+              replacement_watch_pid=$!
+            fi
             xvfb-run --auto-servernum --server-args='-screen 0 1280x720x24' \
               ./vcmitest --gtest_filter='LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview' --gtest_color=no \
                 --gtest_output="xml:$match_prefix-tests.xml" || {
               tail -n 120 "$match_prefix-host.log"
+              if [ "$match_kind" = interrupted ]; then tail -n 120 "$replacement_prefix-host.log"; fi
               exit 1
             }
             wait "$host_pid" 2>/dev/null || true
             host_pid=
+            if [ "$match_kind" = interrupted ]; then
+              # Only the replacement server and discovery reservation can remain.
+              for pid in $(sudo ip netns pids "$namespace"); do
+                if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
+                  sudo kill "$pid" 2>/dev/null || true
+                fi
+              done
+              wait "$replacement_watch_pid" 2>/dev/null || true
+              replacement_watch_pid=
+              unset VCMI_LAN_TEST_REPLACEMENT_PORT VCMI_LAN_TEST_REPLACEMENT_READY VCMI_LAN_TEST_REPLACEMENT_LOG
+            fi
             kill -0 "$discovery_pid"
             # A new host process with the same approval must not republish or
             # replace the archive already used by the guest's digest cache.
@@ -586,7 +629,7 @@ jobs:
                              "linuxCacheMatchHostLossAfterResult")),
               (sys.argv[3], ("linuxMixedInstalledCachedJoinZeroPayload",
                              "linuxMixedInstalledCachedInterruptedMatchZeroPayload",
-                             "linuxCacheMatchHostLossDuringTurn")),
+                             "linuxCacheMatchHostLossDuringTurn", "linuxHostLossReplacementGameplayZeroPayload")),
           ):
               case = next(c for c in ET.parse(path).iter("testcase")
                           if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
@@ -616,6 +659,8 @@ jobs:
             ${{ runner.temp }}/lan-interrupted-match-tests.xml
             ${{ runner.temp }}/lan-interrupted-match-host.log
             ${{ runner.temp }}/lan-interrupted-match-host-cache/vcmi/VCMI_Server_log.txt
+            ${{ runner.temp }}/lan-replacement-match-host.log
+            ${{ runner.temp }}/lan-replacement-match-host-cache/vcmi/VCMI_Server_log.txt
           if-no-files-found: warn
           retention-days: 7
 

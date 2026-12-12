@@ -8084,6 +8084,143 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_FALSE(std::filesystem::exists(recoveredCacheMatchData / "Mods" / root));
 					}
 				}
+#if defined(__linux__) && !defined(VCMI_MOBILE)
+				if(interruptActiveMatch)
+				{
+					// The CI driver starts a new server in the same LAN namespace
+					// only after the interrupted server has exited.
+					const char * ready = std::getenv("VCMI_LAN_TEST_REPLACEMENT_READY");
+					const char * replacementPortValue = std::getenv("VCMI_LAN_TEST_REPLACEMENT_PORT");
+					const char * replacementLogPath = std::getenv("VCMI_LAN_TEST_REPLACEMENT_LOG");
+					ASSERT_NE(ready, nullptr);
+					ASSERT_NE(replacementPortValue, nullptr);
+					ASSERT_NE(replacementLogPath, nullptr);
+					const auto replacementPortNumber = std::stoul(replacementPortValue);
+					ASSERT_GT(replacementPortNumber, 0U);
+					ASSERT_LE(replacementPortNumber, 65535U);
+					const auto replacementPort = static_cast<std::uint16_t>(replacementPortNumber);
+					const auto readinessDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+					while(!std::filesystem::is_regular_file(ready) && std::chrono::steady_clock::now() < readinessDeadline)
+						std::this_thread::sleep_for(std::chrono::milliseconds(200));
+					ASSERT_TRUE(std::filesystem::is_regular_file(ready));
+
+					const auto retained = LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData,
+						secondMod, syncedMods->archives.at(secondMod).sha256);
+					ASSERT_TRUE(retained);
+					const auto writeTime = std::filesystem::last_write_time(*retained);
+					const auto fingerprint = recoveredCacheMatchTarget->approvedHostModsSha256;
+					HostClient replacementHost;
+					PreviewGuest replacementPreview(true);
+					JoinGuest replacementInstalled;
+					JoinGuest replacementCached;
+					auto replacementNetwork = INetworkHandler::createHandler();
+					const auto pump = [&](const auto & condition, int seconds)
+					{
+						const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+						while(!condition() && std::chrono::steady_clock::now() < deadline)
+						{
+							replacementNetwork->getContext().restart();
+							replacementNetwork->getContext().run_for(std::chrono::milliseconds(100));
+						}
+						return condition();
+					};
+					replacementNetwork->connectToRemote(replacementHost, hostAddress, replacementPort);
+					ASSERT_TRUE(pump([&](){ return replacementHost.joined; }, 15)) << replacementHost.error;
+					replacementNetwork->connectToRemote(replacementPreview, hostAddress, replacementPort);
+					ASSERT_TRUE(pump([&](){ return replacementPreview.response != nullptr; }, 15)) << replacementPreview.error;
+					const auto * offer = dynamic_cast<LobbyModSyncPreview *>(replacementPreview.response.get());
+					ASSERT_NE(offer, nullptr);
+					ASSERT_TRUE(offer->acceptingPlayers);
+					ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(offer->mods, offer->archives), fingerprint);
+					ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(recoveredCacheMatchData, fingerprint));
+					const ModListVerificationStatus mixedStatuses{
+						{requiredMod, ModVerificationStatus::DISABLED},
+						{secondMod, ModVerificationStatus::NOT_INSTALLED},
+						{"lan-ci-extra.units", ModVerificationStatus::NOT_INSTALLED}
+					};
+					const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(
+						mixedStatuses, offer->archives, recoveredCacheMatchData);
+					ASSERT_EQ(availability.at(secondMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+					ASSERT_FALSE(availability.contains(requiredMod));
+					ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, offer->archives), 0U);
+					replacementPreview.connection->close();
+
+					replacementInstalled.uuid = resumedConnection.uuid;
+					replacementInstalled.playerName = resumedConnection.playerName;
+					replacementCached.uuid = playingConcurrentPlayer.uuid;
+					replacementCached.playerName = playingConcurrentPlayer.playerName;
+					replacementNetwork->connectToRemote(replacementInstalled, hostAddress, replacementPort);
+					ASSERT_TRUE(pump([&](){ return replacementInstalled.joined; }, 15)) << replacementInstalled.error;
+					replacementNetwork->connectToRemote(replacementCached, hostAddress, replacementPort);
+					ASSERT_TRUE(pump([&](){ return replacementCached.joined; }, 15)) << replacementCached.error;
+					ASSERT_NE(replacementInstalled.assignedClientId, replacementCached.assignedClientId);
+					ASSERT_EQ(replacementInstalled.assignedHostId, replacementHost.peer->connectionID);
+					ASSERT_EQ(replacementCached.assignedHostId, replacementHost.peer->connectionID);
+
+					LobbySetMap replacementMap;
+					replacementMap.mapInfo = chosenMap;
+					replacementHost.peer->sendPack(replacementMap);
+					LobbyPrepareStartGame replacementPrepare;
+					replacementHost.peer->sendPack(replacementPrepare);
+					LobbyStartGame replacementStart;
+					replacementHost.peer->sendPack(replacementStart);
+					ASSERT_TRUE(pump([&]()
+					{
+						return replacementHost.receivedInitializedStart && replacementInstalled.receivedInitializedStart
+							&& replacementCached.receivedInitializedStart;
+					}, 60));
+					ASSERT_EQ(replacementHost.initializedHumanPlayers, expectedHumans);
+					ASSERT_EQ(replacementInstalled.initializedHumanPlayers, expectedHumans);
+					ASSERT_EQ(replacementCached.initializedHumanPlayers, expectedHumans);
+					ASSERT_TRUE(replacementHost.ownedGameplayColor.has_value());
+					const auto color = *replacementHost.ownedGameplayColor;
+					ASSERT_TRUE(pump([&](){ return replacementHost.notifiedGameplayTurns.contains(color); }, 20));
+					ASSERT_NE(replacementHost.activeGameState, nullptr);
+					const CGHeroInstance * hero = nullptr;
+					for(int index = 0; index < 3; ++index)
+					{
+						const auto * candidate = replacementHost.activeGameState->getMap().getHero(HeroTypeID(index));
+						if(candidate && candidate->getOwner() == color)
+							hero = candidate;
+					}
+					ASSERT_NE(hero, nullptr);
+					const auto origin = hero->anchorPos();
+					const int3 destination(origin.x + 1, origin.y, origin.z);
+					MoveHero move({destination}, EPathfindingLayer::LAND, hero->id, false);
+					move.player = color;
+					move.requestID = 2;
+					replacementHost.peer->sendPack(move);
+					ASSERT_TRUE(pump([&]()
+					{
+						return replacementHost.heroMoveResults.contains(move.requestID)
+							&& replacementHost.lastSuccessfulHeroDestination.has_value()
+							&& replacementInstalled.lastSuccessfulHeroDestination.has_value()
+							&& replacementCached.lastSuccessfulHeroDestination.has_value();
+					}, 20));
+					ASSERT_TRUE(replacementHost.heroMoveResults.at(move.requestID));
+					ASSERT_EQ(*replacementHost.lastSuccessfulHeroDestination, destination);
+					ASSERT_EQ(*replacementInstalled.lastSuccessfulHeroDestination, destination);
+					ASSERT_EQ(*replacementCached.lastSuccessfulHeroDestination, destination);
+
+					std::ifstream replacementLog(replacementLogPath);
+					ASSERT_TRUE(replacementLog.is_open());
+					const std::string telemetry((std::istreambuf_iterator<char>(replacementLog)),
+						std::istreambuf_iterator<char>());
+					ASSERT_NE(telemetry.find("LAN archive offer: root=" + std::string(secondMod)
+						+ " sha256=" + syncedMods->archives.at(secondMod).sha256), std::string::npos);
+					ASSERT_EQ(telemetry.find("LAN archive payload:"), std::string::npos);
+					ASSERT_EQ(LanModArchiveCache::findVerifiedArchive(recoveredCacheMatchData,
+						secondMod, syncedMods->archives.at(secondMod).sha256), retained);
+					ASSERT_EQ(std::filesystem::last_write_time(*retained), writeTime);
+					replacementInstalled.connection->close();
+					replacementCached.connection->close();
+					replacementHost.connection->close();
+					replacementNetwork->getContext().restart();
+					replacementNetwork->getContext().run_for(std::chrono::milliseconds(250));
+					replacementNetwork->stop();
+					RecordProperty("linuxHostLossReplacementGameplayZeroPayload", "passed");
+				}
+#endif
 				if(!HasFailure())
 				{
 					if(interruptActiveMatch)
