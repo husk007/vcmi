@@ -9,11 +9,14 @@ on:
       - .github/workflows/lan-mod-sync-acceptance-tools.yml
       - utils/lan_gui_acceptance.py
       - utils/test_lan_gui_acceptance.py
+      - utils/refresh_lan_android_kit.py
+      - utils/test_refresh_lan_android_kit.py
       - utils/lan_mod_share.py
       - utils/test_lan_mod_share.py
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   acceptance-tools:
@@ -25,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run acceptance tool regression tests
-        run: python3 -m unittest -v utils/test_lan_mod_share.py utils/test_lan_gui_acceptance.py
+        run: python3 -m unittest -v utils/test_lan_mod_share.py utils/test_lan_gui_acceptance.py utils/test_refresh_lan_android_kit.py
       - name: Prepare updated Android fixture without rebuilding the APK
         shell: bash
         run: |
@@ -33,6 +36,7 @@ jobs:
           kit="$RUNNER_TEMP/lan-acceptance-tools"
           mkdir -p "$kit/utils"
           python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture"
+          python3 utils/lan_gui_acceptance.py --prepare-android-fixture "$kit/fixture-native" --android-native-publication
           cp utils/lan_gui_acceptance.py utils/lan_mod_share.py "$kit/utils/"
           python3 "$kit/utils/lan_gui_acceptance.py" --help > /dev/null
           test -z "$(find "$kit" -type l -print -quit)"
@@ -43,5 +47,57 @@ jobs:
         with:
           name: lan-acceptance-tools
           path: ${{ runner.temp }}/lan-acceptance-tools
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Assemble ready-to-deploy kit from the last compatible signed APK
+        id: ready-kit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r run_id apk_source < <(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/lan-mod-sync-android.yml/runs" \
+            -f branch="${GITHUB_REF#refs/heads/}" -f status=success -F per_page=1 \
+            --jq '.workflow_runs[0] | [.id, .head_sha] | @tsv')
+          if ! [[ "$run_id" =~ ^[0-9]+$ && "$apk_source" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::No successful Android build to reuse"
+            exit 0
+          fi
+          # Never label stale engine code as current. Only tool/test/docs changes
+          # may reuse an APK; any production source change needs a new build.
+          compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$apk_source...$GITHUB_SHA")"
+          if ! jq -e '(.status == "ahead" or .status == "identical")
+            and (.files | type == "array")
+            and all(.files[]; .filename | IN(
+              "RUNNER_STATUS.md", "ROADMAP.md",
+              ".github/lan-mod-sync-validation-trigger.txt",
+              ".github/workflows/lan-mod-sync-acceptance-tools.yml",
+              "test/modding/LanModSyncTest.cpp",
+              "utils/lan_gui_acceptance.py", "utils/test_lan_gui_acceptance.py",
+              "utils/refresh_lan_android_kit.py", "utils/test_refresh_lan_android_kit.py",
+              "utils/lan_mod_share.py", "utils/test_lan_mod_share.py"))' <<< "$compare" > /dev/null; then
+            echo "::warning::Android APK source differs in production files; build a new APK before assembling a ready kit"
+            exit 0
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+            --jq '.artifacts[] | select(.name == "lan-android-acceptance-arm64" and .expired == false) | .id' | grep -Eq '^[0-9]+$'; then
+            echo "::warning::Signed APK artifact is unavailable or expired"
+            exit 0
+          fi
+          ready="$RUNNER_TEMP/lan-android-ready-kit"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+            --name lan-android-acceptance-arm64 --dir "$ready"
+          python3 utils/refresh_lan_android_kit.py --kit "$ready" \
+            --fresh "$RUNNER_TEMP/lan-acceptance-tools" --tools utils \
+            --apk-source "$apk_source" --tools-source "$GITHUB_SHA"
+          python3 "$ready/utils/lan_gui_acceptance.py" --help > /dev/null
+          echo "available=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.ready-kit.outputs.available == 'true'
+        with:
+          name: lan-android-acceptance-ready
+          path: ${{ runner.temp }}/lan-android-ready-kit
           if-no-files-found: error
           retention-days: 7
