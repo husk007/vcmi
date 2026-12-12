@@ -238,6 +238,7 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiBothGuestsRecoveredRejectedStart",
     "guiBothGuestsFinishedLoadingBeforeGameplay",
     "guiBothGuestsAppliedHostMovement",
+    "guiBothGuestsAppliedSecondDayMovement",
     "guiRepeatSimultaneousTurns",
 })
 

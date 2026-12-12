@@ -1,1 +1,1 @@
-Linux checkpoint after f0207994ced8e76ea074754c69784a0059c355dc: compile local hotseat-only turn handover and validate direct-turn acceptance collector regression on first/repeat Android captures. Prior overlapping guest moves checkpoint 48873310131 passed.
+Linux checkpoint after 74c9ed249611b58cc2fb50037c4cea9cf45934e0 (Android BUILD_PASS #48909274165): compile latest movement marker and validate second-day host movement on both real SDL guests before victory or host loss; keep licensed GUI gate open unless actually executed.

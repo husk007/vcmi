@@ -9987,6 +9987,51 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						<< "Production server never advanced to day two with both GUI guests";
 					ASSERT_TRUE(host.gameplayOutcomes.empty());
 
+					// The host moved east on day one. Return to the original tile
+					// before victory or the active-game host interruption.
+					const auto winner = *host.ownedGameplayColor;
+					const auto secondHostTurn = [&]()
+					{
+						const auto found = host.gameplayTurnStarts.find(winner);
+						return found != host.gameplayTurnStarts.end() && found->second >= 2;
+					};
+					network->getContext().restart();
+					const auto secondTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+					while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(secondHostTurn());
+					host.heroMoveAccepted.reset();
+					host.lastSuccessfulHeroDestination.reset();
+					MoveHero returnToOrigin({origin}, EPathfindingLayer::LAND, hostHero->id, false);
+					returnToOrigin.player = winner;
+					returnToOrigin.requestID = 3;
+					const auto firstLogOffset = readClientLog(firstLogs).size();
+					const auto secondLogOffset = readClientLog(secondLogs).size();
+					host.peer->sendPack(returnToOrigin);
+					network->getContext().restart();
+					const auto returnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+					while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
+						&& std::chrono::steady_clock::now() < returnDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
+					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
+					ASSERT_EQ(*host.lastSuccessfulHeroDestination, origin);
+
+					const auto bothGuestsAppliedSecondDayMove = [&]()
+					{
+						return readClientLog(firstLogs).find(movementMarker, firstLogOffset) != std::string::npos
+							&& readClientLog(secondLogs).find(movementMarker, secondLogOffset) != std::string::npos;
+					};
+					const auto secondDayMoveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+					network->getContext().restart();
+					while(!bothGuestsAppliedSecondDayMove() && std::chrono::steady_clock::now() < secondDayMoveDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(bothGuestsAppliedSecondDayMove())
+						<< "Both real graphical clients must still apply host movement after the calendar advances";
+					ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
+					ASSERT_EQ(hostPayloadBytes(), *guiArchivePayloadAfterJoin);
+					RecordProperty("guiBothGuestsAppliedSecondDayMovement", "passed");
+
 					const char * silentHost = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 					const char * droppedHost = std::getenv("VCMI_LAN_TEST_DROP_HOST_PID");
 					if(silentHost || droppedHost)
@@ -10060,34 +10105,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					}
 					else
 					{
-						// The host moved east on day one. Return to the original tile
-						// before collecting the adjacent resource on day two.
-						const auto winner = *host.ownedGameplayColor;
-						const auto secondHostTurn = [&]()
-						{
-							const auto found = host.gameplayTurnStarts.find(winner);
-							return found != host.gameplayTurnStarts.end() && found->second >= 2;
-						};
-						network->getContext().restart();
-						const auto secondTurnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-						while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
-							network->getContext().run_one_for(std::chrono::milliseconds(50));
-						ASSERT_TRUE(secondHostTurn());
-						host.heroMoveAccepted.reset();
-						host.lastSuccessfulHeroDestination.reset();
-						MoveHero returnToOrigin({origin}, EPathfindingLayer::LAND, hostHero->id, false);
-						returnToOrigin.player = winner;
-						returnToOrigin.requestID = 3;
-						host.peer->sendPack(returnToOrigin);
-						network->getContext().restart();
-						const auto returnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-						while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
-							&& std::chrono::steady_clock::now() < returnDeadline)
-							network->getContext().run_one_for(std::chrono::milliseconds(50));
-						ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
-						ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
-						ASSERT_EQ(*host.lastSuccessfulHeroDestination, origin);
-
 						std::optional<int3> objective;
 						for(const auto & object : host.activeGameState->getMap().getObjects())
 						{

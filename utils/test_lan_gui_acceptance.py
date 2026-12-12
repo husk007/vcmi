@@ -247,7 +247,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 '</testsuite></testsuites>', encoding="utf-8")
 
         for marker in ("guiBothGuestsRecoveredRejectedStart", "guiBothGuestsFinishedLoadingBeforeGameplay",
-                       "guiBothGuestsAppliedHostMovement"):
+                       "guiBothGuestsAppliedHostMovement", "guiBothGuestsAppliedSecondDayMovement"):
             write_report(required - {marker})
             self.assertEqual(missing_gui_match_evidence(report), {marker})
             write_report(FRESH_GUI_MATCH_PROPERTIES - {marker})
@@ -290,6 +290,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                           "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}
         for mode, marker in (("silent", "guiSilentHostLossPersonalReload"),
                              ("abrupt", "guiAbruptHostLossPersonalReload")):
+            write_report((interruption_common | {marker}) - {"guiBothGuestsAppliedSecondDayMovement"})
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
+                             {"guiBothGuestsAppliedSecondDayMovement"})
             write_report(interruption_common)
             self.assertEqual(missing_gui_match_evidence(report, interruption=mode), {marker})
             write_report((interruption_common | {marker}) - {"guiChangedGameplayContentPersonalReload"})
