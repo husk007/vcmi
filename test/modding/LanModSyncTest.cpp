@@ -5056,6 +5056,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::map<PlayerColor, unsigned> gameplayTurnStarts;
 		std::optional<PlayerColor> ownedGameplayColor;
 		TurnConfirmation turnConfirmation;
+		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5124,6 +5125,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * newDay = dynamic_cast<NewTurn *>(packet.get()))
 			{
 				observedGameplayDays.insert(newDay->day);
+				return;
+			}
+			if(const auto * timer = dynamic_cast<TurnTimeUpdate *>(packet.get()))
+			{
+				observedTurnTimers.insert_or_assign(timer->player, timer->turnTimer);
 				return;
 			}
 			if(const auto * turn = dynamic_cast<PlayerStartsTurn *>(packet.get()))
@@ -5476,6 +5482,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::map<PlayerColor, bool> gameplayOutcomes;
 		std::optional<PlayerColor> ownedGameplayColor;
 		TurnConfirmation turnConfirmation;
+		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5563,6 +5570,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * newDay = dynamic_cast<NewTurn *>(packet.get()))
 			{
 				observedGameplayDays.insert(newDay->day);
+				return;
+			}
+			if(const auto * timer = dynamic_cast<TurnTimeUpdate *>(packet.get()))
+			{
+				observedTurnTimers.insert_or_assign(timer->player, timer->turnTimer);
 				return;
 			}
 			if(const auto * turn = dynamic_cast<PlayerStartsTurn *>(packet.get()))
@@ -7546,6 +7558,38 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(resumedConnection.turnConfirmation.accepted.size(), 1U);
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value());
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.accepted.empty());
+
+				const auto delayedColor = *playingConcurrentPlayer.ownedGameplayColor;
+				const auto observesTimer = [&](PlayerColor color, bool running)
+				{
+					for(const auto * timers : {&host.observedTurnTimers,
+						&resumedConnection.observedTurnTimers, &playingConcurrentPlayer.observedTurnTimers})
+					{
+						const auto found = timers->find(color);
+						if(found == timers->end())
+							return false;
+						const auto & timer = found->second;
+						if(timer.isActive != running || timer.isBattle)
+							return false;
+						if(running ? (timer.turnTimer <= 0 || timer.turnTimer >= 300000)
+							: timer.turnTimer != 300000)
+							return false;
+					}
+					return true;
+				};
+				const auto independentCountdown = [&]()
+				{
+					return observesTimer(*host.ownedGameplayColor, true)
+						&& observesTimer(*resumedConnection.ownedGameplayColor, true)
+						&& observesTimer(delayedColor, false);
+				};
+				const auto timerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				network->getContext().restart();
+				while(!independentCountdown() && std::chrono::steady_clock::now() < timerDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(independentCountdown())
+					<< "All peers must see confirmed players' clocks count down while the unconfirmed clock stays paused";
+				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value());
 				playingConcurrentPlayer.turnConfirmation.deferred = false;
 				playingConcurrentPlayer.turnConfirmation.submit(*playingConcurrentPlayer.peer,
 					*playingConcurrentPlayer.ownedGameplayColor);
@@ -7555,6 +7599,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					&& std::chrono::steady_clock::now() < delayedDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_EQ(playingConcurrentPlayer.turnConfirmation.accepted.size(), 1U);
+				const auto resumeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				network->getContext().restart();
+				while(!observesTimer(delayedColor, true) && std::chrono::steady_clock::now() < resumeDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(observesTimer(delayedColor, true))
+					<< "All peers must receive countdown updates after the delayed guest confirms";
 				ASSERT_FALSE(host.turnConfirmation.rejected);
 				ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
 				ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
