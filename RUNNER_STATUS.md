@@ -1,6 +1,6 @@
 # VCMI Hourly Runner — current state
 
-**Checkpoint:** 2026-12-12.
+**Checkpoint:** 2026-12-13.
 
 ## Configuration
 
@@ -29,7 +29,7 @@ Container checkout DNS failed earlier; GitHub connector and Actions work. Do not
 1. M5: #48434692297 passed the independent-server mixed installed/cached interruption during day two before victory; both guests disconnected, restored presets, retained cache and sent no extra archive payload. Use current Linux kit and [two-player map](https://github.com/husk007/vcmi/actions/runs/48976021298/artifacts/16620215954) for actual GUI rounds with owned data.
 2. M5: [Android CI #48981926749](https://github.com/husk007/vcmi/actions/runs/48981926749) passed on `908f71e`: [signed isolated ARM64 kit](https://github.com/husk007/vcmi/actions/runs/48981926749/artifacts/16619789500), expires 2026-12-19; v1/v2 verified; includes timer crash, town-loss and remote human movement fixes. [Tools CI #48981926712](https://github.com/husk007/vcmi/actions/runs/48981926712) passed 52 tests. Physical first/repeat gameplay, installed-only and interruption recovery remain unverified.
 3. M5: [Windows CI #48993781621](https://github.com/husk007/vcmi/actions/runs/48993781621) passed on `907b757`: full MSVC client/server/vcmitest, timed negotiated/legacy match and abrupt live host loss on day two while a guest awaits turn confirmation, with rollback and zero payload. [Windows kit](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16625752940), [map](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626505113), [reports](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626136036), expire 2026-12-19.
-4. M5: [Linux #49030994182](https://github.com/husk007/vcmi/actions/runs/49030994182) passed on `d42320f`: full client/server/vcmitest, 120/120 LAN, 2/2 map and all three separate integration runs. The previously failing pending-archive test passed after draining TCP listeners. Independent replacement server gameplay after host loss confirmed with zero payload. Next checkpoint extends replacement match through both guest moves, day two and authoritative victory/defeat for all three peers; CODE_ONLY until new CI. Licensed SDL remains unverified.
+4. M5: [Linux #49030994182](https://github.com/husk007/vcmi/actions/runs/49030994182) passed on `d42320f`: full client/server/vcmitest, 120/120 LAN, 2/2 map and all three separate integration runs. Pending-archive regression passed; replacement host gameplay confirmed with zero payload. [CI #49037320344](https://github.com/husk007/vcmi/actions/runs/49037320344) failed compiling the extended replacement match: JoinGuest lacks heroMoveResults. Align guest move acknowledgements with the existing host request-ID map, clearing stale results before sending moves; preserve all match assertions. Fix CODE_ONLY; Linux checkpoint requested. Licensed SDL remains unverified.
 
 ## Evidence/reporting discipline
 

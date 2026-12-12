@@ -5486,7 +5486,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		TurnConfirmation turnConfirmation;
 		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
 		std::optional<bool> endTurnAccepted;
-		std::optional<bool> heroMoveAccepted;
+		std::map<int, bool> heroMoveResults;
 		std::optional<int3> lastSuccessfulHeroDestination;
 		std::map<ObjectInstanceID, int3> successfulHeroDestinations;
 		bool archiveOnly = false;
@@ -5613,8 +5613,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					turnConfirmation.acknowledge(*applied);
 					if(applied->requestID == 1)
 						endTurnAccepted = applied->result;
-					else if(applied->requestID == 2)
-						heroMoveAccepted = applied->result;
+					else if(applied->requestID >= 2 && applied->requestID <= 6)
+						heroMoveResults.insert_or_assign(applied->requestID, applied->result);
 				}
 				return;
 			}
@@ -7651,7 +7651,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(selectedHero, nullptr);
 				const auto origin = selectedHero->anchorPos();
 				const int3 destination(origin.x + 1, origin.y, origin.z);
-				guest.heroMoveAccepted.reset();
+				guest.heroMoveResults.erase(2);
 				for(auto * destinations : {&host.successfulHeroDestinations,
 					&resumedConnection.successfulHeroDestinations, &playingConcurrentPlayer.successfulHeroDestinations})
 					destinations->erase(selectedHero->id);
@@ -7709,10 +7709,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					};
 					network->getContext().restart();
 					const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-					while((!movingGuest.heroMoveAccepted.has_value() || !allPeersReceivedMove())
+					while((!movingGuest.heroMoveResults.contains(2) || !allPeersReceivedMove())
 						&& std::chrono::steady_clock::now() < moveDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(movingGuest.heroMoveAccepted.value_or(false))
+					ASSERT_TRUE(movingGuest.heroMoveResults.contains(2));
+					ASSERT_TRUE(movingGuest.heroMoveResults.at(2))
 						<< "Production server did not accept the guest's hero move";
 					ASSERT_TRUE(allPeersReceivedMove())
 						<< "A LAN peer missed the successful move for this hero";
@@ -8237,6 +8238,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_EQ(replacementColors.size(), replacementPlayers.size());
 					const auto verifyMove = [&](auto & player, ObjectInstanceID heroId, const int3 & target, int requestId)
 					{
+						player.heroMoveResults.erase(requestId);
 						for(auto * positions : {&replacementHost.successfulHeroDestinations,
 							&replacementInstalled.successfulHeroDestinations, &replacementCached.successfulHeroDestinations})
 							positions->erase(heroId);

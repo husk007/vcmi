@@ -1,1 +1,1 @@
-Linux checkpoint fixing CI #49025011127 on 4f4c329abc8294e4b1e585acaf87d862de8ec634: drain scoped LAN test listeners before destruction; verify pending archive stays connected and replacement host gameplay with zero payload.
+Linux checkpoint fixing CI #49037320344 on c18740986092e3093c80ebe0bc29fd10feb3b3f3: use request-ID keyed move acknowledgements for both guest and host in the complete replacement LAN match; preserve zero-payload and authoritative outcome assertions.
