@@ -257,8 +257,8 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
 
 
 def required_gui_match_properties(*, fresh_match=False, interruption=None):
-    if interruption is not None and fresh_match:
-        raise ValueError("fresh match and host interruption are distinct scenarios")
+    if fresh_match and interruption not in (None, "abrupt"):
+        raise ValueError("first-download interruption requires abrupt host loss")
     required = FRESH_GUI_MATCH_PROPERTIES if fresh_match else REQUIRED_GUI_MATCH_PROPERTIES
     if interruption is not None:
         marker = {"silent": "guiSilentHostLossPersonalReload",
@@ -267,6 +267,9 @@ def required_gui_match_properties(*, fresh_match=False, interruption=None):
                                 "guiBothGuestsReloadedPersonalResourcesAfterMatch",
                                 "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns",
                                 "guiRepeatTimedWaitingGuests"}) | {marker}
+        if fresh_match:
+            required = (required - {"guiFreshDownloadCompletedMatch"}) | {
+                "guiFreshDownloadHostLossPersonalReload"}
     return required
 
 
@@ -297,6 +300,8 @@ def write_gui_match_evidence(report: Path, log: str, output: Path, *, fresh_matc
             report, fresh_match=fresh_match, interruption=interruption):
         raise ValueError("cannot export incomplete GUI match evidence")
     mode = {"silent": "silent-host-loss", "abrupt": "abrupt-host-loss"}.get(interruption)
+    if fresh_match and interruption == "abrupt":
+        mode = "first-download-host-loss"
     evidence = {
         "schema": 1,
         "mode": mode or ("fresh-match" if fresh_match else "repeat-cache"),
@@ -477,6 +482,9 @@ def run(args: argparse.Namespace) -> int:
                     elif args.drop_host:
                         print("Both GUI guests completed their first turn, lost the isolated host "
                               "abruptly, and restored and reloaded their personal presets with zero extra payload.")
+                        if args.fresh_match:
+                            print("The initial download guest recovered its private mods and retained the "
+                                  "verified archive after host loss during its first match.")
                     elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
@@ -2217,12 +2225,13 @@ def main() -> int:
                                "Maps/*.h3m or *.vmap (>=3 human slots)")
     gui_mode.add_argument("--lobby-only", action="store_true",
                           help="run the real SDL guest lobby-loss and rollback scenario without starting a map")
-    gui_mode.add_argument("--drop-host", action="store_true",
-                          help="terminate only the disposable host after day one and require both "
-                               "real SDL clients to restore and reload their original presets")
     gui_mode.add_argument("--fresh-match", action="store_true",
                           help="play the generated match with direct installed-only and first-download joins, "
                                "without injected offer changes or a guest crash")
+    parser.add_argument("--drop-host", action="store_true",
+                        help="terminate only the disposable host after day one and require both "
+                             "real SDL clients to restore and reload their original presets; "
+                             "combine with --fresh-match to interrupt the first downloaded match")
     parser.add_argument("--silent-host", action="store_true",
                         help="pause the isolated Linux host after day one, or in the registered lobby "
                              "with --lobby-only, and require TCP timeout recovery")
@@ -2394,6 +2403,8 @@ def main() -> int:
         parser.error("--require-android-receive-timeout requires loss-active or first-loss-active without force-stop")
     if (args.fresh_match or args.drop_host) and args.silent_host:
         parser.error("--fresh-match and --drop-host cannot be combined with --silent-host")
+    if args.drop_host and (args.lobby_only or args.start_map):
+        parser.error("--drop-host requires the generated map")
     if args.silent_host and args.start_map:
         parser.error("--silent-host requires the generated map or --lobby-only")
     if (args.lobby_only or args.silent_host or args.fresh_match or args.drop_host) and (args.manual_role or args.verify_only or args.capture_android

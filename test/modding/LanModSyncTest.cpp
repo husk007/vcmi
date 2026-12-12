@@ -10488,7 +10488,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							std::this_thread::sleep_for(std::chrono::milliseconds(250));
 						}
 						ASSERT_TRUE(firstRecovered) << "Installed-only GUI guest did not restore and reload after active host loss";
-						ASSERT_TRUE(secondRecovered) << "Cached GUI guest did not restore and reload after active host loss";
+						ASSERT_TRUE(secondRecovered) << "Archive GUI guest did not restore and reload after active host loss";
+						const auto personalOutput = readLog(secondPersonal);
+						ASSERT_NE(personalOutput.find("Loading mod: OK (" + guiPrivateRoot + ")"), std::string::npos);
+						ASSERT_NE(personalOutput.find("Loading mod: OK (" + guiPrivateSubmod + ")"), std::string::npos);
+						ASSERT_EQ(ModArchiveDigest::sha256File(privateDefinition), privateDefinitionHash);
+						ASSERT_EQ(ModArchiveDigest::sha256File(privateSubmodDefinition), privateSubmodHash);
 						if(silentHost)
 							ASSERT_EQ(::kill(hostPid, 0), 0) << "Silent host must still exist when guests recover";
 						ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(
@@ -10497,6 +10502,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_EQ(hostPayloadBytes(), beforeLossPayload);
 						RecordProperty(silentHost ? "guiSilentHostLossPersonalReload"
 							: "guiAbruptHostLossPersonalReload", "passed");
+						if(freshDownloadMatch)
+						{
+							ASSERT_NE(droppedHost, nullptr);
+							ASSERT_TRUE(host.gameplayOutcomes.empty());
+							RecordProperty("guiFreshDownloadHostLossPersonalReload", "passed");
+						}
 					}
 					else
 					{

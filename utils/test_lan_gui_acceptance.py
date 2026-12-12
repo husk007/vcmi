@@ -308,6 +308,22 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             write_report(interruption_common | {marker}, "<skipped/>")
             self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
                              interruption_common | {marker})
+        fresh_loss = (FRESH_GUI_MATCH_PROPERTIES - {
+            "guiFreshDownloadCompletedMatch", "guiDownloadedGuestCompletedMatch",
+            "guiBothGuestsReloadedPersonalResourcesAfterMatch", "guiNoArchivePayloadDuringMatch",
+        }) | {"guiAbruptHostLossPersonalReload", "guiFreshDownloadHostLossPersonalReload"}
+        write_report(fresh_loss - {"guiFreshDownloadHostLossPersonalReload"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
+                         {"guiFreshDownloadHostLossPersonalReload"})
+        write_report(fresh_loss - {"guiFreshArchivePayload"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
+                         {"guiFreshArchivePayload"})
+        write_report(fresh_loss)
+        self.assertFalse(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"))
+        self.assertTrue(missing_gui_match_evidence(report, fresh_match=True))
+        self.assertTrue(missing_gui_match_evidence(report, interruption="abrupt"))
+        with self.assertRaisesRegex(ValueError, "requires abrupt host loss"):
+            missing_gui_match_evidence(report, fresh_match=True, interruption="silent")
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiFreshArchiveCapacityChangedBeforeConsent"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiFreshArchiveCapacityChangedBeforeConsent"})
@@ -332,7 +348,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             "guiDownloadedGuestCompletedMatch", "guiBothGuestsReloadedPersonalResourcesAfterMatch",
             "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns",
             "guiRepeatTimedWaitingGuests"}
+        fresh_loss = (FRESH_GUI_MATCH_PROPERTIES - {
+            "guiFreshDownloadCompletedMatch", "guiDownloadedGuestCompletedMatch",
+            "guiBothGuestsReloadedPersonalResourcesAfterMatch", "guiNoArchivePayloadDuringMatch",
+        }) | {"guiAbruptHostLossPersonalReload", "guiFreshDownloadHostLossPersonalReload"}
         for fresh, interruption, mode, required in (
+                (True, "abrupt", "first-download-host-loss", fresh_loss),
                 (False, None, "repeat-cache", REQUIRED_GUI_MATCH_PROPERTIES),
                 (True, None, "fresh-match", FRESH_GUI_MATCH_PROPERTIES),
                 (False, "silent", "silent-host-loss",
