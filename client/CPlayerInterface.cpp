@@ -130,6 +130,21 @@
 
 #define BATTLE_EVENT_POSSIBLE_RETURN	if (GAME->interface() != this) return; if (isAutoFightOn && !battleInt) return
 
+namespace
+{
+bool isRemoteHumanPlayer(const StartInfo & startInfo, PlayerColor player)
+{
+	const auto & localInterfaces = GAME->server().client->playerint;
+	const auto found = startInfo.playerInfos.find(player);
+	return found != startInfo.playerInfos.end() && found->second.isControlledByHuman()
+		&& !vstd::contains(localInterfaces, player)
+		&& std::count_if(localInterfaces.begin(), localInterfaces.end(), [](const auto & entry)
+		{
+			return entry.first.isValidPlayer() && entry.second->human;
+		}) == 1;
+}
+}
+
 std::shared_ptr<BattleInterface> CPlayerInterface::battleInt;
 
 CPlayerInterface::CPlayerInterface(PlayerColor Player):
@@ -247,10 +262,11 @@ void CPlayerInterface::playerStartsTurn(PlayerColor player)
 	}
 
 	EVENT_HANDLER_CALLED_BY_CLIENT;
-	// During simultaneous turns another player's start must not wait on our local dialog.
+	// A remote human's turn must not wait for a local dialog or its server-side answer.
 	if (player != playerID && GAME->interface() == this && !makingTurn)
 	{
-		waitWhileDialog();
+		if(!isRemoteHumanPlayer(*cb->getStartInfo(), player) || replayFollowedPlayer())
+			waitWhileDialog();
 
 		if (GAME->interface() == this && !makingTurn)
 		{
@@ -405,8 +421,9 @@ void CPlayerInterface::heroMoved(const TryMoveHero & details, bool verbose)
 	if (!hero)
 		return;
 
-	// Remote movement during our turn is not animated; do not stall packet processing on a local dialog.
-	if(!makingTurn || hero->tempOwner == playerID || replayFollowedPlayer())
+	// Keep remote human movement independent of local dialogs, including after our turn ends.
+	if(hero->tempOwner == playerID || replayFollowedPlayer()
+		|| (!makingTurn && !isRemoteHumanPlayer(*cb->getStartInfo(), hero->tempOwner)))
 	{
 		waitWhileDialog();
 		if(GAME->interface() != this)

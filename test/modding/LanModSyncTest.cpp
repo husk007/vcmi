@@ -10133,6 +10133,36 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_NE(mode, std::string::npos) << "Network guest incorrectly required local hotseat handover";
 							ASSERT_NE(output.find("Human turn accepted for player " + color, mode), std::string::npos);
 						}
+						// Both guests are now waiting for the host, not making their own turns.
+						// Exercise fresh remote movement in this state as well as during active turns.
+						const auto moveWhileGuestsWait = [&](const int3 & target, int requestID)
+						{
+							host.heroMoveAccepted.reset();
+							host.lastSuccessfulHeroDestination.reset();
+							const auto firstOffset = readClientLog(firstLogs).size();
+							const auto secondOffset = readClientLog(secondLogs).size();
+							MoveHero remoteMove({target}, EPathfindingLayer::LAND, hostHero->id, false);
+							remoteMove.player = *host.ownedGameplayColor;
+							remoteMove.requestID = requestID;
+							host.peer->sendPack(remoteMove);
+							const auto bothApplied = [&]()
+							{
+								return readClientLog(firstLogs).find(movementMarker, firstOffset) != std::string::npos
+									&& readClientLog(secondLogs).find(movementMarker, secondOffset) != std::string::npos;
+							};
+							const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+							network->getContext().restart();
+							while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value()
+								|| !bothApplied()) && std::chrono::steady_clock::now() < moveDeadline)
+								network->getContext().run_one_for(std::chrono::milliseconds(50));
+							ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
+							ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
+							ASSERT_EQ(*host.lastSuccessfulHeroDestination, target);
+							ASSERT_TRUE(bothApplied()) << "Both waiting GUI guests must still process host movement";
+							ASSERT_FALSE(host.observedGameplayDays.contains(2U));
+						};
+						ASSERT_NO_FATAL_FAILURE(moveWhileGuestsWait(origin, 5));
+						ASSERT_NO_FATAL_FAILURE(moveWhileGuestsWait(destination, 6));
 						ASSERT_TRUE(guiArchivePayloadAfterJoin.has_value());
 						ASSERT_EQ(hostPayloadBytes(), *guiArchivePayloadAfterJoin);
 						RecordProperty("guiRepeatSimultaneousTurns", "passed");

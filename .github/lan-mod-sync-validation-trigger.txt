@@ -1,1 +1,1 @@
-Linux checkpoint after 76f7ea0c144d23609ac349c85e7fe3f96ecae535: validate independent paused/running clocks and frozen completed guest clocks in the real simultaneous cache-backed repeat match; previous full validation #48944069007 passed after absent-player timer fix.
+Linux checkpoint after b7bf7af7dd732aa533bac778e179ccfd1a0eb3eb: compile remote-human turn/movement dialog-wait integration and extended SDL repeat scenario; previous Linux #48954856285 passed timed clock validation. Licensed GUI requires a separate owned-data run.
