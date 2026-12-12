@@ -1421,7 +1421,22 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first-turn", require_direct_turn=True)
             self.assertFalse((workspace / "first-turn").exists())
             guest_log.write_text(guest_log.read_text().replace(": local hotseat", ": direct"))
-            live = capture("first-turn", require_direct_turn=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player blue\n")
+            with self.assertRaisesRegex(ValueError, "host has not applied a remote hero movement for player blue"):
+                capture("first-turn", require_direct_turn=True, require_remote_movement=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player blue\n")
+            guest_log.write_text("Hero movement applied for player red\n" + guest_log.read_text())
+            with self.assertRaisesRegex(ValueError, "guest has not applied a remote hero movement for player red"):
+                capture("first-turn", require_direct_turn=True, require_remote_movement=True)
+            self.assertFalse((workspace / "first-turn").exists())
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            live = capture("first-turn", require_direct_turn=True, require_remote_movement=True)
+            self.assertTrue(live["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live["both_clients_direct_turn_confirmation"])
             with self.assertRaisesRegex(ValueError, "complete the first match"):
                 capture("repeat-turn")
@@ -1479,7 +1494,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                     "Human turn accepted for player red\n")
                 mark_turn_mode(host_log, "red", "direct")
                 mark_turn_mode(guest_log, "blue", "direct")
-                live_repeat = capture("repeat-turn", require_direct_turn=True)
+                with host_log.open("a") as log:
+                    log.write("Hero movement applied for player blue\n")
+                with guest_log.open("a") as log:
+                    log.write("Hero movement applied for player red\n")
+                live_repeat = capture("repeat-turn", require_direct_turn=True, require_remote_movement=True)
+                self.assertTrue(live_repeat["both_clients_applied_remote_hero_movement"])
                 self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
                 self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
                 self.assertEqual(live_repeat["host_payload_bytes"], 0)
@@ -1664,7 +1684,12 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                 "Human turn accepted for player red\n")
             mark_turn_mode(host_log, "red", "direct")
             mark_turn_mode(guest_log, "blue", "direct")
-            live_repeat = capture("repeat-turn", require_direct_turn=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player blue\n")
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            live_repeat = capture("repeat-turn", require_direct_turn=True, require_remote_movement=True)
+            self.assertTrue(live_repeat["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
             self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
             self.assertEqual(live_repeat["host_payload_bytes"], 0)
