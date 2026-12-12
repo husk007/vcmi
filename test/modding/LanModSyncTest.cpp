@@ -8285,6 +8285,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// same time, but with its own durable LAN preset and one-shot token.
 		std::string secondGuiGuestName;
 		std::optional<std::uint64_t> guiArchivePayloadAfterJoin;
+		std::optional<fs::file_time_type> guiArchiveWriteTimeAfterJoin;
 		pid_t secondGuiGroup = -1;
 		const auto stopSecondClient = vstd::makeScopeGuard([&]()
 		{
@@ -9619,6 +9620,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					secondGuiGuestName = registeredName;
 					ASSERT_NE(secondGuiGuestName, guiGuestName);
 					guiArchivePayloadAfterJoin = hostPayloadBytes();
+					guiArchiveWriteTimeAfterJoin = fs::last_write_time(*verifiedArchive);
 					secondGuiGroup = freshGroup;
 					break;
 				}
@@ -10507,6 +10509,183 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_NE(droppedHost, nullptr);
 							ASSERT_TRUE(host.gameplayOutcomes.empty());
 							RecordProperty("guiFreshDownloadHostLossPersonalReload", "passed");
+							// Restart a real server with the same published archives, but separate
+							// telemetry, and rejoin from the recovered guest's existing profile.
+							const char * replacementData = std::getenv("VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_DATA");
+							const char * replacementConfig = std::getenv("VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_CONFIG");
+							ASSERT_NE(replacementData, nullptr);
+							ASSERT_NE(replacementConfig, nullptr);
+							ASSERT_EQ(hostAddress, "127.0.0.1");
+							ASSERT_TRUE(guiArchiveWriteTimeAfterJoin.has_value());
+							const auto retained = LanModArchiveCache::findVerifiedArchive(
+								secondUserData, cachedRootId, cachedOffer->second.sha256);
+							ASSERT_TRUE(retained);
+							ASSERT_EQ(fs::last_write_time(*retained), *guiArchiveWriteTimeAfterJoin);
+							ASSERT_GT(secondGuiGroup, 1);
+							ASSERT_EQ(::kill(-secondGuiGroup, SIGKILL), 0);
+							secondGuiGroup = -1;
+							fs::rename(secondPersonal, secondLogs / "LAN_first_loss_restored_log.txt");
+
+							HostClient replacementHost;
+							PreviewGuest replacementPreview(true);
+							auto replacementNetwork = INetworkHandler::createHandler();
+							using Tcp = boost::asio::ip::tcp;
+							Tcp::acceptor portReservation(replacementNetwork->getContext());
+							portReservation.open(Tcp::v4());
+							portReservation.bind(Tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+							const auto replacementPort = portReservation.local_endpoint().port();
+							const auto replacementPortText = std::to_string(replacementPort);
+							portReservation.close();
+							const auto replacementExecutable = fs::current_path() / "vcmiserver";
+							const auto replacementCache = sandbox / "replacement-host-cache";
+							ASSERT_TRUE(fs::is_regular_file(replacementExecutable));
+							ASSERT_TRUE(fs::create_directories(replacementCache));
+							const pid_t replacementPid = ::fork();
+							if(replacementPid == 0)
+							{
+								::setenv("XDG_DATA_HOME", replacementData, 1);
+								::setenv("XDG_CONFIG_HOME", replacementConfig, 1);
+								::setenv("XDG_CACHE_HOME", replacementCache.c_str(), 1);
+								::execl(replacementExecutable.c_str(), replacementExecutable.c_str(),
+									"--port", replacementPortText.c_str(), static_cast<char *>(nullptr));
+								::_exit(127);
+							}
+							ASSERT_GT(replacementPid, 0);
+							const auto stopReplacement = vstd::makeScopeGuard([&]()
+							{
+								::kill(replacementPid, SIGKILL);
+								int status = 0;
+								while(::waitpid(replacementPid, &status, 0) == -1 && errno == EINTR) {}
+							});
+							std::this_thread::sleep_for(std::chrono::seconds(10));
+							replacementNetwork->connectToRemote(replacementHost, hostAddress, replacementPort);
+							replacementNetwork->getContext().run_for(std::chrono::seconds(5));
+							ASSERT_TRUE(replacementHost.joined) << replacementHost.error;
+
+							const auto retryLogs = sandbox / "post-loss-preview-logs";
+							ASSERT_TRUE(fs::create_directories(retryLogs));
+							pid_t retryPid = ::fork();
+							if(retryPid == 0)
+							{
+								if(::setpgid(0, 0) != 0)
+									::_exit(126);
+								::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
+								::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
+								::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
+								::setenv("SDL_AUDIODRIVER", "dummy", 1);
+								::execl(executable.c_str(), executable.c_str(), "--nointro",
+									"--logLocation", retryLogs.c_str(), "--lan-preview-host", hostAddress.c_str(),
+									"--lan-preview-port", replacementPortText.c_str(), static_cast<char *>(nullptr));
+								::_exit(127);
+							}
+							ASSERT_GT(retryPid, 0);
+							secondGuiGroup = retryPid;
+							const auto reapRetry = vstd::makeScopeGuard([&]()
+							{
+								if(retryPid > 0)
+								{
+									::kill(retryPid, SIGKILL);
+									int status = 0;
+									while(::waitpid(retryPid, &status, 0) == -1 && errno == EINTR) {}
+								}
+							});
+							const auto retryLog = retryLogs / "VCMI_Client_log.txt";
+							const auto replacementLog = replacementCache / "vcmi" / "VCMI_Server_log.txt";
+							const auto waitReplacement = [&](const auto & condition, int seconds)
+							{
+								const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+								while(std::chrono::steady_clock::now() < deadline)
+								{
+									if(condition())
+										return true;
+									replacementNetwork->getContext().restart();
+									replacementNetwork->getContext().run_for(std::chrono::milliseconds(100));
+								}
+								return condition();
+							};
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								return readLog(retryLog).find("LAN mod preview ready with approved cached archives") != std::string::npos;
+							}, 40));
+							ASSERT_TRUE(restored(secondModSettings, secondOriginal));
+							ASSERT_TRUE(replacementHost.observedGuestNames.empty());
+							const auto retryPidText = std::to_string(retryPid);
+							const pid_t inputPid = ::fork();
+							if(inputPid == 0)
+							{
+								::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+									"--pid", retryPidText.c_str(), "--limit", "1", "windowfocus", "%1",
+									"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+								::_exit(127);
+							}
+							ASSERT_GT(inputPid, 0);
+							int inputStatus = 0;
+							pid_t waited;
+							do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
+							ASSERT_EQ(waited, inputPid);
+							ASSERT_TRUE(WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0);
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								if(retryPid > 0)
+								{
+									int status = 0;
+									if(::waitpid(retryPid, &status, WNOHANG) == retryPid)
+									{
+										retryPid = -1;
+										EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+									}
+								}
+								return retryPid == -1 && !replacementHost.observedGuestNames.empty();
+							}, 120));
+							ASSERT_EQ(replacementHost.observedGuestNames, (std::vector<std::string>{secondGuiGuestName}));
+							const auto retryOutput = readLog(retryLog);
+							ASSERT_NE(retryOutput.find("LAN prepared archives confirmed by fresh lobby preview"), std::string::npos);
+							ASSERT_EQ(retryOutput.find("LAN archive trust dialog opened"), std::string::npos);
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								const auto output = readLog(secondPersonal);
+								return output.find("Mounted verified LAN host mod: " + cachedRootId) != std::string::npos
+									&& output.find("Loading mod: OK (" + cachedSubmodId + ")") != std::string::npos;
+							}, 40));
+							replacementNetwork->getContext().restart();
+							replacementNetwork->connectToRemote(replacementPreview, hostAddress, replacementPort);
+							replacementNetwork->getContext().run_for(std::chrono::seconds(4));
+							const auto * replacementRoom = dynamic_cast<LobbyModSyncPreview *>(replacementPreview.response.get());
+							ASSERT_NE(replacementRoom, nullptr);
+							ASSERT_EQ(replacementRoom->participantNames.size(), 2U);
+							ASSERT_EQ(std::count(replacementRoom->participantNames.begin(), replacementRoom->participantNames.end(),
+								secondGuiGuestName), 1);
+							ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(replacementRoom->mods, replacementRoom->archives),
+								ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+							replacementPreview.connection->close();
+							const auto repeatArchive = LanModArchiveCache::findVerifiedArchive(
+								secondUserData, cachedRootId, cachedOffer->second.sha256);
+							ASSERT_EQ(repeatArchive, retained);
+							ASSERT_EQ(fs::last_write_time(*repeatArchive), *guiArchiveWriteTimeAfterJoin);
+							ASSERT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
+							ASSERT_FALSE(restored(secondModSettings, secondOriginal));
+							const auto replacementOutput = readLog(replacementLog);
+							ASSERT_NE(replacementOutput.find("LAN archive offer: root=" + cachedRootId
+								+ " sha256=" + cachedOffer->second.sha256), std::string::npos);
+							ASSERT_EQ(replacementOutput.find("LAN archive payload:"), std::string::npos);
+
+							const auto retryLive = secondLogs / "LAN_post_loss_rejoined_log.txt";
+							fs::rename(secondPersonal, retryLive);
+							replacementHost.connection->close();
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								return readLog(retryLive).find("Restarted client with personal mods, process ID:") != std::string::npos
+									&& readLog(secondPersonal).find("Initialization of VCMI (together):") != std::string::npos
+									&& restored(secondModSettings, secondOriginal);
+							}, 120));
+							ASSERT_EQ(ModArchiveDigest::sha256File(privateDefinition), privateDefinitionHash);
+							ASSERT_EQ(ModArchiveDigest::sha256File(privateSubmodDefinition), privateSubmodHash);
+							const auto finalArchive = LanModArchiveCache::findVerifiedArchive(
+								secondUserData, cachedRootId, cachedOffer->second.sha256);
+							ASSERT_EQ(finalArchive, retained);
+							ASSERT_EQ(fs::last_write_time(*finalArchive), *guiArchiveWriteTimeAfterJoin);
+							ASSERT_EQ(readLog(replacementLog).find("LAN archive payload:"), std::string::npos);
+							RecordProperty("guiFreshDownloadHostLossRejoinedZeroPayload", "passed");
 						}
 					}
 					else
