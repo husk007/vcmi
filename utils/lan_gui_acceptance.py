@@ -269,7 +269,7 @@ def required_gui_match_properties(*, fresh_match=False, interruption=None):
                                 "guiRepeatTimedWaitingGuests"}) | {marker}
         if fresh_match:
             required = (required - {"guiFreshDownloadCompletedMatch"}) | {
-                "guiFreshDownloadHostLossPersonalReload", "guiFreshDownloadHostLossRejoinedZeroPayload"}
+                "guiFreshDownloadHostLossPersonalReload", "guiFreshDownloadHostLossRejoinedZeroPayload", "guiFreshDownloadHostLossReplacementMatchCompleted"}
     return required
 
 

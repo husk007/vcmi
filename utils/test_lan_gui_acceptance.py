@@ -312,13 +312,16 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             "guiFreshDownloadCompletedMatch", "guiDownloadedGuestCompletedMatch",
             "guiBothGuestsReloadedPersonalResourcesAfterMatch", "guiNoArchivePayloadDuringMatch",
         }) | {"guiAbruptHostLossPersonalReload", "guiFreshDownloadHostLossPersonalReload",
-              "guiFreshDownloadHostLossRejoinedZeroPayload"}
+              "guiFreshDownloadHostLossRejoinedZeroPayload", "guiFreshDownloadHostLossReplacementMatchCompleted"}
         write_report(fresh_loss - {"guiFreshDownloadHostLossPersonalReload"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
                          {"guiFreshDownloadHostLossPersonalReload"})
         write_report(fresh_loss - {"guiFreshDownloadHostLossRejoinedZeroPayload"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
                          {"guiFreshDownloadHostLossRejoinedZeroPayload"})
+        write_report(fresh_loss - {"guiFreshDownloadHostLossReplacementMatchCompleted"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
+                         {"guiFreshDownloadHostLossReplacementMatchCompleted"})
         write_report(fresh_loss - {"guiFreshArchivePayload"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
                          {"guiFreshArchivePayload"})
@@ -356,7 +359,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             "guiFreshDownloadCompletedMatch", "guiDownloadedGuestCompletedMatch",
             "guiBothGuestsReloadedPersonalResourcesAfterMatch", "guiNoArchivePayloadDuringMatch",
         }) | {"guiAbruptHostLossPersonalReload", "guiFreshDownloadHostLossPersonalReload",
-              "guiFreshDownloadHostLossRejoinedZeroPayload"}
+              "guiFreshDownloadHostLossRejoinedZeroPayload", "guiFreshDownloadHostLossReplacementMatchCompleted"}
         for fresh, interruption, mode, required in (
                 (True, "abrupt", "first-download-host-loss", fresh_loss),
                 (False, None, "repeat-cache", REQUIRED_GUI_MATCH_PROPERTIES),

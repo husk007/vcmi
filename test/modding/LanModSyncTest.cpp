@@ -10562,34 +10562,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							replacementNetwork->getContext().run_for(std::chrono::seconds(5));
 							ASSERT_TRUE(replacementHost.joined) << replacementHost.error;
 
-							const auto retryLogs = sandbox / "post-loss-preview-logs";
-							ASSERT_TRUE(fs::create_directories(retryLogs));
-							pid_t retryPid = ::fork();
-							if(retryPid == 0)
-							{
-								if(::setpgid(0, 0) != 0)
-									::_exit(126);
-								::setenv("XDG_CONFIG_HOME", secondConfigRoot.c_str(), 1);
-								::setenv("XDG_DATA_HOME", secondDataHome.c_str(), 1);
-								::setenv("XDG_CACHE_HOME", secondCacheHome.c_str(), 1);
-								::setenv("SDL_AUDIODRIVER", "dummy", 1);
-								::execl(executable.c_str(), executable.c_str(), "--nointro",
-									"--logLocation", retryLogs.c_str(), "--lan-preview-host", hostAddress.c_str(),
-									"--lan-preview-port", replacementPortText.c_str(), static_cast<char *>(nullptr));
-								::_exit(127);
-							}
-							ASSERT_GT(retryPid, 0);
-							secondGuiGroup = retryPid;
-							const auto reapRetry = vstd::makeScopeGuard([&]()
-							{
-								if(retryPid > 0)
-								{
-									::kill(retryPid, SIGKILL);
-									int status = 0;
-									while(::waitpid(retryPid, &status, 0) == -1 && errno == EINTR) {}
-								}
-							});
-							const auto retryLog = retryLogs / "VCMI_Client_log.txt";
 							const auto replacementLog = replacementCache / "vcmi" / "VCMI_Server_log.txt";
 							const auto waitReplacement = [&](const auto & condition, int seconds)
 							{
@@ -10603,44 +10575,94 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 								}
 								return condition();
 							};
-							ASSERT_TRUE(waitReplacement([&]()
+							ASSERT_EQ(::kill(-guiGroup, SIGKILL), 0);
+							fs::rename(firstPersonal, firstLogs / "LAN_first_loss_restored_log.txt");
+							pid_t installedRetryGroup = -1;
+							const auto stopInstalledRetry = vstd::makeScopeGuard([&]()
 							{
-								return readLog(retryLog).find("LAN mod preview ready with approved cached archives") != std::string::npos;
-							}, 40));
-							ASSERT_TRUE(restored(secondModSettings, secondOriginal));
-							ASSERT_TRUE(replacementHost.observedGuestNames.empty());
-							const auto retryPidText = std::to_string(retryPid);
-							const pid_t inputPid = ::fork();
-							if(inputPid == 0)
+								if(installedRetryGroup > 0)
+									::kill(-installedRetryGroup, SIGKILL);
+							});
+							const auto rejoinRecovered = [&](const fs::path & config, const fs::path & data,
+								const fs::path & cache, const fs::path & settings, const JsonNode & expected,
+								const fs::path & retryLogs, const std::string & readyMarker,
+								const std::string & confirmationMarker, const std::string & guestName, pid_t & group)
 							{
-								::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
-									"--pid", retryPidText.c_str(), "--limit", "1", "windowfocus", "%1",
-									"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
-								::_exit(127);
-							}
-							ASSERT_GT(inputPid, 0);
-							int inputStatus = 0;
-							pid_t waited;
-							do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
-							ASSERT_EQ(waited, inputPid);
-							ASSERT_TRUE(WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0);
-							ASSERT_TRUE(waitReplacement([&]()
-							{
-								if(retryPid > 0)
+								ASSERT_TRUE(fs::create_directories(retryLogs));
+								pid_t retryPid = ::fork();
+								if(retryPid == 0)
 								{
-									int status = 0;
-									if(::waitpid(retryPid, &status, WNOHANG) == retryPid)
-									{
-										retryPid = -1;
-										EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-									}
+									if(::setpgid(0, 0) != 0)
+										::_exit(126);
+									::setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+									::setenv("XDG_DATA_HOME", data.c_str(), 1);
+									::setenv("XDG_CACHE_HOME", cache.c_str(), 1);
+									::setenv("SDL_AUDIODRIVER", "dummy", 1);
+									::execl(executable.c_str(), executable.c_str(), "--nointro", "--autoSkip",
+										"--logLocation", retryLogs.c_str(), "--lan-preview-host", hostAddress.c_str(),
+										"--lan-preview-port", replacementPortText.c_str(), static_cast<char *>(nullptr));
+									::_exit(127);
 								}
-								return retryPid == -1 && !replacementHost.observedGuestNames.empty();
-							}, 120));
-							ASSERT_EQ(replacementHost.observedGuestNames, (std::vector<std::string>{secondGuiGuestName}));
-							const auto retryOutput = readLog(retryLog);
-							ASSERT_NE(retryOutput.find("LAN prepared archives confirmed by fresh lobby preview"), std::string::npos);
-							ASSERT_EQ(retryOutput.find("LAN archive trust dialog opened"), std::string::npos);
+								ASSERT_GT(retryPid, 0);
+								group = retryPid;
+								const auto reapRetry = vstd::makeScopeGuard([&]()
+								{
+									if(retryPid > 0)
+									{
+										::kill(retryPid, SIGKILL);
+										int status = 0;
+										while(::waitpid(retryPid, &status, 0) == -1 && errno == EINTR) {}
+									}
+								});
+								const auto retryLog = retryLogs / "VCMI_Client_log.txt";
+								ASSERT_TRUE(waitReplacement([&]()
+								{
+									return readLog(retryLog).find(readyMarker) != std::string::npos;
+								}, 40));
+								ASSERT_TRUE(restored(settings, expected));
+								const auto previousJoins = replacementHost.observedGuestNames.size();
+								const auto retryPidText = std::to_string(retryPid);
+								const pid_t inputPid = ::fork();
+								if(inputPid == 0)
+								{
+									::execlp("xdotool", "xdotool", "search", "--all", "--onlyvisible",
+										"--pid", retryPidText.c_str(), "--limit", "1", "windowfocus", "%1",
+										"key", "--window", "0", "--clearmodifiers", "Return", static_cast<char *>(nullptr));
+									::_exit(127);
+								}
+								ASSERT_GT(inputPid, 0);
+								int inputStatus = 0;
+								pid_t waited;
+								do { waited = ::waitpid(inputPid, &inputStatus, 0); } while(waited == -1 && errno == EINTR);
+								ASSERT_EQ(waited, inputPid);
+								ASSERT_TRUE(WIFEXITED(inputStatus) && WEXITSTATUS(inputStatus) == 0);
+								ASSERT_TRUE(waitReplacement([&]()
+								{
+									if(retryPid > 0)
+									{
+										int status = 0;
+										if(::waitpid(retryPid, &status, WNOHANG) == retryPid)
+										{
+											retryPid = -1;
+											EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+										}
+									}
+									return retryPid == -1 && replacementHost.observedGuestNames.size() > previousJoins;
+								}, 120));
+								ASSERT_EQ(replacementHost.observedGuestNames.size(), previousJoins + 1);
+								ASSERT_EQ(replacementHost.observedGuestNames.back(), guestName);
+								const auto retryOutput = readLog(retryLog);
+								ASSERT_NE(retryOutput.find(confirmationMarker), std::string::npos);
+								ASSERT_EQ(retryOutput.find("LAN archive trust dialog opened"), std::string::npos);
+							};
+							ASSERT_NO_FATAL_FAILURE(rejoinRecovered(configRoot, firstDataHome, firstCacheHome,
+								modSettings, original, sandbox / "post-loss-installed-preview",
+								"LAN mod preview ready with installed mods only",
+								"LAN installed-only join confirmed by fresh lobby preview", guiGuestName, installedRetryGroup));
+							ASSERT_NO_FATAL_FAILURE(rejoinRecovered(secondConfigRoot, secondDataHome, secondCacheHome,
+								secondModSettings, secondOriginal, sandbox / "post-loss-cached-preview",
+								"LAN mod preview ready with approved cached archives",
+								"LAN prepared archives confirmed by fresh lobby preview", secondGuiGuestName, secondGuiGroup));
 							ASSERT_TRUE(waitReplacement([&]()
 							{
 								const auto output = readLog(secondPersonal);
@@ -10652,7 +10674,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							replacementNetwork->getContext().run_for(std::chrono::seconds(4));
 							const auto * replacementRoom = dynamic_cast<LobbyModSyncPreview *>(replacementPreview.response.get());
 							ASSERT_NE(replacementRoom, nullptr);
-							ASSERT_EQ(replacementRoom->participantNames.size(), 2U);
+							ASSERT_EQ(replacementRoom->participantNames.size(), 3U);
+							ASSERT_EQ(std::count(replacementRoom->participantNames.begin(), replacementRoom->participantNames.end(), guiGuestName), 1);
 							ASSERT_EQ(std::count(replacementRoom->participantNames.begin(), replacementRoom->participantNames.end(),
 								secondGuiGuestName), 1);
 							ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(replacementRoom->mods, replacementRoom->archives),
@@ -10663,21 +10686,122 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(repeatArchive, retained);
 							ASSERT_EQ(fs::last_write_time(*repeatArchive), *guiArchiveWriteTimeAfterJoin);
 							ASSERT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
+							ASSERT_FALSE(restored(modSettings, original));
 							ASSERT_FALSE(restored(secondModSettings, secondOriginal));
 							const auto replacementOutput = readLog(replacementLog);
 							ASSERT_NE(replacementOutput.find("LAN archive offer: root=" + cachedRootId
 								+ " sha256=" + cachedOffer->second.sha256), std::string::npos);
 							ASSERT_EQ(replacementOutput.find("LAN archive payload:"), std::string::npos);
-
-							const auto retryLive = secondLogs / "LAN_post_loss_rejoined_log.txt";
-							fs::rename(secondPersonal, retryLive);
-							replacementHost.connection->close();
+							LobbySetMap retryMap;
+							retryMap.mapInfo = chosenMap;
+							replacementHost.peer->sendPack(retryMap);
+							LobbyPrepareStartGame retryPrepare;
+							replacementHost.peer->sendPack(retryPrepare);
+							LobbyStartGame retryStart;
+							replacementHost.peer->sendPack(retryStart);
+							ASSERT_TRUE(waitReplacement([&](){ return replacementHost.receivedInitializedStart; }, 60));
+							ASSERT_EQ(replacementHost.initializedHumanPlayers, expectedHumans);
+							ASSERT_TRUE(replacementHost.ownedGameplayColor.has_value());
+							ASSERT_NE(replacementHost.activeGameState, nullptr);
+							const auto retryWinner = *replacementHost.ownedGameplayColor;
 							ASSERT_TRUE(waitReplacement([&]()
 							{
-								return readLog(retryLive).find("Restarted client with personal mods, process ID:") != std::string::npos
-									&& readLog(secondPersonal).find("Initialization of VCMI (together):") != std::string::npos
-									&& restored(secondModSettings, secondOriginal);
+								return !humanInterfaceColor(firstLogs).empty() && !humanInterfaceColor(secondLogs).empty()
+									&& replacementHost.notifiedGameplayTurns.contains(retryWinner);
+							}, 40));
+							ASSERT_NE(humanInterfaceColor(firstLogs), humanInterfaceColor(secondLogs));
+							const CGHeroInstance * retryHero = nullptr;
+							for(int heroIndex = 0; heroIndex < 3; ++heroIndex)
+							{
+								const auto * hero = replacementHost.activeGameState->getMap().getHero(HeroTypeID(heroIndex));
+								if(hero && hero->getOwner() == retryWinner)
+									retryHero = hero;
+							}
+							ASSERT_NE(retryHero, nullptr);
+							const auto retryOrigin = retryHero->anchorPos();
+							const int3 retryDestination(retryOrigin.x + 1, retryOrigin.y, retryOrigin.z);
+							const auto retryMovementMarker = "Hero movement applied for player " + retryWinner.toString();
+							const auto retryMove = [&](const int3 & target, int requestID)
+							{
+								const auto firstOffset = readLog(firstPersonal).size();
+								const auto secondOffset = readLog(secondPersonal).size();
+								replacementHost.lastSuccessfulHeroDestination.reset();
+								MoveHero move({target}, EPathfindingLayer::LAND, retryHero->id, false);
+								move.player = retryWinner;
+								move.requestID = requestID;
+								replacementHost.peer->sendPack(move);
+								ASSERT_TRUE(waitReplacement([&]()
+								{
+									return replacementHost.heroMoveResults.contains(requestID)
+										&& replacementHost.lastSuccessfulHeroDestination.has_value()
+										&& readLog(firstPersonal).find(retryMovementMarker, firstOffset) != std::string::npos
+										&& readLog(secondPersonal).find(retryMovementMarker, secondOffset) != std::string::npos;
+								}, 20));
+								ASSERT_TRUE(replacementHost.heroMoveResults.at(requestID));
+								ASSERT_EQ(*replacementHost.lastSuccessfulHeroDestination, target);
+							};
+							ASSERT_NO_FATAL_FAILURE(retryMove(retryDestination, 2));
+							EndTurn retryEnd;
+							retryEnd.player = retryWinner;
+							retryEnd.requestID = 1;
+							replacementHost.peer->sendPack(retryEnd);
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								const auto starts = replacementHost.gameplayTurnStarts.find(retryWinner);
+								return replacementHost.endTurnAccepted.has_value()
+									&& replacementHost.completedGameplayTurns.size() == expectedHumans.size()
+									&& replacementHost.observedGameplayDays.contains(2U)
+									&& starts != replacementHost.gameplayTurnStarts.end() && starts->second >= 2;
+							}, 60));
+							ASSERT_TRUE(*replacementHost.endTurnAccepted);
+							ASSERT_TRUE(replacementHost.gameplayOutcomes.empty());
+							ASSERT_NO_FATAL_FAILURE(retryMove(retryOrigin, 3));
+							std::optional<int3> retryObjective;
+							for(const auto & object : replacementHost.activeGameState->getMap().getObjects())
+							{
+								if(!object || object->ID != Obj::RESOURCE)
+									continue;
+								const auto target = retryHero->convertFromVisitablePos(object->visitablePos());
+								if(target.z == retryOrigin.z && std::abs(target.x - retryOrigin.x) <= 1
+									&& std::abs(target.y - retryOrigin.y) <= 1 && target != retryOrigin)
+								{
+									ASSERT_FALSE(retryObjective.has_value());
+									retryObjective = target;
+								}
+							}
+							ASSERT_TRUE(retryObjective.has_value());
+							std::map<PlayerColor, bool> retryOutcomes;
+							for(const auto color : replacementHost.completedGameplayTurns)
+								retryOutcomes.emplace(color, color == retryWinner);
+							const auto firstRetryMatch = firstLogs / "LAN_post_loss_match_log.txt";
+							const auto secondRetryMatch = secondLogs / "LAN_post_loss_match_log.txt";
+							fs::rename(firstPersonal, firstRetryMatch);
+							fs::rename(secondPersonal, secondRetryMatch);
+							MoveHero retryCollect({*retryObjective}, EPathfindingLayer::LAND, retryHero->id, false);
+							retryCollect.player = retryWinner;
+							retryCollect.requestID = 4;
+							replacementHost.peer->sendPack(retryCollect);
+							const auto retryFinished = [&](const fs::path & matchLog, const fs::path & personalLog)
+							{
+								const auto match = readLog(matchLog);
+								const auto personal = readLog(personalLog);
+								return match.find("Scenario result screen opened: defeat") != std::string::npos
+									&& match.find("Restarted client with personal mods, process ID:") != std::string::npos
+									&& personal.find("Initialization of VCMI (together):") != std::string::npos
+									&& personal.find("Loading mod: OK (" + cachedRootId + ")") == std::string::npos
+									&& personal.find("Loading mod: OK (" + cachedSubmodId + ")") == std::string::npos
+									&& personal.find("Loading mod: OK (" + std::string(requiredMod) + ")") == std::string::npos;
+							};
+							ASSERT_TRUE(waitReplacement([&]()
+							{
+								return replacementHost.gameplayOutcomes == retryOutcomes
+									&& retryFinished(firstRetryMatch, firstPersonal) && retryFinished(secondRetryMatch, secondPersonal)
+									&& restored(modSettings, original) && restored(secondModSettings, secondOriginal);
 							}, 120));
+							ASSERT_NE(readLog(secondPersonal).find("Loading mod: OK (" + guiPrivateRoot + ")"), std::string::npos);
+							ASSERT_NE(readLog(secondPersonal).find("Loading mod: OK (" + guiPrivateSubmod + ")"), std::string::npos);
+							ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
+							ASSERT_FALSE(fs::exists(secondUserData / "Mods" / cachedRootId));
 							ASSERT_EQ(ModArchiveDigest::sha256File(privateDefinition), privateDefinitionHash);
 							ASSERT_EQ(ModArchiveDigest::sha256File(privateSubmodDefinition), privateSubmodHash);
 							const auto finalArchive = LanModArchiveCache::findVerifiedArchive(
@@ -10685,6 +10809,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(finalArchive, retained);
 							ASSERT_EQ(fs::last_write_time(*finalArchive), *guiArchiveWriteTimeAfterJoin);
 							ASSERT_EQ(readLog(replacementLog).find("LAN archive payload:"), std::string::npos);
+							RecordProperty("guiFreshDownloadHostLossReplacementMatchCompleted", "passed");
 							RecordProperty("guiFreshDownloadHostLossRejoinedZeroPayload", "passed");
 						}
 					}
