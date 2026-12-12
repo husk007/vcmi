@@ -367,7 +367,18 @@ void CPlayerInterface::acceptTurn(QuestionID questionID, bool hotseatWait)
 				text.replaceName(playerColor);
 			}
 
-			showInfoDialogAndWait(components, text);
+			const auto & localInterfaces = GAME->server().client->playerint;
+			const auto & players = cb->getStartInfo()->playerInfos;
+			const bool remoteHuman = std::any_of(players.begin(), players.end(), [&localInterfaces](const auto & player)
+			{
+				return player.second.isControlledByHuman() && !vstd::contains(localInterfaces, player.first);
+			});
+
+			// A local warning must not block network packets or the timed turn acknowledgement.
+			if(!hotseatWait && remoteHuman)
+				showInfoDialog(EInfoWindowMode::MODAL, text.toString(&GAME->translator()), components, 0);
+			else
+				showInfoDialogAndWait(components, text);
 		}
 		else
 			logGlobal->warn("Player has no towns, but daysWithoutCastle is not set");
