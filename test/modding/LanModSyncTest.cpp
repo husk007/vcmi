@@ -5058,7 +5058,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		TurnConfirmation turnConfirmation;
 		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
 		std::optional<bool> endTurnAccepted;
-		std::optional<bool> heroMoveAccepted;
+		std::map<int, bool> heroMoveResults;
 		std::optional<int3> lastSuccessfulHeroDestination;
 		std::map<ObjectInstanceID, int3> successfulHeroDestinations;
 		std::vector<std::string> observedGuestNames;
@@ -5166,8 +5166,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					turnConfirmation.acknowledge(*applied);
 					if(applied->requestID == 1)
 						endTurnAccepted = applied->result;
-					else if(applied->requestID == 2 || applied->requestID == 3)
-						heroMoveAccepted = applied->result;
+					else if(applied->requestID >= 2 && applied->requestID <= 6)
+						heroMoveResults.insert_or_assign(applied->requestID, applied->result);
 				}
 				return;
 			}
@@ -7706,6 +7706,56 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							<< "Both guests must be able to move before the host ends its turn";
 					guestsWithHeroMove.insert(color);
 				}
+				if(generatedThreeHumanMap && simultaneousCacheMatch && activeClient->peer == host.peer.get())
+				{
+					ASSERT_EQ(endedPlayers.size(), 2U);
+					ASSERT_TRUE(endedPlayers.contains(*resumedConnection.ownedGameplayColor));
+					ASSERT_TRUE(endedPlayers.contains(*playingConcurrentPlayer.ownedGameplayColor));
+					ASSERT_NE(host.activeGameState, nullptr);
+					const CGHeroInstance * hero = nullptr;
+					for(int index = 0; index < 3; ++index)
+					{
+						const auto * candidate = host.activeGameState->getMap().getHero(HeroTypeID(index));
+						if(candidate && candidate->getOwner() == *host.ownedGameplayColor)
+							hero = candidate;
+					}
+					ASSERT_NE(hero, nullptr);
+					const auto heroId = hero->id;
+					const auto origin = hero->anchorPos();
+					const int3 destination(origin.x + 1, origin.y, origin.z);
+					const auto verifyHostMove = [&](const int3 & target, int requestID)
+					{
+						host.heroMoveResults.erase(requestID);
+						for(auto * destinations : {&host.successfulHeroDestinations,
+							&resumedConnection.successfulHeroDestinations, &playingConcurrentPlayer.successfulHeroDestinations})
+							destinations->erase(heroId);
+						MoveHero move({target}, EPathfindingLayer::LAND, heroId, false);
+						move.player = *host.ownedGameplayColor;
+						move.requestID = requestID;
+						host.peer->sendPack(move);
+						const auto allReceived = [&]()
+						{
+							return host.successfulHeroDestinations.contains(heroId)
+								&& resumedConnection.successfulHeroDestinations.contains(heroId)
+								&& playingConcurrentPlayer.successfulHeroDestinations.contains(heroId);
+						};
+						const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+						network->getContext().restart();
+						while((!host.heroMoveResults.contains(requestID) || !allReceived())
+							&& std::chrono::steady_clock::now() < deadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_TRUE(host.heroMoveResults.contains(requestID));
+						ASSERT_TRUE(host.heroMoveResults.at(requestID));
+						ASSERT_TRUE(allReceived()) << "Both guests must receive host movement after ending their turns";
+						ASSERT_EQ(host.successfulHeroDestinations.at(heroId), target);
+						ASSERT_EQ(resumedConnection.successfulHeroDestinations.at(heroId), target);
+						ASSERT_EQ(playingConcurrentPlayer.successfulHeroDestinations.at(heroId), target);
+						ASSERT_FALSE(host.observedGameplayDays.contains(2U));
+					};
+					ASSERT_NO_FATAL_FAILURE(verifyHostMove(destination, 5));
+					ASSERT_NO_FATAL_FAILURE(verifyHostMove(origin, 6));
+					RecordProperty("linuxCacheHostMovesAfterGuestTurns", "passed");
+				}
 				EndTurn finishTurn;
 				finishTurn.player = *activeClient->ownColor;
 				finishTurn.requestID = 1;
@@ -10084,14 +10134,16 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					MoveHero move({destination}, EPathfindingLayer::LAND, hostHero->id, false);
 					move.player = *host.ownedGameplayColor;
 					move.requestID = 2;
+					host.heroMoveResults.erase(move.requestID);
+					host.lastSuccessfulHeroDestination.reset();
 					host.peer->sendPack(move);
 					network->getContext().restart();
 					const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-					while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
+					while((!host.heroMoveResults.contains(move.requestID) || !host.lastSuccessfulHeroDestination.has_value())
 						&& std::chrono::steady_clock::now() < moveDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(host.heroMoveAccepted.has_value());
-					ASSERT_TRUE(host.heroMoveAccepted.value())
+					ASSERT_TRUE(host.heroMoveResults.contains(move.requestID));
+					ASSERT_TRUE(host.heroMoveResults.at(move.requestID))
 						<< "Production server rejected host movement while both GUI guests were present";
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
 					EXPECT_EQ(*host.lastSuccessfulHeroDestination, destination);
@@ -10137,7 +10189,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						// Exercise fresh remote movement in this state as well as during active turns.
 						const auto moveWhileGuestsWait = [&](const int3 & target, int requestID)
 						{
-							host.heroMoveAccepted.reset();
+							host.heroMoveResults.erase(requestID);
 							host.lastSuccessfulHeroDestination.reset();
 							const auto firstOffset = readClientLog(firstLogs).size();
 							const auto secondOffset = readClientLog(secondLogs).size();
@@ -10152,10 +10204,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							};
 							const auto moveDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 							network->getContext().restart();
-							while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value()
+							while((!host.heroMoveResults.contains(requestID) || !host.lastSuccessfulHeroDestination.has_value()
 								|| !bothApplied()) && std::chrono::steady_clock::now() < moveDeadline)
 								network->getContext().run_one_for(std::chrono::milliseconds(50));
-							ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
+							ASSERT_TRUE(host.heroMoveResults.contains(requestID));
+							ASSERT_TRUE(host.heroMoveResults.at(requestID));
 							ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
 							ASSERT_EQ(*host.lastSuccessfulHeroDestination, target);
 							ASSERT_TRUE(bothApplied()) << "Both waiting GUI guests must still process host movement";
@@ -10213,7 +10266,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
 					ASSERT_TRUE(secondHostTurn());
-					host.heroMoveAccepted.reset();
+					host.heroMoveResults.erase(3);
 					host.lastSuccessfulHeroDestination.reset();
 					MoveHero returnToOrigin({origin}, EPathfindingLayer::LAND, hostHero->id, false);
 					returnToOrigin.player = winner;
@@ -10223,10 +10276,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					host.peer->sendPack(returnToOrigin);
 					network->getContext().restart();
 					const auto returnDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-					while((!host.heroMoveAccepted.has_value() || !host.lastSuccessfulHeroDestination.has_value())
+					while((!host.heroMoveResults.contains(returnToOrigin.requestID) || !host.lastSuccessfulHeroDestination.has_value())
 						&& std::chrono::steady_clock::now() < returnDeadline)
 						network->getContext().run_one_for(std::chrono::milliseconds(50));
-					ASSERT_TRUE(host.heroMoveAccepted.value_or(false));
+					ASSERT_TRUE(host.heroMoveResults.contains(returnToOrigin.requestID));
+					ASSERT_TRUE(host.heroMoveResults.at(returnToOrigin.requestID));
 					ASSERT_TRUE(host.lastSuccessfulHeroDestination.has_value());
 					ASSERT_EQ(*host.lastSuccessfulHeroDestination, origin);
 
