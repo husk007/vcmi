@@ -1,1 +1,1 @@
-Linux checkpoint after 74c9ed249611b58cc2fb50037c4cea9cf45934e0 (Android BUILD_PASS #48909274165): compile latest movement marker and validate second-day host movement on both real SDL guests before victory or host loss; keep licensed GUI gate open unless actually executed.
+Linux checkpoint after failed run #48933409407 on 20cc8ef4205c1620240343a56c48aad7323de36b: validate the production TurnTimerHandler fix for absent player colors and existing timed repeat-match regression, including independent confirmations and zero repeat payload.

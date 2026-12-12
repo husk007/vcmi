@@ -109,8 +109,9 @@ void TurnTimerHandler::update(int waitTimeMs)
 	if(!gameHandler.gameInfo().getStartInfo()->turnTimerInfo.isEnabled())
 		return;
 
-	for(PlayerColor player(0); player < PlayerColor::PLAYER_LIMIT; ++player)
+	for(const auto & entry : gameHandler.gameState().players)
 	{
+		const auto player = entry.first;
 		if(gameHandler.gameState().isPlayerMakingTurn(player))
 			onPlayerMakingTurn(player, waitTimeMs);
 		
