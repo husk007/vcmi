@@ -1463,7 +1463,32 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("first-turn", require_direct_turn=True, require_second_turn=True)
             with guest_log.open("a") as log:
                 log.write("Hero movement applied for player red\n")
-            live = capture("first-turn", require_direct_turn=True, require_second_turn=True)
+            def clock_update(color, remaining):
+                return (f"Server sets turn timer {{turn: {remaining}, base: 0, battle: 0, "
+                        f"creature: 0}} for {color}\n")
+
+            # Clock updates from before the latest acceptance cannot satisfy the live gate.
+            guest_log.write_text(clock_update("red", 300000) + clock_update("red", 299000)
+                                 + guest_log.read_text())
+            for color in ("red", "blue"):
+                with host_log.open("a") as log:
+                    log.write(clock_update(color, 300000) + clock_update(color, 299000))
+            with guest_log.open("a") as log:
+                log.write(clock_update("blue", 300000) + clock_update("blue", 299000))
+            with self.assertRaisesRegex(ValueError, "guest has not received a running turn clock for red"):
+                capture("first-turn", require_direct_turn=True, require_second_turn=True,
+                        require_timed_turn=True)
+            self.assertFalse((workspace / "first-turn").exists())
+            with guest_log.open("a") as log:
+                log.write(clock_update("red", 300000) + clock_update("red", 300000))
+            with self.assertRaisesRegex(ValueError, "guest has not received a running turn clock for red"):
+                capture("first-turn", require_direct_turn=True, require_second_turn=True,
+                        require_timed_turn=True)
+            with guest_log.open("a") as log:
+                log.write(clock_update("red", 299000))
+            live = capture("first-turn", require_direct_turn=True, require_second_turn=True,
+                           require_timed_turn=True)
+            self.assertTrue(live["both_clients_received_both_running_turn_clocks"])
             self.assertTrue(live["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(live["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live["both_clients_direct_turn_confirmation"])
