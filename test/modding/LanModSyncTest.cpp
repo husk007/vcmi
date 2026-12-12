@@ -4996,6 +4996,45 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const std::string hostAddress = hostText && *hostText ? hostText : "127.0.0.1";
 
 	auto network = INetworkHandler::createHandler();
+	struct TurnConfirmation
+	{
+		uint32_t nextRequest = 100;
+		std::optional<QuestionID> pending;
+		std::set<uint32_t> accepted;
+		bool rejected = false;
+		bool deferred = false;
+
+		void submit(GameConnection & peer, PlayerColor color)
+		{
+			ASSERT_TRUE(pending.has_value());
+			QuestionAnswer answer(*pending, 0);
+			answer.player = color;
+			answer.requestID = nextRequest++;
+			pending.reset();
+			peer.sendPack(answer);
+		}
+
+		void receive(const PlayerStartsTurn & turn, GameConnection & peer, const std::optional<PlayerColor> & ownColor)
+		{
+			if(!ownColor || turn.player != *ownColor || !turn.questionID.hasValue())
+				return;
+			ASSERT_FALSE(pending.has_value());
+			pending = turn.questionID;
+			if(!deferred)
+				submit(peer, *ownColor);
+		}
+
+		void acknowledge(const PackageApplied & applied)
+		{
+			if(applied.requestID < 100 || applied.requestID >= nextRequest)
+				return;
+			if(applied.result)
+				accepted.insert(applied.requestID);
+			else
+				rejected = true;
+		}
+	};
+
 	struct HostClient final : INetworkClientListener
 	{
 		NetworkConnectionPtr connection;
@@ -5016,6 +5055,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::map<PlayerColor, bool> gameplayOutcomes;
 		std::map<PlayerColor, unsigned> gameplayTurnStarts;
 		std::optional<PlayerColor> ownedGameplayColor;
+		TurnConfirmation turnConfirmation;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5090,6 +5130,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				notifiedGameplayTurns.insert(turn->player);
 				++gameplayTurnStarts[turn->player];
+				turnConfirmation.receive(*turn, *peer, ownedGameplayColor);
 				return;
 			}
 			if(const auto * ended = dynamic_cast<PlayerEndsTurn *>(packet.get()))
@@ -5116,6 +5157,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				if(ownedGameplayColor && applied->player == *ownedGameplayColor)
 				{
+					turnConfirmation.acknowledge(*applied);
 					if(applied->requestID == 1)
 						endTurnAccepted = applied->result;
 					else if(applied->requestID == 2 || applied->requestID == 3)
@@ -5433,6 +5475,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::set<ui32> observedGameplayDays;
 		std::map<PlayerColor, bool> gameplayOutcomes;
 		std::optional<PlayerColor> ownedGameplayColor;
+		TurnConfirmation turnConfirmation;
 		std::optional<bool> endTurnAccepted;
 		std::optional<bool> heroMoveAccepted;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5525,6 +5568,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * turn = dynamic_cast<PlayerStartsTurn *>(packet.get()))
 			{
 				notifiedGameplayTurns.insert(turn->player);
+				turnConfirmation.receive(*turn, *peer, ownedGameplayColor);
 				return;
 			}
 			if(const auto * ended = dynamic_cast<PlayerEndsTurn *>(packet.get()))
@@ -5551,6 +5595,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				if(ownedGameplayColor && applied->player == *ownedGameplayColor)
 				{
+					turnConfirmation.acknowledge(*applied);
 					if(applied->requestID == 1)
 						endTurnAccepted = applied->result;
 					else if(applied->requestID == 2)
@@ -7355,6 +7400,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				simturns.simturnsInfo.requiredTurns = 3;
 				simturns.simturnsInfo.optionalTurns = 3;
 				host.peer->sendPack(simturns);
+				LobbySetTurnTime timer;
+				timer.turnTimerInfo.turnTimer = 300000;
+				host.peer->sendPack(timer);
+				playingConcurrentPlayer.turnConfirmation.deferred = true;
 			}
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::seconds(2));
@@ -7484,6 +7533,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(host.completedGameplayTurns.empty());
 				ASSERT_TRUE(resumedConnection.completedGameplayTurns.empty());
 				ASSERT_TRUE(playingConcurrentPlayer.completedGameplayTurns.empty());
+
+				// The second guest has not accepted its timed turn. The other
+				// two connections must still be able to confirm their own turns.
+				const auto confirmationDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				network->getContext().restart();
+				while((host.turnConfirmation.accepted.size() != 1
+					|| resumedConnection.turnConfirmation.accepted.size() != 1)
+					&& std::chrono::steady_clock::now() < confirmationDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_EQ(host.turnConfirmation.accepted.size(), 1U);
+				ASSERT_EQ(resumedConnection.turnConfirmation.accepted.size(), 1U);
+				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value());
+				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.accepted.empty());
+				playingConcurrentPlayer.turnConfirmation.deferred = false;
+				playingConcurrentPlayer.turnConfirmation.submit(*playingConcurrentPlayer.peer,
+					*playingConcurrentPlayer.ownedGameplayColor);
+				const auto delayedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				network->getContext().restart();
+				while(playingConcurrentPlayer.turnConfirmation.accepted.empty()
+					&& std::chrono::steady_clock::now() < delayedDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_EQ(playingConcurrentPlayer.turnConfirmation.accepted.size(), 1U);
+				ASSERT_FALSE(host.turnConfirmation.rejected);
+				ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
+				ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
 			}
 
 			std::string mapFilename = std::filesystem::path(mapResource).filename().string();
@@ -7652,6 +7726,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				while(!secondHostTurn() && std::chrono::steady_clock::now() < secondTurnDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(secondHostTurn()) << "Host never received its second gameplay turn";
+				if(simultaneousCacheMatch)
+				{
+					const auto allConfirmedAgain = [&]()
+					{
+						return host.turnConfirmation.accepted.size() == 2
+							&& resumedConnection.turnConfirmation.accepted.size() == 2
+							&& playingConcurrentPlayer.turnConfirmation.accepted.size() == 2;
+					};
+					const auto confirmationDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+					network->getContext().restart();
+					while(!allConfirmedAgain() && std::chrono::steady_clock::now() < confirmationDeadline)
+						network->getContext().run_one_for(std::chrono::milliseconds(50));
+					ASSERT_TRUE(allConfirmedAgain()) << "All LAN players must confirm fresh timed turns on day two";
+					ASSERT_FALSE(host.turnConfirmation.rejected);
+					ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
+					ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
+					RecordProperty("linuxCacheTimedTurnConfirmations", "passed");
+				}
 				if(interruptActiveMatch)
 				{
 					ASSERT_TRUE(resumedConnection.observedGameplayDays.contains(2U));

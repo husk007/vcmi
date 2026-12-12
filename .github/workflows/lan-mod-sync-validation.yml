@@ -579,7 +579,8 @@ jobs:
                     "linuxRecoveredCacheJoinZeroPayload", "bothLanGuestsMovedHeroes")
           for path, required in (
               (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
-                             "linuxCacheMatchHostLossAfterResult", "linuxCacheSimultaneousTurns")),
+                             "linuxCacheMatchHostLossAfterResult", "linuxCacheSimultaneousTurns",
+                             "linuxCacheTimedTurnConfirmations")),
               (sys.argv[2], ("linuxMixedInstalledCachedJoinZeroPayload",
                              "linuxMixedInstalledCachedCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult")),
