@@ -1438,7 +1438,33 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertFalse((workspace / "first-turn").exists())
             with guest_log.open("a") as log:
                 log.write("Hero movement applied for player red\n")
-            live = capture("first-turn", require_direct_turn=True, require_remote_movement=True)
+            with self.assertRaisesRegex(ValueError, "host has not accepted its second gameplay turn"):
+                capture("first-turn", require_direct_turn=True, require_second_turn=True)
+
+            def advance_second_turn(log_path, color, remote):
+                content = log_path.read_text()
+                movement = f"Hero movement applied for player {remote}"
+                # The first remote start precedes its valid first-turn movement.
+                offset = content.index(f"Player {color} will be lead by human")
+                content = content[:offset] + content[offset:].replace(
+                    movement, f"Server gives turn to {remote}\n" + movement, 1)
+                log_path.write_text(content + f"Human turn received for player {color}\n"
+                                    f"Human turn confirmation mode for player {color}: direct\n"
+                                    f"Human turn accepted for player {color}\n"
+                                    f"Server gives turn to {remote}\n")
+
+            advance_second_turn(host_log, "red", "blue")
+            advance_second_turn(guest_log, "blue", "red")
+            with self.assertRaisesRegex(ValueError, "host has not applied a remote hero movement in the second turn"):
+                capture("first-turn", require_direct_turn=True, require_second_turn=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player blue\n")
+            with self.assertRaisesRegex(ValueError, "guest has not applied a remote hero movement in the second turn"):
+                capture("first-turn", require_direct_turn=True, require_second_turn=True)
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            live = capture("first-turn", require_direct_turn=True, require_second_turn=True)
+            self.assertTrue(live["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(live["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live["both_clients_direct_turn_confirmation"])
             with self.assertRaisesRegex(ValueError, "complete the first match"):
@@ -1501,7 +1527,16 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                     log.write("Hero movement applied for player blue\n")
                 with guest_log.open("a") as log:
                     log.write("Hero movement applied for player red\n")
-                live_repeat = capture("repeat-turn", require_direct_turn=True, require_remote_movement=True)
+                advance_second_turn(host_log, "red", "blue")
+                advance_second_turn(guest_log, "blue", "red")
+                with self.assertRaisesRegex(ValueError, "host has not applied a remote hero movement in the second turn"):
+                    capture("repeat-turn", require_direct_turn=True, require_second_turn=True)
+                with host_log.open("a") as log:
+                    log.write("Hero movement applied for player blue\n")
+                with guest_log.open("a") as log:
+                    log.write("Hero movement applied for player red\n")
+                live_repeat = capture("repeat-turn", require_direct_turn=True, require_second_turn=True)
+                self.assertTrue(live_repeat["both_clients_accepted_second_turn_and_applied_remote_movement"])
                 self.assertTrue(live_repeat["both_clients_applied_remote_hero_movement"])
                 self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
                 self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
@@ -1691,7 +1726,16 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 log.write("Hero movement applied for player blue\n")
             with guest_log.open("a") as log:
                 log.write("Hero movement applied for player red\n")
-            live_repeat = capture("repeat-turn", require_direct_turn=True, require_remote_movement=True)
+            advance_second_turn(host_log, "red", "blue")
+            advance_second_turn(guest_log, "blue", "red")
+            with self.assertRaisesRegex(ValueError, "host has not applied a remote hero movement in the second turn"):
+                capture("repeat-turn", require_direct_turn=True, require_second_turn=True)
+            with host_log.open("a") as log:
+                log.write("Hero movement applied for player blue\n")
+            with guest_log.open("a") as log:
+                log.write("Hero movement applied for player red\n")
+            live_repeat = capture("repeat-turn", require_direct_turn=True, require_second_turn=True)
+            self.assertTrue(live_repeat["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(live_repeat["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
             self.assertTrue(live_repeat["both_clients_accepted_gameplay_turn"])
