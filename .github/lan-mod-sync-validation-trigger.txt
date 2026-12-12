@@ -1,1 +1,1 @@
-Linux checkpoint after b7bf7af7dd732aa533bac778e179ccfd1a0eb3eb: compile remote-human turn/movement dialog-wait integration and extended SDL repeat scenario; previous Linux #48954856285 passed timed clock validation. Licensed GUI requires a separate owned-data run.
+Linux checkpoint after 907b757cfc50c835d098188713770b2ff36b40a6: compile the real timed SDL repeat-cache match and required evidence gate for both waiting graphical guests receiving fresh host countdown packets. Public CI cannot execute the licensed GUI branch; no licensed runner requested.

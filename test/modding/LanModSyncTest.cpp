@@ -21,6 +21,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <sstream>
 #include <thread>
 
 #if defined(__linux__)
@@ -10075,6 +10076,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					simturns.simturnsInfo.requiredTurns = 3;
 					simturns.simturnsInfo.optionalTurns = 3;
 					host.peer->sendPack(simturns);
+					LobbySetTurnTime timer;
+					timer.turnTimerInfo.turnTimer = 300000;
+					host.peer->sendPack(timer);
 				}
 				LobbyPrepareStartGame prepare;
 				host.peer->sendPack(prepare);
@@ -10237,6 +10241,78 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_NE(mode, std::string::npos) << "Network guest incorrectly required local hotseat handover";
 							ASSERT_NE(output.find("Human turn accepted for player " + color, mode), std::string::npos);
 						}
+						// Observe the server's timer state and the actual SDL clients' fresh
+						// timer packets while both guests wait for the still-active host.
+						const auto hostColor = *host.ownedGameplayColor;
+						const auto endedTimersReady = [&]()
+						{
+							const auto & timers = host.observedTurnTimers;
+							if(!timers.contains(hostColor))
+								return false;
+							const auto & active = timers.at(hostColor);
+							if(!active.isActive || active.isTurnEnded || active.turnTimer <= 0)
+								return false;
+							for(const auto color : host.completedGameplayTurns)
+								if(!timers.contains(color) || !timers.at(color).isTurnEnded)
+									return false;
+							return true;
+						};
+						const auto endedTimersDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+						network->getContext().restart();
+						while(!endedTimersReady() && std::chrono::steady_clock::now() < endedTimersDeadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_TRUE(endedTimersReady()) << "Both GUI guests must have ended clocks while the host clock remains active";
+						std::map<PlayerColor, int> endedTimes;
+						for(const auto color : host.completedGameplayTurns)
+							endedTimes.emplace(color, host.observedTurnTimers.at(color).turnTimer);
+						const int hostTimeBefore = host.observedTurnTimers.at(hostColor).turnTimer;
+						const auto firstTimerOffset = readClientLog(firstLogs).size();
+						const auto secondTimerOffset = readClientLog(secondLogs).size();
+						const auto receivedHostCountdown = [&](const fs::path & logDir, std::size_t offset)
+						{
+							const auto output = readClientLog(logDir);
+							if(output.size() < offset)
+								return false;
+							const std::string marker = "Server sets turn timer {turn: ";
+							const std::string suffix = "} for " + hostColor.toString();
+							std::istringstream lines(output.substr(offset));
+							std::string line;
+							long previous = 0;
+							while(std::getline(lines, line))
+							{
+								const auto position = line.find(marker);
+								if(position == std::string::npos || !line.ends_with(suffix))
+									continue;
+								const char * begin = line.c_str() + position + marker.size();
+								char * end = nullptr;
+								const long value = std::strtol(begin, &end, 10);
+								if(end == begin || *end != ',' || value <= 0 || value > 300000)
+									continue;
+								if(previous > value)
+									return true;
+								previous = value;
+							}
+							return false;
+						};
+						const auto bothReceiveCountdown = [&]()
+						{
+							return endedTimersReady()
+								&& host.observedTurnTimers.at(hostColor).turnTimer < hostTimeBefore
+								&& receivedHostCountdown(firstLogs, firstTimerOffset)
+								&& receivedHostCountdown(secondLogs, secondTimerOffset);
+						};
+						const auto guiTimerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+						network->getContext().restart();
+						while(!bothReceiveCountdown() && std::chrono::steady_clock::now() < guiTimerDeadline)
+							network->getContext().run_one_for(std::chrono::milliseconds(50));
+						ASSERT_TRUE(bothReceiveCountdown())
+							<< "Both waiting SDL guests must process fresh running host timer updates";
+						for(const auto & [color, value] : endedTimes)
+							ASSERT_EQ(host.observedTurnTimers.at(color).turnTimer, value)
+								<< "A completed GUI guest turn must not consume time";
+						ASSERT_FALSE(host.observedGameplayDays.contains(2U));
+						RecordProperty("guiRepeatTimedWaitingGuests", "passed");
+
 						// Both guests are now waiting for the host, not making their own turns.
 						// Exercise fresh remote movement in this state as well as during active turns.
 						const auto moveWhileGuestsWait = [&](const int3 & target, int requestID)

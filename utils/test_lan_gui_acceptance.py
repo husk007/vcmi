@@ -255,6 +255,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         write_report(required - {"guiRepeatSimultaneousTurns"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiRepeatSimultaneousTurns"})
         self.assertNotIn("guiRepeatSimultaneousTurns", FRESH_GUI_MATCH_PROPERTIES)
+        write_report(required - {"guiRepeatTimedWaitingGuests"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiRepeatTimedWaitingGuests"})
+        self.assertNotIn("guiRepeatTimedWaitingGuests", FRESH_GUI_MATCH_PROPERTIES)
         write_report(required - {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
@@ -284,10 +287,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
                           "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
-                          "guiRepeatSimultaneousTurns"})
+                          "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
-                                          "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}
+                                          "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns",
+                                          "guiRepeatTimedWaitingGuests"}
         for mode, marker in (("silent", "guiSilentHostLossPersonalReload"),
                              ("abrupt", "guiAbruptHostLossPersonalReload")):
             write_report((interruption_common | {marker}) - {"guiBothGuestsAppliedSecondDayMovement"})
@@ -326,7 +330,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         log += "\nprivate /home/owner/Heroes3/Data/H3sprite.lod"
         interruption_common = REQUIRED_GUI_MATCH_PROPERTIES - {
             "guiDownloadedGuestCompletedMatch", "guiBothGuestsReloadedPersonalResourcesAfterMatch",
-            "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns"}
+            "guiNoArchivePayloadDuringMatch", "guiRepeatSimultaneousTurns",
+            "guiRepeatTimedWaitingGuests"}
         for fresh, interruption, mode, required in (
                 (False, None, "repeat-cache", REQUIRED_GUI_MATCH_PROPERTIES),
                 (True, None, "fresh-match", FRESH_GUI_MATCH_PROPERTIES),
