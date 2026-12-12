@@ -5468,6 +5468,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		NetworkConnectionPtr connection;
 		std::unique_ptr<GameConnection> peer;
 		std::string error;
+		std::string disconnectReason;
 		bool joined = false;
 		std::size_t startPreparations = 0;
 		std::optional<unsigned char> lastLoadProgress;
@@ -5518,6 +5519,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override
 		{
 			disconnected = true;
+			disconnectReason = reason;
 			if(!joined)
 				error = reason;
 		}
@@ -7102,6 +7104,21 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			network->getContext().run_for(std::chrono::milliseconds(500));
 			// Account separately for the intentional archive-only request below.
 			std::uint64_t intentionalArchivePayload = 0;
+			// NetworkConnection::close cancels the outstanding read asynchronously.
+			// Keep each stack listener alive until its disconnect callback has run.
+			const auto closeAndDrain = [&](auto & listener)
+			{
+				if(!listener.connection)
+					return false;
+				if(!listener.disconnected)
+					listener.connection->close();
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+				network->getContext().restart();
+				while(!listener.disconnected && std::chrono::steady_clock::now() < deadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				return listener.disconnected;
+			};
+
 			// A populated three-human map is full with the host and two guests.
 			// Opt-in preview must reject a fourth player; legacy wire replies stay intact.
 			PreviewGuest legacyAtCapacity(false);
@@ -7121,8 +7138,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "LAN preview must advertise the selected map capacity, not eight default slots";
 			EXPECT_EQ(occupied->acceptingPlayers, chosenMap->amountOfHumanControllablePlayers > 3)
 				<< "LAN preview must reflect human player slots in the selected map";
-			legacyAtCapacity.connection->close();
-			optInAtCapacity.connection->close();
+			ASSERT_TRUE(closeAndDrain(legacyAtCapacity)) << "legacyAtCapacity disconnect callback not delivered";
+			ASSERT_TRUE(closeAndDrain(optInAtCapacity)) << "optInAtCapacity disconnect callback not delivered";
 			const std::string rejectedLegacyUuid = "00000000-0000-4000-8000-000000000099";
 			const std::string rejectedLegacyName = "LAN overflow guest";
 			if(chosenMap->amountOfHumanControllablePlayers == 3)
@@ -7151,7 +7168,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_FALSE(stillFull->acceptingPlayers);
 				EXPECT_EQ(stillFull->participantNames.size(), 3U)
 					<< "Rejected overflow join must not reserve a player slot";
-				afterRejectedJoin.connection->close();
+				ASSERT_TRUE(closeAndDrain(afterRejectedJoin)) << "afterRejectedJoin disconnect callback not delivered";
 
 				// A legacy guest must still be able to refresh the read-only preview after rejection.
 				PreviewGuest legacyRetry(false);
@@ -7164,7 +7181,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyRetry.response.get()), nullptr);
 				EXPECT_EQ(legacyRoom->participantNames, stillFull->participantNames);
 				EXPECT_EQ(legacyRoom->mods.size(), stillFull->mods.size());
-				legacyRetry.connection->close();
+				ASSERT_TRUE(closeAndDrain(legacyRetry)) << "legacyRetry disconnect callback not delivered";
 				RecordProperty("legacyRegistrationRejectedThenPreview", "passed");
 
 				// Full human capacity must not interfere with an archive-only
@@ -7207,8 +7224,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_FALSE(fullLobby->acceptingPlayers);
 					EXPECT_EQ(fullLobby->participantNames, stillFull->participantNames);
 					EXPECT_EQ(resumedConnection.otherJoinNotifications, guestNotifications);
-					duringFullTransfer.connection->close();
-					fullLobbyTransfer.connection->close();
+					ASSERT_TRUE(closeAndDrain(duringFullTransfer)) << "duringFullTransfer disconnect callback not delivered";
+					ASSERT_TRUE(closeAndDrain(fullLobbyTransfer)) << "fullLobbyTransfer disconnect callback not delivered";
 					network->getContext().restart();
 					network->getContext().run_for(std::chrono::seconds(2));
 				}
@@ -7247,7 +7264,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					resumedConnection.playerName), 1);
 				EXPECT_EQ(std::count(reopened->participantNames.begin(), reopened->participantNames.end(),
 					concurrentPlayer.playerName), 0);
-				afterDeparture.connection->close();
+				ASSERT_TRUE(closeAndDrain(afterDeparture)) << "afterDeparture disconnect callback not delivered";
 
 				PreviewGuest legacyAfterDeparture(false);
 				network->getContext().restart();
@@ -7258,7 +7275,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(legacyReopened, nullptr);
 				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyAfterDeparture.response.get()), nullptr);
 				EXPECT_EQ(legacyReopened->participantNames, reopened->participantNames);
-				legacyAfterDeparture.connection->close();
+				ASSERT_TRUE(closeAndDrain(legacyAfterDeparture)) << "legacyAfterDeparture disconnect callback not delivered";
 
 				if(!cacheMatchRequested)
 				{
@@ -7282,8 +7299,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					EXPECT_EQ(legacyRetryRoom->participantNames.size(), 3U);
 					EXPECT_EQ(std::count(legacyRetryRoom->participantNames.begin(), legacyRetryRoom->participantNames.end(),
 						rejectedLegacyName), 1);
-					afterLegacyRetry.connection->close();
-					retryRejectedLegacy.connection->close();
+					ASSERT_TRUE(closeAndDrain(afterLegacyRetry)) << "afterLegacyRetry disconnect callback not delivered";
+					ASSERT_TRUE(closeAndDrain(retryRejectedLegacy)) << "retryRejectedLegacy disconnect callback not delivered";
 					network->getContext().restart();
 					network->getContext().run_for(std::chrono::seconds(2));
 					RecordProperty("rejectedLegacyGuestReclaimedSeat", "passed");
@@ -7297,8 +7314,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->connectToRemote(oversizedGroup, resumedTarget->hostname, resumedTarget->port);
 				network->getContext().run_for(std::chrono::seconds(3));
 				EXPECT_FALSE(oversizedGroup.joined) << "Server admitted a two-player group into one remaining seat";
-				if(oversizedGroup.connection)
-					oversizedGroup.connection->close();
+				ASSERT_TRUE(closeAndDrain(oversizedGroup)) << "Oversized group disconnect callback not delivered";
 
 				rejoinedPlayer.uuid = concurrentPlayer.uuid;
 				rejoinedPlayer.playerName = concurrentPlayer.playerName;
@@ -7346,7 +7362,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(refilled->participantNames.size(), 3U);
 				for(const auto & name : {"LAN integration host", "LAN integration guest", "LAN concurrent guest"})
 					EXPECT_EQ(std::count(refilled->participantNames.begin(), refilled->participantNames.end(), name), 1);
-				afterRejoin.connection->close();
+				ASSERT_TRUE(closeAndDrain(afterRejoin)) << "afterRejoin disconnect callback not delivered";
 				playingGuest = &rejoinedPlayer;
 			}
 			auto & playingConcurrentPlayer = *playingGuest;
@@ -7367,7 +7383,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_NE(dynamic_cast<LobbyModSyncPreview *>(pendingPreview.response.get()), nullptr);
 			ASSERT_TRUE(pendingArchive.joined) << pendingArchive.error;
 			ASSERT_FALSE(pendingPreview.disconnected);
-			ASSERT_FALSE(pendingArchive.disconnected);
+			ASSERT_FALSE(pendingArchive.disconnected) << pendingArchive.disconnectReason;
 
 			// A map with a valid header but missing contents passes the lobby
 			// preflight and fails during actual server-side game initialization.

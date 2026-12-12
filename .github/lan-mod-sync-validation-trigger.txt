@@ -1,1 +1,1 @@
-Linux checkpoint after 907b757cfc50c835d098188713770b2ff36b40a6: compile the real timed SDL repeat-cache match and required evidence gate for both waiting graphical guests receiving fresh host countdown packets. Public CI cannot execute the licensed GUI branch; no licensed runner requested.
+Linux checkpoint fixing CI #49025011127 on 4f4c329abc8294e4b1e585acaf87d862de8ec634: drain scoped LAN test listeners before destruction; verify pending archive stays connected and replacement host gameplay with zero payload.
