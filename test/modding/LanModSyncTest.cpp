@@ -9924,7 +9924,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						// Fill the lobby again, this time keeping it full through the
 						// complete prepare-only download and automatic read-only refresh.
 						JoinGuest fullPrepareHolder;
-						fullPrepareHolder.uuid = "00000000-0000-4000-8000-000000000098";
+						fullPrepareHolder.uuid = "00000000-0000-4000-8000-000000000199";
 						fullPrepareHolder.playerName = "LAN prepare-only capacity holder";
 						for(std::size_t seat = 2; seat < open->humanPlayerSlots; ++seat)
 							fullPrepareHolder.additionalPlayerNames.push_back("LAN prepare-only seat " + std::to_string(seat));
@@ -9997,7 +9997,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						}
 						ASSERT_TRUE(prepareSeatsReleased);
 						const auto beforeCapacityRefresh = readPreparationLog().size();
-						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(sendEnter()) << "Refresh is the default action in a full prepared room";
 						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeCapacityRefresh));
 						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
