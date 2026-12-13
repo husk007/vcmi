@@ -253,7 +253,8 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",
-                                 "guiFreshArchiveCapacityChangedBeforeConsent"})
+                                 "guiFreshArchiveCapacityChangedBeforeConsent",
+                                 "guiFullRoomPrepareOnlyRefresh"})
 
 
 def required_gui_match_properties(*, fresh_match=False, interruption=None):

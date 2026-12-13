@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint f9bc101802ae628edbdad74df41400fbbe5ef62b: validate discovered endpoint through durable installed-only rejoin and require liveDiscoveryRetiresPlayingHost in all four independent-server scenarios. Previous #49129847865 passed 123/123 LAN and subnet broadcast to live TCP manifest. Licensed GUI remains opt-in.
+Checkpoint b0ea340e4487320b002507c690ef873b5d10b9cf: validate full-room prepare-only read-only refresh and explicit cached Join, including mandatory fresh GUI evidence gate. Previous #49142921903 passed 123/123 LAN, four liveDiscoveryRetiresPlayingHost reports and full Linux build. Licensed GUI remains opt-in.

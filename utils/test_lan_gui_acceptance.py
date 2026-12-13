@@ -278,7 +278,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                           "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",
-                          "guiFreshArchiveCapacityChangedBeforeConsent"})
+                          "guiFreshArchiveCapacityChangedBeforeConsent", "guiFullRoomPrepareOnlyRefresh"})
         write_report(FRESH_GUI_MATCH_PROPERTIES)
         self.assertFalse(missing_gui_match_evidence(report, fresh_match=True))
         self.assertEqual(missing_gui_match_evidence(report),
@@ -334,6 +334,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiFreshArchiveCapacityChangedBeforeConsent"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiFreshArchiveCapacityChangedBeforeConsent"})
+        # Preparation in a full room is a separate first-download acceptance step.
+        self.assertNotIn("guiFullRoomPrepareOnlyRefresh", required)
+        write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiFullRoomPrepareOnlyRefresh"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
+                         {"guiFullRoomPrepareOnlyRefresh"})
+        write_report(fresh_loss - {"guiFullRoomPrepareOnlyRefresh"})
+        self.assertEqual(missing_gui_match_evidence(report, fresh_match=True, interruption="abrupt"),
+                         {"guiFullRoomPrepareOnlyRefresh"})
         write_report(FRESH_GUI_MATCH_PROPERTIES - {"guiNoArchivePayloadDuringMatch"})
         self.assertEqual(missing_gui_match_evidence(report, fresh_match=True),
                          {"guiNoArchivePayloadDuringMatch"})
