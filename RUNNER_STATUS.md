@@ -32,7 +32,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 4. M5: [Android CI #49084141174](https://github.com/husk007/vcmi/actions/runs/49084141174) on `01b8788`: new [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49084141174/artifacts/16664567273), v1/v2 verified, expires Dec 20. Physical GUI acceptance still requires owned Heroes III data.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
 6. M5 Android: historic two-phone stall on divergent `02f151b` remains unverified. [Tools #49089852575](https://github.com/husk007/vcmi/actions/runs/49089852575) passed; [updated kit](https://github.com/husk007/vcmi/actions/runs/49089852575/artifacts/16665782881) includes both-device failure logs.
-7. M1/M2: [Linux #49095328382](https://github.com/husk007/vcmi/actions/runs/49095328382) on `e3a1998`: full client/server/vcmitest, 121/121 LAN (direct endpoint regression passed), 2/2 map and 3/3 additional scenarios; repeat-session evidence passed. Discovery session isolation `d1302ef` adds real UDP reopen regression; checkpoint requested, result pending.
+7. M1/M2: Linux [#49095328382](https://github.com/husk007/vcmi/actions/runs/49095328382): full build, 121/121 LAN, 2/2 map, 3/3 additional scenarios, repeat-session passed. Discovery isolation [#49106160242](https://github.com/husk007/vcmi/actions/runs/49106160242): vcmitest compiled, client build/test pending. Live host expiry/reappearance and row reuse now implemented; new UDP regression CODE_ONLY, validate after active CI.
 
 ## Evidence/reporting discipline
 

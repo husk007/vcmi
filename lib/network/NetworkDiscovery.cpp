@@ -102,11 +102,14 @@ void ServerDiscovery::asyncReceive()
 				{
 					DiscoveredServer server{senderEndpoint->address().to_string(), reply->port, reply->supportsModPreview};
 					const auto serverKey = std::make_pair(server.address, server.port);
-					auto [known, inserted] = self->discoveredServers.try_emplace(serverKey, server.lanModSyncPreview);
-					const bool retainedPreview = LanModDiscovery::retainPreviewCapability(known->second, server.lanModSyncPreview);
-					if(inserted || retainedPreview != known->second)
+					const auto now = std::chrono::steady_clock::now();
+					auto [known, inserted] = self->discoveredServers.try_emplace(serverKey,
+						DiscoveryEntry{server.lanModSyncPreview, now});
+					known->second.lastSeen = now;
+					const bool retainedPreview = LanModDiscovery::retainPreviewCapability(known->second.supportsPreview, server.lanModSyncPreview);
+					if(inserted || retainedPreview != known->second.supportsPreview)
 					{
-						known->second = retainedPreview;
+						known->second.supportsPreview = retainedPreview;
 						server.lanModSyncPreview = retainedPreview;
 						logGlobal->info("Discovered server: %s:%d", server.address, server.port);
 						self->observer(server);
@@ -122,6 +125,18 @@ void ServerDiscovery::sendProbes()
 	if(!active || !socket || !sendTimer)
 		return;
 
+	const auto now = std::chrono::steady_clock::now();
+	for(auto it = discoveredServers.begin(); it != discoveredServers.end();)
+	{
+		if(now - it->second.lastSeen < serverExpiry)
+		{
+			++it;
+			continue;
+		}
+		const DiscoveredServer expired{it->first.first, it->first.second, it->second.supportsPreview, false};
+		it = discoveredServers.erase(it);
+		observer(expired);
+	}
 	// Both probes retain their exact wire format and buffers until send completion.
 	for(const auto probe : {LanModDiscovery::previewProbe, LanModDiscovery::legacyProbe})
 	{

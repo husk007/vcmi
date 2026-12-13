@@ -635,6 +635,35 @@ void JoinScreen::onServerDiscovered(const DiscoveredServer & server)
 	OBJECT_CONSTRUCTION;
 
 	const auto key = std::make_pair(server.address, server.port);
+	if(!server.available)
+	{
+		discoveredServerEntries.erase(key);
+		const auto found = discoveredServerRows.find(key);
+		if(found == discoveredServerRows.end())
+			return;
+		const auto row = found->second;
+		discoveredServerRows.erase(found);
+		buttonsJoin.erase(buttonsJoin.begin() + row);
+		labelsJoin.erase(labelsJoin.begin() + row);
+		for(auto & [endpoint, index] : discoveredServerRows)
+			if(index > row)
+				--index;
+		for(size_t index = row; index < buttonsJoin.size(); ++index)
+		{
+			buttonsJoin[index]->moveBy(Point(0, -25));
+			labelsJoin[index]->moveBy(Point(0, -25));
+		}
+		// Hosts discovered while all rows were occupied can now be displayed.
+		const auto waiting = std::find_if(discoveredServerEntries.begin(), discoveredServerEntries.end(),
+			[this](const auto & item){ return !discoveredServerRows.contains(item.first); });
+		if(waiting != discoveredServerEntries.end())
+		{
+			const auto entry = *waiting->second;
+			onServerDiscovered(entry);
+		}
+		ENGINE->windows().totalRedraw();
+		return;
+	}
 	const auto labelFor = [](const DiscoveredServer & entry)
 	{
 		const std::string badge = entry.lanModSyncPreview
@@ -643,21 +672,18 @@ void JoinScreen::onServerDiscovered(const DiscoveredServer & server)
 		return entry.address + ":" + std::to_string(entry.port) + badge;
 	};
 
-	// The extended response may arrive after the legacy one. The Join button
-	// must use the upgraded entry, not the first UDP result it captured.
+	// Keep live endpoints even while all visible rows are occupied.
+	auto stored = discoveredServerEntries.try_emplace(key, std::make_shared<DiscoveredServer>(server)).first;
+	const auto entry = stored->second;
+	entry->lanModSyncPreview = LanModDiscovery::retainPreviewCapability(entry->lanModSyncPreview, server.lanModSyncPreview);
 	if(const auto found = discoveredServerRows.find(key); found != discoveredServerRows.end())
 	{
-		auto & entry = *discoveredServerEntries.at(key);
-		entry.lanModSyncPreview = LanModDiscovery::retainPreviewCapability(entry.lanModSyncPreview, server.lanModSyncPreview);
-		labelsJoin[found->second]->setText(labelFor(entry));
+		labelsJoin[found->second]->setText(labelFor(*entry));
 		redraw();
 		return;
 	}
 	if(buttonsJoin.size() >= 12)
-		return; //max 12 servers displayed
-
-	auto entry = std::make_shared<DiscoveredServer>(server);
-	discoveredServerEntries.emplace(key, entry);
+		return;
 	discoveredServerRows.emplace(key, buttonsJoin.size());
 	auto button = std::make_shared<CButton>(Point(174, 114 + buttonsJoin.size() * 25), AnimationPath::builtin("GSPBUT2.DEF"), CButton::tooltip(), [this, entry]{
 		auto savedScreenType = screenType;

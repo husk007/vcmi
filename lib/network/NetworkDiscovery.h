@@ -34,7 +34,13 @@ private:
 	// Socket, timer and discovered servers are accessed only on the network context.
 	std::shared_ptr<boost::asio::ip::udp::socket> socket;
 	std::shared_ptr<boost::asio::steady_timer> sendTimer;
-	std::map<std::pair<std::string, uint16_t>, bool> discoveredServers;
+	struct DiscoveryEntry
+	{
+		bool supportsPreview;
+		std::chrono::steady_clock::time_point lastSeen;
+	};
+	std::map<std::pair<std::string, uint16_t>, DiscoveryEntry> discoveredServers;
+	static constexpr auto serverExpiry = std::chrono::seconds(4);
 
 	void stopOnContext();
 	void asyncReceive();

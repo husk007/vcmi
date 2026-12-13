@@ -196,6 +196,61 @@ TEST(LanModSyncTest, ReopeningDiscoveryReleasesOldGuestAndFindsCurrentHost)
 	EXPECT_TRUE(secondLifetime.expired());
 }
 
+TEST(LanModSyncTest, DiscoveryExpiresBusyHostAndRediscoversItWithoutReopening)
+{
+	struct HostAnnouncer final : IServerDiscoveryAnnouncer
+	{
+		bool inLobby = true;
+		bool isInLobby() const override { return inLobby; }
+		std::uint16_t getPort() const override { return 31317; }
+	} host;
+
+	NetworkContext context;
+	using Udp = boost::asio::ip::udp;
+	Udp::socket reservation(context, Udp::endpoint(Udp::v4(), 0));
+	const auto discoveryPort = reservation.local_endpoint().port();
+	reservation.close();
+	auto listener = std::make_shared<ServerDiscoveryListener>(context, host, discoveryPort);
+	listener->start();
+	std::vector<DiscoveredServer> results;
+	auto guest = std::make_shared<ServerDiscovery>(context,
+		[&](const DiscoveredServer & server){ results.push_back(server); },
+		Udp::endpoint(boost::asio::ip::address_v4::loopback(), discoveryPort));
+	const auto pump = [&](std::chrono::milliseconds duration)
+	{
+		context.restart();
+		context.run_for(duration);
+	};
+
+	guest->start();
+	pump(std::chrono::milliseconds(350));
+	ASSERT_FALSE(results.empty());
+	EXPECT_TRUE(results.back().available);
+	EXPECT_TRUE(results.back().lanModSyncPreview);
+	pump(std::chrono::milliseconds(2200));
+	EXPECT_TRUE(std::none_of(results.begin(), results.end(), [](const auto & server){ return !server.available; }));
+
+	// Playing hosts do not advertise an open lobby. The guest remains on
+	// the same discovery screen while the host leaves and returns.
+	host.inLobby = false;
+	pump(std::chrono::milliseconds(5200));
+	ASSERT_FALSE(results.empty());
+	EXPECT_FALSE(results.back().available);
+	EXPECT_EQ(results.back().port, host.getPort());
+	EXPECT_EQ(std::count_if(results.begin(), results.end(), [](const auto & server){ return !server.available; }), 1);
+
+	host.inLobby = true;
+	pump(std::chrono::milliseconds(1500));
+	ASSERT_FALSE(results.empty());
+	EXPECT_TRUE(results.back().available);
+	EXPECT_TRUE(results.back().lanModSyncPreview);
+	EXPECT_EQ(results.back().port, host.getPort());
+
+	guest->abort();
+	listener->stop();
+	pump(std::chrono::milliseconds(100));
+}
+
 TEST(LanModSyncTest, DirectIpJoinNegotiatesOptInPreviewAndFallsBackForLegacyHost)
 {
 	struct HostAnnouncer final : IServerDiscoveryAnnouncer

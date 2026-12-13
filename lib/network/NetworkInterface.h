@@ -35,6 +35,8 @@ struct DLL_LINKAGE DiscoveredServer
 	uint16_t port;
 	/// Advisory UDP discovery hint, not an authenticated transfer capability.
 	bool lanModSyncPreview = false;
+	/// False when the previously discovered endpoint stops responding.
+	bool available = true;
 };
 
 /// Base class for connections with other services, either incoming or outgoing
