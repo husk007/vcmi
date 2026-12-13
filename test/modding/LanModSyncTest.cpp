@@ -5466,16 +5466,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	}
 
 	// Exercise the live discovery observer used by JoinScreen against the
-	// independent production host, not just a one-shot capability probe.
-	// The CI fixture has an explicit IPv4 endpoint (including a non-default
-	// game port when UDP 3030 is occupied), so use directed unicast discovery.
-	// A physical subnet broadcast still requires LAN acceptance.
+	// independent production host. The isolated Linux subnet can also
+	// deliver directed broadcast probes; other fixtures use unicast.
 	NetworkContext discoveryContext;
 	using Udp = boost::asio::ip::udp;
 	Udp::resolver resolver(discoveryContext);
 	const auto discoveryEndpoints = resolver.resolve(Udp::v4(), hostAddress, std::to_string(port));
 	ASSERT_FALSE(discoveryEndpoints.empty());
 	const auto discoveryTarget = discoveryEndpoints.begin()->endpoint();
+	auto discoveryProbeTarget = discoveryTarget;
+	const char * broadcastAddress = std::getenv("VCMI_LAN_TEST_DISCOVERY_BROADCAST");
+	if(broadcastAddress)
+		discoveryProbeTarget.address(boost::asio::ip::make_address_v4(broadcastAddress));
 	std::optional<DiscoveredServer> discoveredHost;
 	auto discovery = std::make_shared<ServerDiscovery>(discoveryContext,
 		[&](const DiscoveredServer & entry)
@@ -5483,7 +5485,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(entry.available && entry.address == discoveryTarget.address().to_string()
 				&& entry.port == port && entry.lanModSyncPreview)
 				discoveredHost = entry;
-		}, discoveryTarget);
+		}, discoveryProbeTarget);
 	discovery->start();
 	discoveryContext.run_for(std::chrono::seconds(2));
 	discovery->abort();
@@ -5529,6 +5531,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_TRUE(host.observedGuestNames.empty()) << "Read-only legacy refresh registered a player";
 	RecordProperty("legacyPreviewRefreshNegotiatedManifest", "passed");
 	RecordProperty("discoveredEndpointLobbyManifest", "passed");
+	if(broadcastAddress)
+		RecordProperty("subnetBroadcastLobbyManifest", "passed");
 	if(directPreview)
 		RecordProperty("directGamePortLobbyManifest", "passed");
 

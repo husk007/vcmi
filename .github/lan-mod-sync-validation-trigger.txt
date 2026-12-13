@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint f2edf5b1a1b390aee1a8caed4797b7dd5cd25f4d: validate live LAN host expiry/reappearance and row reuse, including DiscoveryExpiresBusyHostAndRediscoversItWithoutReopening in real vcmitest. Previous discovery-session checkpoint #49106160242 completed successfully (122/122 LAN, 2/2 map, 3/3 additional scenarios, repeat-session and transfer telemetry passed). Licensed GUI remains opt-in.
+Checkpoint 7c1bcfc1b4a66af714314e476c12de5bc63dd456 plus subnet-broadcast discovery coverage: require actual discovered endpoint → fresh negotiation → TCP manifest in all four independent-server scenarios. First host uses directed subnet broadcast, remaining hosts use unicast on non-default ports. Previous #49117432914 passed 123/123 LAN. Licensed GUI remains opt-in.

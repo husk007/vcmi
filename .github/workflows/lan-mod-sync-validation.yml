@@ -383,13 +383,15 @@ jobs:
           sudo ip netns add "$namespace"
           sudo ip link add vcmi-lan-c type veth peer name vcmi-lan-h
           sudo ip link set vcmi-lan-h netns "$namespace"
-          sudo ip addr add 192.0.2.1/30 dev vcmi-lan-c
+          sudo ip addr add 192.0.2.1/30 brd + dev vcmi-lan-c
           sudo ip link set vcmi-lan-c up
-          sudo ip -n "$namespace" addr add 192.0.2.2/30 dev vcmi-lan-h
+          sudo ip -n "$namespace" addr add 192.0.2.2/30 brd + dev vcmi-lan-h
           sudo ip -n "$namespace" link set vcmi-lan-h up
           sudo ip -n "$namespace" link set lo up
           export VCMI_LAN_TEST_SERVER_HOST=192.0.2.2
+          export VCMI_LAN_TEST_DISCOVERY_BROADCAST=192.0.2.3
           ip route get "$VCMI_LAN_TEST_SERVER_HOST" | grep 'dev vcmi-lan-c'
+          ip route get "$VCMI_LAN_TEST_DISCOVERY_BROADCAST" | grep 'dev vcmi-lan-c'
           sudo ip -n "$namespace" addr show dev vcmi-lan-h
           # The isolated server namespace has its own TCP port space.
           port=3030
@@ -446,6 +448,9 @@ jobs:
             tail -n 120 "$RUNNER_TEMP/lan-real-host.log"
             exit 1
           }
+
+          # Subsequent hosts exercise the selected non-default port via unicast.
+          unset VCMI_LAN_TEST_DISCOVERY_BROADCAST
 
           # Native publication must have occurred in the actual server process,
           # and the full guest transfer/rejoin suite must preserve its digest.
@@ -585,6 +590,11 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
+          for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest"):
+              proof = case.find(f"./properties/property[@name='{name}']")
+              if proof is None or proof.get("value") != "passed":
+                  raise SystemExit(f"Missing live discovery-to-manifest evidence: {name}")
+              print(f"Live discovery-to-manifest: {name} passed")
           for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "liveInactiveFileBackedChecksumPreview", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "bothLanGuestsMovedHeroes", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
@@ -619,7 +629,8 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
           common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
-                    "linuxRecoveredCacheJoinZeroPayload", "bothLanGuestsMovedHeroes")
+                    "discoveredEndpointLobbyManifest", "linuxRecoveredCacheJoinZeroPayload",
+                    "bothLanGuestsMovedHeroes")
           for path, required in (
               (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult", "linuxCacheSimultaneousTurns",
