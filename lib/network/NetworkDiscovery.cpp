@@ -13,17 +13,24 @@
 #include "NetworkInterface.h"
 #include "NetworkDiscoveryProtocol.h"
 
-ServerDiscovery::ServerDiscovery(NetworkContext & context, IServerDiscoveryObserver & observer)
-	: context(context), observer(observer)
+ServerDiscovery::ServerDiscovery(NetworkContext & context, ServerDiscoveryCallback observer,
+	boost::asio::ip::udp::endpoint discoveryEndpoint)
+	: context(context), observer(std::move(observer)), discoveryEndpoint(std::move(discoveryEndpoint))
 {
 }
 
-ServerDiscovery::~ServerDiscovery()
-{
-	abort();
-}
+ServerDiscovery::~ServerDiscovery() = default;
 
 void ServerDiscovery::abort()
+{
+	active = false;
+	boost::asio::post(context, [self = shared_from_this()]()
+	{
+		self->stopOnContext();
+	});
+}
+
+void ServerDiscovery::stopOnContext()
 {
 	if(sendTimer)
 	{
@@ -33,6 +40,7 @@ void ServerDiscovery::abort()
 		boost::system::error_code ec;
 		sendTimer->cancel(ec);
 #endif
+		sendTimer.reset();
 	}
 	if(socket)
 	{
@@ -44,93 +52,98 @@ void ServerDiscovery::abort()
 
 void ServerDiscovery::start()
 {
-	auto self = shared_from_this();
-	socket = std::make_shared<boost::asio::ip::udp::socket>(context);
-	socket->open(boost::asio::ip::udp::v4());
-	socket->set_option(boost::asio::socket_base::broadcast(true));
-
-	auto recvBuf = std::make_shared<std::array<char, 1024>>();
-	auto senderEndpoint = std::make_shared<boost::asio::ip::udp::endpoint>();
-	sendTimer = std::make_shared<boost::asio::steady_timer>(context);
-	
-	// Receive handler for incoming server responses
-	auto receiveHandler = std::make_shared<std::function<void(const boost::system::error_code&, std::size_t)>>();
-	*receiveHandler = [self, socket = this->socket, recvBuf, senderEndpoint, receiveHandler](const boost::system::error_code& ec, std::size_t len)
+	if(active.exchange(true))
+		return;
+	boost::asio::post(context, [self = shared_from_this()]()
 	{
-		if(ec == boost::asio::error::operation_aborted)
+		if(!self->active || self->socket)
 			return;
-		
-		if(!ec && len > 0)
+		using Udp = boost::asio::ip::udp;
+		self->socket = std::make_shared<Udp::socket>(self->context);
+		boost::system::error_code error;
+		self->socket->open(Udp::v4(), error);
+		if(!error)
+			self->socket->set_option(boost::asio::socket_base::broadcast(true), error);
+		if(!error)
+			self->socket->bind(Udp::endpoint(Udp::v4(), 0), error);
+		if(error)
 		{
-			std::string resp(recvBuf->data(), recvBuf->data() + len);
-			if(const auto reply = LanModDiscovery::parseReply(resp))
-			{
-				DiscoveredServer server;
-				server.address = senderEndpoint->address().to_string();
-				server.port = reply->port;
-				server.lanModSyncPreview = reply->supportsModPreview;
-
-				const auto serverKey = std::make_pair(server.address, server.port);
-				auto [known, inserted] = self->discoveredServers.try_emplace(serverKey, server.lanModSyncPreview);
-				const bool retainedPreview = LanModDiscovery::retainPreviewCapability(known->second, server.lanModSyncPreview);
-				if(inserted || retainedPreview != known->second)
-				{
-					known->second = retainedPreview;
-					logGlobal->info("Discovered server: %s", resp.c_str());
-					self->observer.onServerDiscovered(server);
-				}
-			}
-		}
-		socket->async_receive_from(boost::asio::buffer(*recvBuf), *senderEndpoint, *receiveHandler);
-	};
-	
-	// Send handler for broadcasting discovery message
-	auto sendHandler = std::make_shared<std::function<void(const boost::system::error_code&)>>();
-	*sendHandler = [self, socket = this->socket, sendHandler](const boost::system::error_code& ec)
-	{
-		if(ec == boost::asio::error::operation_aborted || ec == boost::asio::error::bad_descriptor)
-			return;
-		
-		if(ec)
-		{
-			logGlobal->error("Discovery send error: %s", ec.message());
+			logGlobal->warn("LAN discovery startup failed: %s", error.message());
+			self->active = false;
+			self->stopOnContext();
 			return;
 		}
-		
-		const boost::asio::ip::udp::endpoint broadcastEndpoint(boost::asio::ip::address_v4::broadcast(), 3030);
-
-		// Probe upgraded hosts and preserve the exact legacy probe for older hosts.
-		// Keep both UDP buffers alive until their asynchronous sends complete.
-		auto previewMessage = std::make_shared<std::string>(LanModDiscovery::previewProbe);
-		socket->async_send_to(boost::asio::buffer(*previewMessage), broadcastEndpoint,
-			[previewMessage](const boost::system::error_code & sendError, std::size_t)
-			{
-				if(sendError && sendError != boost::asio::error::operation_aborted && sendError != boost::asio::error::bad_descriptor)
-					logGlobal->warn("Optional LAN preview discovery failed: %s", sendError.message());
-			});
-
-		auto legacyMessage = std::make_shared<std::string>(LanModDiscovery::legacyProbe);
-		socket->async_send_to(boost::asio::buffer(*legacyMessage), broadcastEndpoint,
-			[self, sendHandler, legacyMessage](const boost::system::error_code & sendError, std::size_t)
-			{
-				if(sendError && sendError != boost::asio::error::operation_aborted && sendError != boost::asio::error::bad_descriptor)
-					logGlobal->error("Discovery send error: %s", sendError.message());
-
-				if(sendError != boost::asio::error::operation_aborted && sendError != boost::asio::error::bad_descriptor)
-				{
-					self->sendTimer->expires_after(std::chrono::seconds(1));
-					self->sendTimer->async_wait(*sendHandler);
-				}
-			});
-	};
-	
-	// Start receiving
-	socket->async_receive_from(boost::asio::buffer(*recvBuf), *senderEndpoint, *receiveHandler);
-	
-	// Send first broadcast immediately
-	(*sendHandler)(boost::system::error_code());
+		self->discoveredServers.clear();
+		self->sendTimer = std::make_shared<boost::asio::steady_timer>(self->context);
+		self->asyncReceive();
+		self->sendProbes();
+	});
 }
 
+void ServerDiscovery::asyncReceive()
+{
+	if(!active || !socket)
+		return;
+	using Udp = boost::asio::ip::udp;
+	auto recvBuf = std::make_shared<std::array<char, 1024>>();
+	auto senderEndpoint = std::make_shared<Udp::endpoint>();
+	std::weak_ptr<Udp::socket> sourceSocket = socket;
+	socket->async_receive_from(boost::asio::buffer(*recvBuf), *senderEndpoint,
+		[weakSelf = weak_from_this(), sourceSocket, recvBuf, senderEndpoint](const boost::system::error_code & ec, std::size_t len)
+		{
+			const auto self = weakSelf.lock();
+			const auto receivedOn = sourceSocket.lock();
+			if(!self || !receivedOn || receivedOn != self->socket || !self->active || ec == boost::asio::error::operation_aborted || ec == boost::asio::error::bad_descriptor)
+				return;
+			if(!ec && len > 0)
+			{
+				const std::string_view resp(recvBuf->data(), len);
+				if(const auto reply = LanModDiscovery::parseReply(resp))
+				{
+					DiscoveredServer server{senderEndpoint->address().to_string(), reply->port, reply->supportsModPreview};
+					const auto serverKey = std::make_pair(server.address, server.port);
+					auto [known, inserted] = self->discoveredServers.try_emplace(serverKey, server.lanModSyncPreview);
+					const bool retainedPreview = LanModDiscovery::retainPreviewCapability(known->second, server.lanModSyncPreview);
+					if(inserted || retainedPreview != known->second)
+					{
+						known->second = retainedPreview;
+						server.lanModSyncPreview = retainedPreview;
+						logGlobal->info("Discovered server: %s:%d", server.address, server.port);
+						self->observer(server);
+					}
+				}
+			}
+			self->asyncReceive();
+		});
+}
+
+void ServerDiscovery::sendProbes()
+{
+	if(!active || !socket || !sendTimer)
+		return;
+
+	// Both probes retain their exact wire format and buffers until send completion.
+	for(const auto probe : {LanModDiscovery::previewProbe, LanModDiscovery::legacyProbe})
+	{
+		auto message = std::make_shared<std::string>(probe);
+		socket->async_send_to(boost::asio::buffer(*message), discoveryEndpoint,
+			[message](const boost::system::error_code & error, std::size_t)
+			{
+				if(error && error != boost::asio::error::operation_aborted && error != boost::asio::error::bad_descriptor)
+					logGlobal->warn("LAN discovery send failed: %s", error.message());
+			});
+	}
+
+	std::weak_ptr<boost::asio::steady_timer> sourceTimer = sendTimer;
+	sendTimer->expires_after(std::chrono::seconds(1));
+	sendTimer->async_wait([weakSelf = weak_from_this(), sourceTimer](const boost::system::error_code & error)
+	{
+		const auto self = weakSelf.lock();
+		const auto timer = sourceTimer.lock();
+		if(!error && self && timer && timer == self->sendTimer && self->active)
+			self->sendProbes();
+	});
+}
 
 bool ServerDiscovery::probeHostPreview(const std::string & host, std::uint16_t tcpPort, std::uint16_t discoveryPort)
 {

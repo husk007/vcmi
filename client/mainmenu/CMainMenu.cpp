@@ -596,9 +596,6 @@ JoinScreen::JoinScreen(ESelectionScreen ScreenType, const std::vector<std::strin
 		CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false);
 	}, EShortcut::MAIN_MENU_JOIN_GAME);
 
-	serverDiscovery = GAME->server().getNetworkHandler().createServerDiscovery(*this);
-	serverDiscovery->start();
-
 	buttonCancel = std::make_shared<CButton>(Point(373, 380), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[288], [this](){ close();}, EShortcut::GLOBAL_CANCEL);
 }
 
@@ -608,49 +605,71 @@ JoinScreen::~JoinScreen()
 		serverDiscovery->abort();
 }
 
+void JoinScreen::activate()
+{
+	WindowBase::activate();
+	if(serverDiscovery)
+		return;
+
+	const auto weakScreen = weak_from_this();
+	serverDiscovery = GAME->server().getNetworkHandler().createServerDiscovery([weakScreen](const DiscoveredServer & server)
+	{
+		if(!ENGINE || weakScreen.expired())
+			return;
+		ENGINE->dispatchMainThread([weakScreen, server]()
+		{
+			const auto screen = weakScreen.lock();
+			if(!screen || !ENGINE)
+				return;
+			// Popped windows can remain alive in the disposal list until the frame ends.
+			const auto openScreens = ENGINE->windows().findWindows<JoinScreen>();
+			if(std::find(openScreens.begin(), openScreens.end(), screen) != openScreens.end())
+				screen->onServerDiscovered(server);
+		});
+	});
+	serverDiscovery->start();
+}
+
 void JoinScreen::onServerDiscovered(const DiscoveredServer & server)
 {
-	ENGINE->dispatchMainThread([this, server]()
+	OBJECT_CONSTRUCTION;
+
+	const auto key = std::make_pair(server.address, server.port);
+	const auto labelFor = [](const DiscoveredServer & entry)
 	{
-		OBJECT_CONSTRUCTION;
+		const std::string badge = entry.lanModSyncPreview
+			? " [" + LIBRARY->generaltexth->translate("vcmi.mainMenu.lanModPreviewTag") + "]"
+			: "";
+		return entry.address + ":" + std::to_string(entry.port) + badge;
+	};
 
-		const auto key = std::make_pair(server.address, server.port);
-		const auto labelFor = [](const DiscoveredServer & entry)
-		{
-			const std::string badge = entry.lanModSyncPreview
-				? " [" + LIBRARY->generaltexth->translate("vcmi.mainMenu.lanModPreviewTag") + "]"
-				: "";
-			return entry.address + ":" + std::to_string(entry.port) + badge;
-		};
-
-		// The extended response may arrive after the legacy one. The Join button
-		// must use the upgraded entry, not the first UDP result it captured.
-		if(const auto found = discoveredServerRows.find(key); found != discoveredServerRows.end())
-		{
-			auto & entry = *discoveredServerEntries.at(key);
-			entry.lanModSyncPreview = LanModDiscovery::retainPreviewCapability(entry.lanModSyncPreview, server.lanModSyncPreview);
-			labelsJoin[found->second]->setText(labelFor(entry));
-			redraw();
-			return;
-		}
-		if(buttonsJoin.size() >= 12)
-			return; //max 12 servers displayed
-
-		auto entry = std::make_shared<DiscoveredServer>(server);
-		discoveredServerEntries.emplace(key, entry);
-		discoveredServerRows.emplace(key, buttonsJoin.size());
-		auto button = std::make_shared<CButton>(Point(174, 114 + buttonsJoin.size() * 25), AnimationPath::builtin("GSPBUT2.DEF"), CButton::tooltip(), [this, entry]{
-			auto savedScreenType = screenType;
-			auto savedPlayerNames = playerNames;
-			close();
-			CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false, false,
-				entry->address, entry->port, entry->lanModSyncPreview);
-		});
-		button->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.mainMenu.join"), FONT_SMALL, Colors::WHITE);
-		buttonsJoin.push_back(button);
-		labelsJoin.push_back(std::make_shared<CLabel>(107, 124 + labelsJoin.size() * 25, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, labelFor(*entry)));
+	// The extended response may arrive after the legacy one. The Join button
+	// must use the upgraded entry, not the first UDP result it captured.
+	if(const auto found = discoveredServerRows.find(key); found != discoveredServerRows.end())
+	{
+		auto & entry = *discoveredServerEntries.at(key);
+		entry.lanModSyncPreview = LanModDiscovery::retainPreviewCapability(entry.lanModSyncPreview, server.lanModSyncPreview);
+		labelsJoin[found->second]->setText(labelFor(entry));
 		redraw();
+		return;
+	}
+	if(buttonsJoin.size() >= 12)
+		return; //max 12 servers displayed
+
+	auto entry = std::make_shared<DiscoveredServer>(server);
+	discoveredServerEntries.emplace(key, entry);
+	discoveredServerRows.emplace(key, buttonsJoin.size());
+	auto button = std::make_shared<CButton>(Point(174, 114 + buttonsJoin.size() * 25), AnimationPath::builtin("GSPBUT2.DEF"), CButton::tooltip(), [this, entry]{
+		auto savedScreenType = screenType;
+		auto savedPlayerNames = playerNames;
+		close();
+		CMainMenu::openLobby(savedScreenType, false, savedPlayerNames, ELoadMode::MULTI, false, false,
+			entry->address, entry->port, entry->lanModSyncPreview);
 	});
+	button->setTextOverlay(LIBRARY->generaltexth->translate("vcmi.mainMenu.join"), FONT_SMALL, Colors::WHITE);
+	buttonsJoin.push_back(button);
+	labelsJoin.push_back(std::make_shared<CLabel>(107, 124 + labelsJoin.size() * 25, FONT_SMALL, ETextAlignment::CENTER, Colors::WHITE, labelFor(*entry)));
+	redraw();
 }
 
 CMultiPlayers::CMultiPlayers(const std::vector<std::string>& playerNames, ESelectionScreen ScreenType, bool Host, ELoadMode LoadMode, EShortcut shortcut)

@@ -160,9 +160,9 @@ void NetworkHandler::createTimer(INetworkTimerListener & listener, std::chrono::
 	});
 }
 
-std::shared_ptr<IServerDiscovery> NetworkHandler::createServerDiscovery(IServerDiscoveryObserver & listener)
+std::shared_ptr<IServerDiscovery> NetworkHandler::createServerDiscovery(ServerDiscoveryCallback listener)
 {
-	return std::make_shared<ServerDiscovery>(*context, listener);
+	return std::make_shared<ServerDiscovery>(*context, std::move(listener));
 }
 
 std::shared_ptr<IServerDiscoveryListener> NetworkHandler::createServerDiscoveryListener(IServerDiscoveryAnnouncer & announcer, uint16_t port)

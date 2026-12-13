@@ -136,6 +136,66 @@ TEST(LanModSyncTest, RealUdpDiscoveryKeepsLegacyReplyAndNegotiatesLanPreviewOnLo
 	listener->stop();
 }
 
+TEST(LanModSyncTest, ReopeningDiscoveryReleasesOldGuestAndFindsCurrentHost)
+{
+	struct HostAnnouncer final : IServerDiscoveryAnnouncer
+	{
+		std::uint16_t port = 31317;
+		bool isInLobby() const override { return true; }
+		std::uint16_t getPort() const override { return port; }
+	} host;
+
+	NetworkContext context;
+	using Udp = boost::asio::ip::udp;
+	Udp::socket reservation(context, Udp::endpoint(Udp::v4(), 0));
+	const auto discoveryPort = reservation.local_endpoint().port();
+	reservation.close();
+	auto listener = std::make_shared<ServerDiscoveryListener>(context, host, discoveryPort);
+	listener->start();
+	const Udp::endpoint destination(boost::asio::ip::address_v4::loopback(), discoveryPort);
+
+	std::vector<DiscoveredServer> firstResults;
+	auto first = std::make_shared<ServerDiscovery>(context,
+		[&](const DiscoveredServer & server){ firstResults.push_back(server); }, destination);
+	std::weak_ptr<ServerDiscovery> firstLifetime = first;
+	first->start();
+	context.run_for(std::chrono::milliseconds(300));
+	ASSERT_TRUE(std::any_of(firstResults.begin(), firstResults.end(), [&](const auto & server)
+	{
+		return server.address == "127.0.0.1" && server.port == host.port && server.lanModSyncPreview;
+	}));
+
+	const auto firstCount = firstResults.size();
+	first->abort();
+	first.reset();
+	host.port = 31318;
+
+	std::vector<DiscoveredServer> secondResults;
+	auto second = std::make_shared<ServerDiscovery>(context,
+		[&](const DiscoveredServer & server){ secondResults.push_back(server); }, destination);
+	std::weak_ptr<ServerDiscovery> secondLifetime = second;
+	second->start();
+	context.restart();
+	context.run_for(std::chrono::milliseconds(300));
+	EXPECT_TRUE(firstLifetime.expired()) << "Closed discovery retained its asynchronous handlers";
+	EXPECT_EQ(firstResults.size(), firstCount) << "Closed discovery delivered a late host result";
+	EXPECT_TRUE(std::any_of(secondResults.begin(), secondResults.end(), [&](const auto & server)
+	{
+		return server.address == "127.0.0.1" && server.port == host.port && server.lanModSyncPreview;
+	}));
+	EXPECT_TRUE(std::none_of(secondResults.begin(), secondResults.end(), [](const auto & server)
+	{
+		return server.port == 31317;
+	}));
+
+	second->abort();
+	second.reset();
+	listener->stop();
+	context.restart();
+	context.run_for(std::chrono::milliseconds(300));
+	EXPECT_TRUE(secondLifetime.expired());
+}
+
 TEST(LanModSyncTest, DirectIpJoinNegotiatesOptInPreviewAndFallsBackForLegacyHost)
 {
 	struct HostAnnouncer final : IServerDiscoveryAnnouncer

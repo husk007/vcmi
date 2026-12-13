@@ -11,6 +11,7 @@
 
 #include <boost/asio.hpp>
 #include <chrono>
+#include <functional>
 
 // Windows headers included by boost/asio.hpp may define these macros which conflict with engine code
 #ifdef _WIN32
@@ -115,13 +116,7 @@ public:
 	virtual void onTimer() = 0;
 };
 
-/// Base interface that must be implemented by user of networking API to handle server discovery results
-class DLL_LINKAGE IServerDiscoveryObserver
-{
-public:
-	virtual ~IServerDiscoveryObserver() = default;
-	virtual void onServerDiscovered(const DiscoveredServer & server) = 0;
-};
+using ServerDiscoveryCallback = std::function<void(const DiscoveredServer &)>;
 
 /// Base interface for server discovery component
 class DLL_LINKAGE IServerDiscovery : boost::noncopyable
@@ -185,7 +180,7 @@ public:
 	virtual void createTimer(INetworkTimerListener & listener, std::chrono::milliseconds duration) = 0;
 
 	/// Creates a server discovery component that broadcasts discovery messages and reports results
-	virtual std::shared_ptr<IServerDiscovery> createServerDiscovery(IServerDiscoveryObserver & listener) = 0;
+	virtual std::shared_ptr<IServerDiscovery> createServerDiscovery(ServerDiscoveryCallback listener) = 0;
 
 	/// Creates a server discovery listener that responds to discovery requests
 	virtual std::shared_ptr<IServerDiscoveryListener> createServerDiscoveryListener(IServerDiscoveryAnnouncer & announcer, uint16_t port = 3030) = 0;

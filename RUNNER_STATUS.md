@@ -32,7 +32,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 4. M5: [Android CI #49084141174](https://github.com/husk007/vcmi/actions/runs/49084141174) on `01b8788`: new [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49084141174/artifacts/16664567273), v1/v2 verified, expires Dec 20. Physical GUI acceptance still requires owned Heroes III data.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
 6. M5 Android: historic two-phone stall on divergent `02f151b` remains unverified. [Tools #49089852575](https://github.com/husk007/vcmi/actions/runs/49089852575) passed; [updated kit](https://github.com/husk007/vcmi/actions/runs/49089852575/artifacts/16665782881) includes both-device failure logs.
-7. M1/M2: direct endpoint (discovery, CLI, relaunch) no longer depends on optional address widgets; manual join rejects port 0 and malformed endpoints before negotiation. Shared port validation regression added; real build/test pending.
+7. M1/M2: direct endpoint validation compiled in Linux #49095328382; LAN tests pending. Discovery now posts socket/timer operations to the network context, releases cancelled handlers, and delivers results only to the still-open GUI window. Real UDP reopen regression added; new build/test pending.
 
 ## Evidence/reporting discipline
 

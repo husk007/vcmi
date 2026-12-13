@@ -104,7 +104,7 @@ public:
 };
 
 /// Multiplayer join
-class JoinScreen : public WindowBase, public IServerDiscoveryObserver, public boost::noncopyable
+class JoinScreen : public WindowBase, public std::enable_shared_from_this<JoinScreen>, public boost::noncopyable
 {
 public:
 	ESelectionScreen screenType;
@@ -124,7 +124,10 @@ public:
 	JoinScreen(ESelectionScreen ScreenType, const std::vector<std::string> & playerNames);
 	~JoinScreen();
 
-	void onServerDiscovered(const DiscoveredServer & server) override;
+	void activate() override;
+
+private:
+	void onServerDiscovered(const DiscoveredServer & server);
 };
 
 /// Hot seat player window

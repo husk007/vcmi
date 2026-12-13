@@ -12,10 +12,13 @@
 
 #include "NetworkDefines.h"
 
+#include <atomic>
+
 class DLL_LINKAGE ServerDiscovery : public IServerDiscovery, public std::enable_shared_from_this<ServerDiscovery>
 {
 public:
-	ServerDiscovery(NetworkContext & context, IServerDiscoveryObserver & observer);
+	ServerDiscovery(NetworkContext & context, ServerDiscoveryCallback observer,
+		boost::asio::ip::udp::endpoint discoveryEndpoint = {boost::asio::ip::address_v4::broadcast(), 3030});
 	~ServerDiscovery();
 	void start() override;
 	void abort() override;
@@ -25,10 +28,17 @@ public:
 
 private:
 	NetworkContext & context;
-	IServerDiscoveryObserver & observer;
+	ServerDiscoveryCallback observer;
+	const boost::asio::ip::udp::endpoint discoveryEndpoint;
+	std::atomic_bool active{false};
+	// Socket, timer and discovered servers are accessed only on the network context.
 	std::shared_ptr<boost::asio::ip::udp::socket> socket;
 	std::shared_ptr<boost::asio::steady_timer> sendTimer;
 	std::map<std::pair<std::string, uint16_t>, bool> discoveredServers;
+
+	void stopOnContext();
+	void asyncReceive();
+	void sendProbes();
 };
 
 class ServerDiscoveryListener : public IServerDiscoveryListener, public std::enable_shared_from_this<ServerDiscoveryListener>
