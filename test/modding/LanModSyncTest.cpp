@@ -7331,6 +7331,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_TRUE(closeAndDrain(optInAtCapacity)) << "optInAtCapacity disconnect callback not delivered";
 			const std::string rejectedLegacyUuid = "00000000-0000-4000-8000-000000000099";
 			const std::string rejectedLegacyName = "LAN overflow guest";
+			const std::string rejectedNegotiatedUuid = "00000000-0000-4000-8000-000000000209";
+			const std::string rejectedNegotiatedName = "LAN negotiated overflow guest";
+			const auto fullRoomFingerprint = ModVerificationInfo::fingerprintLanHostOffer(occupied->mods, occupied->archives);
 			if(chosenMap->amountOfHumanControllablePlayers == 3)
 			{
 				// The preview is not the admission gate: race an ordinary, legacy-
@@ -7346,6 +7349,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(overflow.connection, nullptr) << "Overflow guest never reached the host TCP registration";
 				EXPECT_FALSE(overflow.joined) << "Full mapped lobby accepted a fourth player";
 				EXPECT_FALSE(overflow.error.empty()) << "Rejected registration must close the established guest connection";
+
+				// A guest with an approved, unchanged mod offer can still lose the
+				// last seat before registration. The negotiated UUID must not bypass
+				// admission or leave a phantom player behind.
+				const auto beforeNegotiatedOverflow = hostPayloadBytes();
+				const auto registrationsBeforeOverflow = host.observedGuestNames.size();
+				JoinGuest negotiatedOverflow;
+				negotiatedOverflow.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ fullRoomFingerprint + ":" + rejectedNegotiatedUuid;
+				negotiatedOverflow.playerName = rejectedNegotiatedName;
+				network->getContext().restart();
+				network->connectToRemote(negotiatedOverflow, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_NE(negotiatedOverflow.connection, nullptr);
+				EXPECT_FALSE(negotiatedOverflow.joined);
+				ASSERT_TRUE(closeAndDrain(negotiatedOverflow));
+				EXPECT_EQ(host.observedGuestNames.size(), registrationsBeforeOverflow);
+				EXPECT_EQ(hostPayloadBytes(), beforeNegotiatedOverflow);
 
 				PreviewGuest afterRejectedJoin(true);
 				network->getContext().restart();
@@ -7465,6 +7486,40 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(dynamic_cast<LobbyModSyncPreview *>(legacyAfterDeparture.response.get()), nullptr);
 				EXPECT_EQ(legacyReopened->participantNames, reopened->participantNames);
 				ASSERT_TRUE(closeAndDrain(legacyAfterDeparture)) << "legacyAfterDeparture disconnect callback not delivered";
+
+				// The same negotiated player can retry after a fresh preview shows a
+				// free seat. Capacity changes must not invalidate an identical mod
+				// offer or require another archive download.
+				const auto reopenedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives);
+				ASSERT_EQ(reopenedFingerprint, fullRoomFingerprint);
+				const auto beforeNegotiatedRetry = hostPayloadBytes();
+				JoinGuest retryNegotiated;
+				retryNegotiated.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+					+ reopenedFingerprint + ":" + rejectedNegotiatedUuid;
+				retryNegotiated.playerName = rejectedNegotiatedName;
+				network->getContext().restart();
+				network->connectToRemote(retryNegotiated, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(retryNegotiated.joined) << retryNegotiated.error;
+				EXPECT_EQ(retryNegotiated.assignedHostId, originalHostId);
+
+				PreviewGuest afterNegotiatedRetry(true);
+				network->getContext().restart();
+				network->connectToRemote(afterNegotiatedRetry, resumedTarget->hostname, resumedTarget->port);
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(afterNegotiatedRetry.error.empty()) << afterNegotiatedRetry.error;
+				const auto * negotiatedRoom = dynamic_cast<LobbyModSyncPreview *>(afterNegotiatedRetry.response.get());
+				ASSERT_NE(negotiatedRoom, nullptr);
+				EXPECT_EQ(negotiatedRoom->getJoinAvailability(1), JoinAvailability::FULL);
+				EXPECT_EQ(negotiatedRoom->participantNames.size(), 3U);
+				EXPECT_EQ(std::count(negotiatedRoom->participantNames.begin(), negotiatedRoom->participantNames.end(),
+					rejectedNegotiatedName), 1);
+				EXPECT_EQ(hostPayloadBytes(), beforeNegotiatedRetry);
+				ASSERT_TRUE(closeAndDrain(afterNegotiatedRetry));
+				ASSERT_TRUE(closeAndDrain(retryNegotiated));
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::seconds(2));
+				RecordProperty("negotiatedRegistrationRejectedThenZeroPayloadRetry", "passed");
 
 				if(!cacheMatchRequested)
 				{
