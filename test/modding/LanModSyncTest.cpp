@@ -9917,11 +9917,44 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						const auto beforeExplicitPrepare = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter("F6")) << "Open LAN room must offer Prepare only";
 						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeExplicitPrepare));
+						const auto beforeExplicitDecline = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust declined", beforeExplicitDecline));
+
+						// Fill the lobby again, this time keeping it full through the
+						// complete prepare-only download and automatic read-only refresh.
+						JoinGuest fullPrepareHolder;
+						fullPrepareHolder.uuid = "00000000-0000-4000-8000-000000000098";
+						fullPrepareHolder.playerName = "LAN prepare-only capacity holder";
+						for(std::size_t seat = 2; seat < open->humanPlayerSlots; ++seat)
+							fullPrepareHolder.additionalPlayerNames.push_back("LAN prepare-only seat " + std::to_string(seat));
+						const auto releasePrepareSeats = vstd::makeScopeGuard([&]()
+						{
+							if(fullPrepareHolder.connection && !fullPrepareHolder.disconnected)
+							{
+								fullPrepareHolder.connection->close();
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(500));
+							}
+						});
+						network->getContext().restart();
+						network->connectToRemote(fullPrepareHolder, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(4));
+						ASSERT_TRUE(fullPrepareHolder.joined) << fullPrepareHolder.error;
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + open->humanPlayerSlots - 1);
+						previousRegistrations = host.observedGuestNames.size();
+
+						const auto beforeFullPrepare = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview full; awaiting explicit archive consent", beforeFullPrepare));
+						const auto beforeFullPrepareConsent = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeFullPrepareConsent));
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared without join approval; waiting for manual join", beforeConsent));
 						ASSERT_TRUE(waitForPreparationMarker("LAN prepare-only requesting read-only lobby preview", beforeConsent));
-						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeConsent));
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview full; awaiting refresh with approved cached archives", beforeConsent));
 
 						const auto pausedLog = readPreparationLog();
 						ASSERT_NE(pausedLog.find("LAN verified archives ready for fresh preview", beforeConsent), std::string::npos);
@@ -9945,7 +9978,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(pausedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
 						}
 
-						// The read-only refresh shows verified cache and current capacity.
+						// Release the occupied seats and refresh the full-room preview.
+						// This must not register the prepared guest or mount the cached mod.
+						fullPrepareHolder.connection->close();
+						bool prepareSeatsReleased = false;
+						const auto prepareReleaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+						while(!prepareSeatsReleased && std::chrono::steady_clock::now() < prepareReleaseDeadline)
+						{
+							PreviewGuest reopenedRoom(true);
+							network->getContext().restart();
+							network->connectToRemote(reopenedRoom, hostAddress, static_cast<std::uint16_t>(port));
+							network->getContext().run_for(std::chrono::seconds(2));
+							ASSERT_TRUE(reopenedRoom.error.empty()) << reopenedRoom.error;
+							const auto * reopened = dynamic_cast<LobbyModSyncPreview *>(reopenedRoom.response.get());
+							ASSERT_NE(reopened, nullptr);
+							prepareSeatsReleased = reopened->participantNames.size() == 1 && reopened->hasCapacityFor(1);
+							reopenedRoom.connection->close();
+						}
+						ASSERT_TRUE(prepareSeatsReleased);
+						const auto beforeCapacityRefresh = readPreparationLog().size();
+						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(waitForPreparationMarker("LAN mod preview ready with approved cached archives", beforeCapacityRefresh));
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
+						RecordProperty("guiFullRoomPrepareOnlyRefresh", "passed");
+
 						// Joining still requires a second explicit action, without fetching or
 						// approving the cached ZIP again.
 						ASSERT_EQ(readPreparationLog().find("LAN archive preparation requesting fresh lobby preview", beforeConsent), std::string::npos);

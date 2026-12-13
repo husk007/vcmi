@@ -129,13 +129,6 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 			if(!openRoom->approvePreparedLanJoin(fingerprint))
 				return;
 			logNetwork->info("LAN verified archives ready for fresh preview");
-			// Preparing archives in a full room is not consent to reserve a seat
-			// if one becomes available during the transfer. Require a manual refresh.
-			if(!openRoom->allowsPreparedLanJoin())
-			{
-				logNetwork->info("LAN archives prepared in full room; waiting for manual refresh");
-				return;
-			}
 			if(!autoJoin)
 			{
 				logNetwork->info("LAN archives prepared without join approval; waiting for manual join");
@@ -152,6 +145,13 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 				const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
 				logNetwork->info("LAN prepare-only requesting read-only lobby preview");
 				startLobbyPreview(address, port, std::move(join), supportsPreview);
+				return;
+			}
+			// A full room can be refreshed after prepare-only, but never joined
+			// automatically just because a seat became available.
+			if(!openRoom->allowsPreparedLanJoin())
+			{
+				logNetwork->info("LAN archives prepared in full room; waiting for manual refresh");
 				return;
 			}
 			if(!ENGINE->windows().isTopWindow(openRoom.get()))
