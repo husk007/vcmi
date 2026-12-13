@@ -73,7 +73,10 @@ jobs:
             and all(.files[]; .filename | IN(
               "RUNNER_STATUS.md", "ROADMAP.md",
               ".github/lan-mod-sync-validation-trigger.txt",
+              ".github/lan-mod-sync-windows-trigger.txt",
+              ".github/workflows/lan-mod-sync-validation.yml",
               ".github/workflows/lan-mod-sync-acceptance-tools.yml",
+              "utils/lan_windows_validation.py",
               "test/modding/LanModSyncTest.cpp",
               "utils/lan_gui_acceptance.py", "utils/test_lan_gui_acceptance.py",
               "utils/refresh_lan_android_kit.py", "utils/test_refresh_lan_android_kit.py",
