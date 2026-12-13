@@ -629,7 +629,8 @@ jobs:
                              "linuxCacheMatchHostLossAfterResult")),
               (sys.argv[3], ("linuxMixedInstalledCachedJoinZeroPayload",
                              "linuxMixedInstalledCachedInterruptedMatchZeroPayload",
-                             "linuxCacheMatchHostLossDuringTurn", "linuxHostLossReplacementGameplayZeroPayload", "linuxHostLossReplacementCompleteMatch")),
+                             "linuxCacheMatchHostLossDuringTurn", "linuxHostLossReplacementGameplayZeroPayload",
+                             "linuxHostLossReplacementDesktopProfileRecovered", "linuxHostLossReplacementCompleteMatch")),
           ):
               case = next(c for c in ET.parse(path).iter("testcase")
                           if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")

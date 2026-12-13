@@ -3986,7 +3986,7 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	const std::filesystem::path & downloadedUserData = {}, const std::string & expectedDigest = {},
 	const std::function<void(const LanRejoinTarget &)> & verifyStagedJoin = {}, const ModArchiveHashes & additionalRoots = {},
 	const LanRejoinTarget & selectedHost = {"127.0.0.1", 3030, true, {"Guest"}, false, {}},
-	std::function<void()> * deferredRecovery = nullptr)
+	std::function<void()> * deferredRecovery = nullptr, std::filesystem::path * profileConfigHome = nullptr)
 {
 	// The public fixture verifies the real mount before gameplay loading.
 	// Full game data also permits checking mod parsing.
@@ -3997,8 +3997,11 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 
 	// For match fixtures, the outer isolated profile owns the deferred recovery files.
 	ASSERT_TRUE(!deferredRecovery || !downloadedUserData.empty());
-	const fs::path sandbox = (deferredRecovery ? downloadedUserData.parent_path() : fs::temp_directory_path())
-		/ ("vcmi-lan-staged-process-" + LanRelaunchToken::generate());
+	ASSERT_TRUE(!profileConfigHome || deferredRecovery);
+	const bool reuseProfile = profileConfigHome && !profileConfigHome->empty();
+	const fs::path sandbox = reuseProfile ? profileConfigHome->parent_path()
+		: (deferredRecovery ? downloadedUserData.parent_path() : fs::temp_directory_path())
+			/ ("vcmi-lan-staged-process-" + LanRelaunchToken::generate());
 	const fs::path dataHome = downloadedUserData.empty() ? sandbox / "data" : downloadedUserData.parent_path();
 	const fs::path userData = dataHome / "vcmi";
 	const fs::path configHome = sandbox / "config";
@@ -4011,7 +4014,18 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		ASSERT_TRUE(fs::is_directory(userData));
 		ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(userData, rootId, expectedDigest));
 	}
-	ASSERT_TRUE(fs::create_directories(modSettings.parent_path()));
+	if(reuseProfile)
+	{
+		ASSERT_EQ(*profileConfigHome, configHome);
+		ASSERT_TRUE(fs::is_regular_file(modSettings));
+		ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
+	}
+	else
+	{
+		ASSERT_TRUE(fs::create_directories(modSettings.parent_path()));
+		if(profileConfigHome)
+			*profileConfigHome = configHome;
+	}
 	pid_t first = -1;
 	const auto stop = [](pid_t & pid)
 	{
@@ -4034,22 +4048,25 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 
 	// Keep original game resources available without exposing an installed copy
 	// of the transferred mod to the guest's resource discovery.
-	const fs::path installedData(VCMIDirs::get().userDataPath().native());
-	for(const char * folder : {"Data", "Maps", "Mp3"})
-	{
-		if(fs::is_directory(installedData / folder))
-			fs::create_directory_symlink(fs::absolute(installedData / folder), userData / folder);
-	}
-	ASSERT_TRUE(fs::create_directories(userData / "Mods"));
-	for(const auto & entry : fs::directory_iterator(installedData / "Mods"))
-	{
-		if(entry.is_directory() && entry.path().filename() != rootId
-			&& !additionalRoots.contains(entry.path().filename().string()))
-			fs::create_directory_symlink(fs::absolute(entry.path()), userData / "Mods" / entry.path().filename());
-	}
 	const std::string privateRoot = rootId == "lan-ci-extra" || !additionalRoots.empty() ? "lan-ci-private" : "lan-ci-extra";
-	if(privateRoot != "lan-ci-extra")
-		fs::copy(installedData / "Mods" / "lan-ci-extra", userData / "Mods" / privateRoot, fs::copy_options::recursive);
+	if(!reuseProfile)
+	{
+		const fs::path installedData(VCMIDirs::get().userDataPath().native());
+		for(const char * folder : {"Data", "Maps", "Mp3"})
+		{
+			if(fs::is_directory(installedData / folder))
+				fs::create_directory_symlink(fs::absolute(installedData / folder), userData / folder);
+		}
+		ASSERT_TRUE(fs::create_directories(userData / "Mods"));
+		for(const auto & entry : fs::directory_iterator(installedData / "Mods"))
+		{
+			if(entry.is_directory() && entry.path().filename() != rootId
+				&& !additionalRoots.contains(entry.path().filename().string()))
+				fs::create_directory_symlink(fs::absolute(entry.path()), userData / "Mods" / entry.path().filename());
+		}
+		if(privateRoot != "lan-ci-extra")
+			fs::copy(installedData / "Mods" / "lan-ci-extra", userData / "Mods" / privateRoot, fs::copy_options::recursive);
+	}
 	const std::string privateSubmod = privateRoot + ".units";
 	ASSERT_FALSE(fs::exists(userData / "Mods" / rootId));
 	ASSERT_TRUE(fs::is_regular_file(userData / "Mods" / privateRoot / "mod.json"));
@@ -4115,12 +4132,12 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 	original["presets"]["alternate"]["settings"][privateRoot]["units"].Bool() = false;
 	if(rootId != "lan-ci-fixture")
 		original["presets"]["alternate"]["mods"].Vector().emplace_back("lan-ci-fixture");
-	const int sessions = verifyStagedJoin ? 2 : 1;
+	const int sessions = verifyStagedJoin && !reuseProfile ? 2 : 1;
 	for(int round = 0; round < sessions; ++round)
 	{
 		SCOPED_TRACE(round);
 		std::string originalBytes = original.toCompactString();
-		if(round != 0)
+		if(round != 0 || reuseProfile)
 		{
 			ASSERT_TRUE(fs::is_regular_file(modSettings));
 			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
@@ -4156,13 +4173,13 @@ static void verifyDesktopClientMountAndRecovery(const std::string & rootId,
 		LanModSessionState::setRejoinTarget(session, selectedHost);
 		const std::string token = LanRelaunchToken::generate();
 		LanModSessionState::prepareControlledRelaunch(session, token);
-		if(round == 0)
+		if(round == 0 && !reuseProfile)
 			ASSERT_TRUE(AtomicModSettings::replace(modSettings, originalBytes));
 		ASSERT_TRUE(LanModRecoveryJournal::persist(modSettings, originalBytes));
 		ASSERT_TRUE(AtomicModSettings::replace(modSettings, session.toCompactString()));
 
-		const fs::path resumedLog = sandbox / (round == 0 ? "controlled.log" : "repeat-controlled.log");
-		const fs::path recoveryLog = sandbox / (round == 0 ? "recovered.log" : "repeat-recovered.log");
+		const fs::path resumedLog = sandbox / (reuseProfile ? "replacement-controlled.log" : round == 0 ? "controlled.log" : "repeat-controlled.log");
+		const fs::path recoveryLog = sandbox / (reuseProfile ? "replacement-recovered.log" : round == 0 ? "recovered.log" : "repeat-recovered.log");
 		const auto launch = [=](bool controlled, const fs::path & output) -> pid_t
 		{
 			const pid_t child = ::fork();
@@ -5766,6 +5783,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	std::function<void()> recoverMixedMatch;
 	std::optional<LanRejoinTarget> recoveredCacheMatchTarget;
 	std::filesystem::path recoveredCacheMatchData;
+	std::filesystem::path recoveredCacheMatchConfig;
 	std::filesystem::path isolated;
 	const auto cleanup = vstd::makeScopeGuard([&]()
 	{
@@ -6647,10 +6665,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				};
 				ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(
 					secondMod, mixedData, secondArchive.sha256, verifyMixedJoin, {}, mixedTarget,
-					mixedMatchRequested ? &recoverMixedMatch : nullptr));
+					mixedMatchRequested ? &recoverMixedMatch : nullptr,
+					mixedMatchRequested ? &recoveredCacheMatchConfig : nullptr));
 				if(mixedMatchRequested)
 				{
 					ASSERT_TRUE(recoverMixedMatch);
+					ASSERT_FALSE(recoveredCacheMatchConfig.empty());
 					recoveredCacheMatchData = mixedData;
 				}
 				ASSERT_EQ(mixedJoins, 2U);
@@ -8168,8 +8188,24 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					replacementCached.playerName = playingConcurrentPlayer.playerName;
 					replacementNetwork->connectToRemote(replacementInstalled, hostAddress, replacementPort);
 					ASSERT_TRUE(pump([&](){ return replacementInstalled.joined; }, 15)) << replacementInstalled.error;
-					replacementNetwork->connectToRemote(replacementCached, hostAddress, replacementPort);
-					ASSERT_TRUE(pump([&](){ return replacementCached.joined; }, 15)) << replacementCached.error;
+					// Reopen the same recovered desktop profile against the new endpoint.
+					// Register the match peer using the target persisted by real vcmiclient startup.
+					auto replacementTarget = *recoveredCacheMatchTarget;
+					replacementTarget.port = replacementPort;
+					std::function<void()> recoverReplacement;
+					const auto verifyReplacementJoin = [&](const LanRejoinTarget & target)
+					{
+						ASSERT_EQ(target.hostname, hostAddress);
+						ASSERT_EQ(target.port, replacementPort);
+						ASSERT_EQ(target.approvedHostModsSha256, fingerprint);
+						ASSERT_EQ(target.playerNames, std::vector<std::string>{replacementCached.playerName});
+						replacementNetwork->connectToRemote(replacementCached, target.hostname, target.port);
+						ASSERT_TRUE(pump([&](){ return replacementCached.joined; }, 15)) << replacementCached.error;
+					};
+					ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(secondMod, recoveredCacheMatchData,
+						syncedMods->archives.at(secondMod).sha256, verifyReplacementJoin, {}, replacementTarget,
+						&recoverReplacement, &recoveredCacheMatchConfig));
+					ASSERT_TRUE(recoverReplacement);
 					ASSERT_NE(replacementInstalled.assignedClientId, replacementCached.assignedClientId);
 					ASSERT_EQ(replacementInstalled.assignedHostId, replacementHost.peer->connectionID);
 					ASSERT_EQ(replacementCached.assignedHostId, replacementHost.peer->connectionID);
@@ -8363,6 +8399,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					replacementNetwork->getContext().restart();
 					replacementNetwork->getContext().run_for(std::chrono::milliseconds(250));
 					replacementNetwork->stop();
+					ASSERT_NO_FATAL_FAILURE(recoverReplacement());
+					ASSERT_EQ(std::filesystem::last_write_time(*retained), writeTime);
+					RecordProperty("linuxHostLossReplacementDesktopProfileRecovered", "passed");
 					RecordProperty("linuxHostLossReplacementGameplayZeroPayload", "passed");
 					RecordProperty("linuxHostLossReplacementCompleteMatch", "passed");
 				}
