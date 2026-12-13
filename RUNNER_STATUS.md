@@ -22,15 +22,16 @@
 
 ## Specific recurring blocker — resolved as an execution dead end
 
-Container checkout DNS failed earlier; GitHub connector and Actions work. Do not repeat DNS checks. Inspect real CI failure logs.
+Container checkout DNS failed; GitHub connector and Actions work. Do not repeat DNS checks.
 
 ## Next executable tasks
 
 1. M5: #48434692297 passed the independent-server mixed installed/cached interruption during day two before victory; both guests disconnected, restored presets, retained cache and sent no extra archive payload. Use current Linux kit for GUI rounds with owned data.
 2. M5: [Android CI #48981926749](https://github.com/husk007/vcmi/actions/runs/48981926749) passed on `908f71e`: [signed isolated ARM64 kit](https://github.com/husk007/vcmi/actions/runs/48981926749/artifacts/16619789500), expires 2026-12-19; v1/v2 verified; includes timer crash, town-loss and remote human movement fixes. [Tools CI #48981926712](https://github.com/husk007/vcmi/actions/runs/48981926712) passed 52 tests. Physical first/repeat gameplay, installed-only and interruption recovery remain unverified.
 3. M5: [Windows CI #48993781621](https://github.com/husk007/vcmi/actions/runs/48993781621) passed on `907b757`: full MSVC client/server/vcmitest, timed negotiated/legacy match and abrupt live host loss on day two while a guest awaits turn confirmation, with rollback and zero payload. [Windows kit](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16625752940), [map](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626505113), [reports](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626136036), expire 2026-12-19.
-4. M5: [Android ready kit #49068649864](https://github.com/husk007/vcmi/actions/runs/49068649864/artifacts/16657401360) is complete, signed APK reused unchanged, 52 tool regression tests passed; expires 2026-12-20. Physical GUI acceptance still requires owned Heroes III data. The optional licensed SDL runner was skipped in Linux #49053721098.
-5. M0: request a fresh full CTest release checkpoint after the substantial production changes since [#48063612231](https://github.com/husk007/vcmi/actions/runs/48063612231) (`01e36cf`, 124 commits behind `0c90270`); use the existing `Full-CTest: yes` trigger. No new pass claimed until real results; no licensed runner requested.
+4. M5: [Android ready kit #49068649864](https://github.com/husk007/vcmi/actions/runs/49068649864/artifacts/16657401360) is complete, signed APK reused unchanged, 52 tool regression tests passed; expires 2026-12-20. Physical GUI acceptance still requires owned Heroes III data. Licensed SDL runner skipped.
+5. M0: [full regression #49078730128](https://github.com/husk007/vcmi/actions/runs/49078730128) on `f7c95aa`: client/server/vcmitest compiled, LAN suite running; broader CTest pending.
+6. M5 Android: historic two-phone guest stall reported on divergent branch `02f151b` (not evidence for current HEAD). Prevent idle screen lock in the resumed game Activity and suppress delayed SDL focus retries when paused/unfocused. New ARM64 build requested; compare `adb logcat -d -s VCMILanActivity:I` on both phones if stall recurs. No claim that this fixes the historic stall.
 
 ## Evidence/reporting discipline
 

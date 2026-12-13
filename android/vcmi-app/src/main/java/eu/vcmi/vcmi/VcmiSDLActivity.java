@@ -36,6 +36,7 @@ public class VcmiSDLActivity extends SDLActivity
     Messenger mServiceMessenger = null;
     boolean mIsServerServiceBound;
     private View mProgressBar;
+    private boolean mActivityResumed;
 
     private ServiceConnection mServerServiceConnection = new ServiceConnection()
     {
@@ -152,6 +153,10 @@ public class VcmiSDLActivity extends SDLActivity
     protected void onResume()
     {
         super.onResume();
+        mActivityResumed = true;
+        // Waiting for a remote turn must not suspend the visible SDL game through idle screen lock.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        android.util.Log.i("VCMILanActivity", "Game activity resumed");
         Notifications.setForeground(this, true);
         scheduleInputFocusRestore();
     }
@@ -159,6 +164,9 @@ public class VcmiSDLActivity extends SDLActivity
     @Override
     protected void onPause()
     {
+        mActivityResumed = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        android.util.Log.i("VCMILanActivity", "Game activity paused");
         Notifications.setForeground(this, false);
         super.onPause();
     }
@@ -167,13 +175,14 @@ public class VcmiSDLActivity extends SDLActivity
     public void onWindowFocusChanged(final boolean hasFocus)
     {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus)
+        android.util.Log.i("VCMILanActivity", "Game window focus: " + hasFocus);
+        if (hasFocus && mActivityResumed)
             scheduleInputFocusRestore();
     }
 
     private void scheduleInputFocusRestore()
     {
-        if (mSurface == null)
+        if (!mActivityResumed || mSurface == null)
             return;
 
         // Some devices restore lockscreen / immersive state asynchronously.
@@ -184,7 +193,8 @@ public class VcmiSDLActivity extends SDLActivity
 
     private void ensureInputFocusNow()
     {
-        if (mSurface == null)
+        // Delayed callbacks can outlive a pause or the loss of window focus.
+        if (!mActivityResumed || !hasWindowFocus() || mSurface == null)
             return;
 
         VcmiSDLActivity.this.setWindowStyle(true);
