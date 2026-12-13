@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint b0ea340e4487320b002507c690ef873b5d10b9cf: validate full-room prepare-only read-only refresh and explicit cached Join, including mandatory fresh GUI evidence gate. Previous #49142921903 passed 123/123 LAN, four liveDiscoveryRetiresPlayingHost reports and full Linux build. Licensed GUI remains opt-in.
+Checkpoint ed6a7af176310e6fa8175f22e4e183ce1239d394: compile installed-only full-room preview and real GUI capacity-race continuation through explicit Join, zero payload and existing gameplay/rollback gate. Prior #49155255279 passed real Linux build and 123/123 LAN tests. Licensed GUI remains opt-in.

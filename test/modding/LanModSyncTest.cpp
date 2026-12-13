@@ -10361,7 +10361,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 
 		const auto installedPayloadBefore = hostPayloadBytes();
-		const auto installedRegistrationsBefore = host.observedGuestNames.size();
+		auto installedRegistrationsBefore = host.observedGuestNames.size();
 		const auto previewPort = std::to_string(port);
 		pid_t guiPid = ::fork();
 		if(guiPid == 0)
@@ -10486,6 +10486,95 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore);
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			RecordProperty("guiInstalledOnlyManualRefresh", "passed");
+
+			if(!freshDownloadMatch)
+			{
+				// The second graphical guest is already connected. Fill the
+				// remaining seats after the installed-only preview was opened.
+				PreviewGuest openRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(openRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_TRUE(openRoom.error.empty()) << openRoom.error;
+				const auto * open = dynamic_cast<LobbyModSyncPreview *>(openRoom.response.get());
+				ASSERT_NE(open, nullptr);
+				ASSERT_EQ(open->participantNames.size(), 2U);
+				ASSERT_TRUE(open->hasCapacityFor(1));
+				const auto remainingSeats = open->humanPlayerSlots - open->participantNames.size();
+				openRoom.connection->close();
+
+				JoinGuest holder;
+				holder.uuid = "00000000-0000-4000-8000-000000000202";
+				holder.playerName = "LAN installed-only late capacity holder";
+				for(std::size_t seat = 1; seat < remainingSeats; ++seat)
+					holder.additionalPlayerNames.push_back("LAN installed-only late seat " + std::to_string(seat));
+				const auto releaseHolder = vstd::makeScopeGuard([&]()
+				{
+					if(holder.connection && !holder.disconnected)
+					{
+						holder.connection->close();
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(500));
+					}
+				});
+				network->getContext().restart();
+				network->connectToRemote(holder, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(holder.joined) << holder.error;
+				ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore + remainingSeats);
+				installedRegistrationsBefore = host.observedGuestNames.size();
+
+				const auto waitForInstalledMarker = [&](const std::string & marker, std::size_t offset)
+				{
+					const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+					while(std::chrono::steady_clock::now() < until)
+					{
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(250));
+						if(readInstalledLog().find(marker, offset) != std::string::npos)
+							return true;
+					}
+					return false;
+				};
+				const auto assertPersonalUnchanged = [&]()
+				{
+					std::ifstream current(modSettings, std::ios::binary);
+					const std::string currentBytes((std::istreambuf_iterator<char>(current)), std::istreambuf_iterator<char>());
+					EXPECT_EQ(currentBytes, bytes);
+					EXPECT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(modSettings)));
+					EXPECT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore);
+					EXPECT_EQ(hostPayloadBytes(), installedPayloadBefore);
+				};
+
+				const auto beforeBlockedJoin = readInstalledLog().size();
+				ASSERT_TRUE(sendInstalledJoin());
+				ASSERT_TRUE(waitForInstalledMarker("LAN installed-only auto-join paused by fresh lobby preview", beforeBlockedJoin));
+				ASSERT_NE(readInstalledLog().find("LAN mod preview full; installed mods ready when seats are available", beforeBlockedJoin), std::string::npos);
+				assertPersonalUnchanged();
+				holder.connection->close();
+
+				bool reopened = false;
+				const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while(!reopened && std::chrono::steady_clock::now() < until)
+				{
+					PreviewGuest preview(true);
+					network->getContext().restart();
+					network->connectToRemote(preview, hostAddress, static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(preview.error.empty()) << preview.error;
+					const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+					ASSERT_NE(room, nullptr);
+					reopened = room->participantNames.size() == 2 && room->hasCapacityFor(1);
+					preview.connection->close();
+				}
+				ASSERT_TRUE(reopened);
+				const auto beforeOpen = readInstalledLog().size();
+				ASSERT_TRUE(sendInstalledJoin("F5"));
+				ASSERT_TRUE(waitForInstalledMarker("LAN mod preview ready with installed mods only", beforeOpen));
+				assertPersonalUnchanged();
+				// Continue the existing explicit Join, gameplay and personal
+				// restoration below with this same guest and profile.
+			}
 			fs::path installedLiveShare;
 			fs::path withdrawnInstalledShare;
 			const auto restoreInstalledShare = vstd::makeScopeGuard([&]()
@@ -10563,6 +10652,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			ASSERT_EQ(::kill(-guiGroup, 0), 0);
 			RecordProperty("guiInstalledOnlyJoinZeroPayload", "passed");
+			if(!freshDownloadMatch)
+				RecordProperty("guiInstalledOnlyCapacityRaceExplicitJoin", "passed");
 			if(!withdrawnInstalledShare.empty())
 			{
 				ASSERT_TRUE(fs::is_regular_file(withdrawnInstalledShare));
