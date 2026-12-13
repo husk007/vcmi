@@ -1738,6 +1738,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 settings_path.write_text(json.dumps(temporary))
                 guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
                 guest_pid = "106"
+                with self.assertRaisesRegex(ValueError, "capture an unfinished third match"):
+                    capture("crash-active")
+                host_log.write_text(offer + "Player red will be lead by human\n")
                 crashed = capture("crash-active")
                 self.assertEqual(crashed["guest_game_pid"], 106)
                 (workspace / "controlled-guest-crash.json").write_text(json.dumps({
