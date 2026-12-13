@@ -808,6 +808,10 @@ def begin_desktop_round(workspace: Path, role: str, round_name: str):
             raise ValueError("complete the repeat desktop match before the interruption round")
         if role == "guest" and not (folder.parent / "repeat" / "restored.log").is_file():
             raise ValueError("capture the repeat guest restoration before the interruption round")
+    if round_name == "recovery":
+        checkpoint = folder.parent / "loss" / ("active" if role == "host" else "restored") / "evidence.json"
+        if not checkpoint.is_file():
+            raise ValueError("capture the host loss and guest restoration before launching the replacement match")
     if folder.exists():
         raise ValueError(f"desktop round already started: {folder}; keep its evidence or use a new profile")
     before = {name: hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
@@ -835,7 +839,7 @@ def native_publication_evidence(workspace: Path, round_name: str, server_log: st
     offer = re.compile(r"LAN archive offer: root=lan-ci-extra sha256=" + digest + r"(?![0-9a-f])")
     if not offer.search(server_log):
         raise ValueError("host did not offer the native lan-ci-extra digest")
-    if round_name == "repeat":
+    if round_name in ("repeat", "recovery"):
         first = workspace / "desktop-evidence" / "first" / "result" / "native-publication.json"
         if not first.is_file() or json.loads(first.read_text(encoding="utf-8")) != evidence:
             raise ValueError("native host archives differ from first round")
@@ -1040,6 +1044,44 @@ def capture_desktop_loss(data: Path, config: Path, baseline: Path, role: str, ph
         (staging / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
         staging.rename(destination)
     return evidence
+
+
+def verify_desktop_recovery(data: Path, config: Path, baseline: Path,
+                            host_evidence: Path, expected_digest: str, *, installed_only=False) -> dict:
+    """Verify a finished replacement match after the witnessed desktop host loss."""
+    workspace = baseline.parent
+    guest_evidence = workspace / "desktop-evidence"
+    digest = expected_digest.lower()
+    loss = json.loads((guest_evidence / "loss" / "restored" / "evidence.json").read_text(encoding="utf-8"))
+    if (loss.get("preset_restored") is not True or loss.get("personal_mods_loaded") is not True
+            or loss.get("installed_mods_unchanged") is not True
+            or bool(loss.get("installed_only")) != installed_only):
+        raise ValueError("replacement match requires the verified restoration after host loss")
+    if read_host_payload_bytes(host_evidence / "loss" / "active" / "server.log", digest, "lan-ci-extra") != 0:
+        raise ValueError("host-loss match did not reuse the original offer without transfer")
+    host_result = host_evidence / "recovery" / "result"
+    guest_result = guest_evidence / "recovery" / "result"
+    matches = verify_client_match_pair(host_result / "client.log", guest_result / "client.log")
+    verify_guest_runtime_mod_loads(guest_result / "client.log", personal=False)
+    payload = read_host_payload_bytes(host_result / "server.log", digest, "lan-ci-extra")
+    if payload != 0:
+        raise ValueError(f"replacement match transferred {payload} archive bytes")
+    if installed_only:
+        original = json.loads((workspace / "first-installed-only-evidence.json").read_text(encoding="utf-8"))
+        if original.get("sha256") != digest or loss.get("cache_empty") is not True:
+            raise ValueError("replacement installed-only match does not match the original offer")
+        verify_installed_only_state(data, config, baseline)
+        content = {"installed_only": True, "cache_empty": True}
+    else:
+        original = json.loads((workspace / "first-round-evidence.json").read_text(encoding="utf-8"))
+        current = verify_manual_guest(data, config, baseline, digest)
+        if current != original or loss.get("cache_unchanged") is not True:
+            raise ValueError("replacement match changed the original verified cache")
+        content = dict(current, cache_unchanged=True)
+    capture_desktop_guest_restoration(workspace, "recovery")
+    return dict(content, preset_restored=True, personal_mods_loaded=True,
+                installed_mods_unchanged=True, replacement_host_payload_bytes=payload,
+                client_match_results=matches, host_loss_requires_operator_confirmation=True)
 
 
 def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dict:
@@ -2025,20 +2067,21 @@ def run_manual(args: argparse.Namespace) -> int:
     repeat_host = getattr(args, "repeat_join_host", None)
     installed_only = getattr(args, "installed_only", False)
     native = getattr(args, "native_host_publication", False)
+    recovery_round = getattr(args, "manual_round", None) == "recovery"
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role,
         existing_only=args.verify_only or bool(capture_round) or bool(capture_loss) or bool(repeat_host)
-        or getattr(args, "manual_round", None) == "loss",
+        or getattr(args, "manual_round", None) in ("loss", "recovery"),
         fresh_only=bool(args.first_join_host), installed_only=installed_only,
         native_host_publication=native)
     installed_record = baseline.parent / "first-installed-only-evidence.json"
-    if installed_only and (repeat_host or getattr(args, "manual_round", None) in ("repeat", "loss")):
+    if installed_only and (repeat_host or getattr(args, "manual_round", None) in ("repeat", "loss", "recovery")):
         if not installed_record.is_file():
             raise ValueError("record the first installed-only guest restoration before repeat join")
         verify_installed_only_state(data, config, baseline)
         verify_guest_runtime_mod_loads(baseline.parent / "desktop-evidence" / "first" / "restored.log",
                                        personal=True)
-    elif repeat_host:
+    elif repeat_host or (recovery_round and args.manual_role == "guest"):
         record = baseline.parent / "first-round-evidence.json"
         if not record.is_file():
             raise ValueError("record the first guest restoration before a direct repeat join")
@@ -2059,6 +2102,13 @@ def run_manual(args: argparse.Namespace) -> int:
         return 0
     if capture_round:
         print(json.dumps(capture_desktop_result(baseline.parent, args.manual_role, capture_round), indent=2))
+        return 0
+    if getattr(args, "verify_recovery", False):
+        evidence = verify_desktop_recovery(data, config, baseline, args.desktop_host_evidence,
+                                           args.expected_sha256, installed_only=installed_only)
+        print(json.dumps(evidence, indent=2))
+        print("Replacement match results, zero transfer and personal restoration verified. "
+              "Independently confirm the new host process and separate LAN devices.")
         return 0
     if args.verify_only and installed_only:
         evidence = verify_installed_only_guest(
@@ -2265,9 +2315,9 @@ def main() -> int:
                         help="TCP port for --repeat-join-host")
     parser.add_argument("--manual-map", type=Path,
                         help="stage the generated LanTwoHumanAcceptanceMap.h3m in the isolated desktop profile")
-    parser.add_argument("--manual-round", choices=("first", "repeat", "loss"),
+    parser.add_argument("--manual-round", choices=("first", "repeat", "loss", "recovery"),
                         help="mark a fresh desktop launch for result and transfer-log capture")
-    parser.add_argument("--capture-desktop-result", choices=("first", "repeat"),
+    parser.add_argument("--capture-desktop-result", choices=("first", "repeat", "recovery"),
                         help="capture live result logs from a marked desktop round before dismissing the screen")
     parser.add_argument("--capture-desktop-loss", choices=("active", "restored"),
                         help="capture an unfinished third match or the guest after witnessed host loss")
@@ -2275,6 +2325,8 @@ def main() -> int:
                         help="copied host desktop-evidence directory for final guest verification")
     parser.add_argument("--verify-only", action="store_true",
                         help="after leaving a manual guest session, check preset and cached ZIP")
+    parser.add_argument("--verify-recovery", action="store_true",
+                        help="with guest --verify-only, verify the finished replacement match after captured host loss")
     parser.add_argument("--record-first", action="store_true",
                         help="with --verify-only, record the guest restoration and installed-only or cache evidence after the first match")
     parser.add_argument("--expected-sha256",
@@ -2351,12 +2403,16 @@ def main() -> int:
                 parser.error("active loss capture uses only the local device")
         elif args.first_join_host or args.repeat_join_host:
             parser.error("launch the loss round and join using the normal LAN menu")
+    if args.verify_recovery and (args.manual_role != "guest" or not args.verify_only
+            or not args.desktop_host_evidence or args.record_first or args.first_host_log or args.repeat_host_log
+            or args.capture_desktop_loss or args.capture_desktop_result or args.manual_round):
+        parser.error("--verify-recovery requires guest --verify-only and copied host evidence")
     if args.installed_only:
         if (args.manual_role != "guest" or args.first_host_log or args.repeat_host_log
                 or args.capture_android or args.android_data or args.prepare_android_fixture):
             parser.error("--installed-only requires a manual desktop guest match")
-        if args.repeat_join_host and args.manual_round != "repeat":
-            parser.error("installed-only repeat join requires --manual-round repeat")
+        if args.repeat_join_host and args.manual_round not in ("repeat", "recovery"):
+            parser.error("installed-only repeat join requires --manual-round repeat or recovery")
         if args.verify_only and not args.desktop_host_evidence:
             parser.error("installed-only verification requires --desktop-host-evidence")
     if args.manual_round or args.capture_desktop_result or args.desktop_host_evidence:
@@ -2376,7 +2432,7 @@ def main() -> int:
         if (not args.first_join_host or any(c.isspace() for c in args.first_join_host)
                 or args.first_join_port is None or not 1 <= args.first_join_port <= 65535
                 or args.manual_role != "guest" or args.verify_only or args.capture_android
-                or args.android_data or args.prepare_android_fixture or args.manual_round == "repeat"):
+                or args.android_data or args.prepare_android_fixture or args.manual_round in ("repeat", "recovery")):
             parser.error("--first-join-host and --first-join-port require a fresh desktop guest launch")
     if args.repeat_join_host is not None or args.repeat_join_port is not None:
         if (not args.repeat_join_host or any(c.isspace() for c in args.repeat_join_host)

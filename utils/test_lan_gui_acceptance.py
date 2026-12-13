@@ -1029,6 +1029,49 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertTrue(evidence["host_loss_requires_operator_confirmation"])
         self.assertEqual(evidence["host_payload_bytes_before_interruption"], 0)
 
+        # A new match on a replacement host must complete on both devices, not merely join.
+        for workspace, role in ((host, "host"), (guest, "guest")):
+            begin_desktop_round(workspace, role, "recovery")
+            with self.assertRaisesRegex(ValueError, "unchanged since round launch"):
+                capture_desktop_result(workspace, role, "recovery")
+        host_logs["client"].write_text("Replacement host\nPlayer red will be lead by human\n"
+                                       "Scenario result screen opened: victory\n")
+        host_logs["server"].write_text(offer + "Replacement host started\n")
+        guest_log.write_text("Loading mod: OK (lan-ci-fixture)\n"
+                             "Loading mod: OK (lan-ci-extra)\n"
+                             "Loading mod: OK (lan-ci-extra.units)\n"
+                             "Player blue will be lead by human\n"
+                             "Scenario result screen opened: defeat\n")
+        capture_desktop_result(host, "host", "recovery")
+        capture_desktop_result(guest, "guest", "recovery")
+        guest_log.write_text("Loading mod: OK (lan-guest-private)\n"
+                             "Loading mod: OK (lan-guest-private.units)\n"
+                             "Initialization of VCMI (together):\n")
+        command = [
+            sys.executable, str(PUBLISHER.with_name("lan_gui_acceptance.py")),
+            "--bin-dir", str(self.base), "--assets-dir", str(self.owned),
+            "--workspace", str(guest), "--manual-role", "guest",
+            "--verify-only", "--verify-recovery", "--expected-sha256", digest,
+            "--desktop-host-evidence", str(host / "desktop-evidence")
+        ]
+        if installed_only:
+            command.append("--installed-only")
+        replacement_server = host / "desktop-evidence/recovery/result/server.log"
+        replacement_server.write_text(offer + f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes=7\n")
+        failure = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn("replacement match transferred 7 archive bytes", failure.stderr)
+        self.assertFalse((guest / "desktop-evidence/recovery/restored.log").exists())
+        replacement_server.write_text(offer + "Replacement host started\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recovery, _ = json.JSONDecoder().raw_decode(result.stdout)
+        self.assertEqual(recovery["replacement_host_payload_bytes"], 0)
+        self.assertEqual(recovery["client_match_results"]["guest"]["result"], "defeat")
+        self.assertTrue(recovery["preset_restored"])
+        self.assertTrue(recovery["cache_empty" if installed_only else "cache_unchanged"])
+        self.assertTrue((guest / "desktop-evidence/recovery/restored.log").is_file())
+
     def test_native_host_gui_rounds_require_publication_and_reuse_original_digests(self):
         workspace = self.base / "native-host"
         binaries = self.base / "bin"
