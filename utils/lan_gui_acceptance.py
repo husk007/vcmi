@@ -1445,10 +1445,11 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
     if phase not in ("baseline", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
-                     "loss-active", "loss-restored", "crash-active", "crash-restored",
+                     "loss-active", "loss-restored", "loss-rejoin-result", "loss-rejoin", "crash-active", "crash-restored",
                      "first-loss-active", "first-loss-restored",
                      "first-loss-rejoin-result", "first-loss-rejoin"):
         raise ValueError("invalid Android capture phase")
+    recovery_rejoin = phase in ("loss-rejoin-result", "loss-rejoin")
     initial_path = phase.startswith("first-loss-")
     initial_loss = phase in ("first-loss-active", "first-loss-restored")
     first_turn = phase == "first-turn"
@@ -1522,6 +1523,17 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             if not json.loads((workspace / "repeat/evidence.json").read_text(
                     encoding="utf-8")).get("both_rounds_result_screens_verified"):
                 raise ValueError("guest crash requires both completed match result captures")
+        if recovery_rejoin:
+            if not (workspace / "loss-restored/evidence.json").is_file():
+                raise ValueError("record the host loss restoration before the replacement match")
+            previous_loss = json.loads((workspace / "loss-restored/evidence.json").read_text(encoding="utf-8"))
+            interrupted = json.loads((workspace / "loss-active/evidence.json").read_text(encoding="utf-8"))
+            if (previous_loss.get("preset_restored") is not True
+                    or previous_loss.get("personal_client_initialized") is not True
+                    or interrupted.get("host_payload_bytes") != 0):
+                raise ValueError("replacement match requires verified zero-payload host loss recovery")
+            if phase == "loss-rejoin" and not (workspace / "loss-rejoin-result/evidence.json").is_file():
+                raise ValueError("capture the replacement match result before restoration")
         if round_name == "repeat" and not first.is_dir():
             raise ValueError("capture the first match before the repeat match")
         if result_phase and (workspace / round_name).exists():
@@ -1600,6 +1612,18 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         if cached_files.strip():
             raise ValueError("installed-only guest unexpectedly has cached archives")
 
+    def verify_active_preset(settings):
+        session = settings.get("lanSession")
+        original = json.loads((baseline / "guest/config/modSettings.json").read_text(encoding="utf-8"))
+        active = settings["presets"][settings["activePreset"]]
+        if (not isinstance(session, dict) or session.get("relaunchToken") is not None
+                or session.get("originalPresetName") != original["activePreset"]
+                or settings["activePreset"] == original["activePreset"]
+                or not {"lan-ci-fixture", root} <= set(active["mods"])
+                or "lan-guest-private" in active["mods"]
+                or active.get("settings", {}).get(root, {}).get("units") is not True):
+            raise ValueError("guest must be in the active host LAN preset before interruption or result capture")
+
     # The guest can relaunch when returning to its personal mods, replacing its
     # gameplay log. Capture both clients while the result screens are still open,
     # before checking restoration in the separate first/repeat checkpoints.
@@ -1609,6 +1633,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
             pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
             match = verify_client_match_pair(stage / "host.log", stage / "guest.log")
+            if recovery_rejoin:
+                replacement_pid = guest_process()
+                if replacement_pid == previous_loss["guest_game_pid"]:
+                    raise ValueError("replacement guest did not relaunch from its restored personal preset")
+                pull(guest_serial, "config/modSettings.json", stage / "guest-settings.json")
+                verify_active_preset(json.loads((stage / "guest-settings.json").read_text(encoding="utf-8")))
+                if guest_process() != replacement_pid:
+                    raise ValueError("replacement guest process changed during result capture")
             transferred = read_host_payload_bytes(stage / "host.log", digest, root)
             required_bytes = size if round_name == "first" and not installed_only else 0
             if transferred != required_bytes:
@@ -1616,6 +1648,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
             evidence = {"phase": phase, "client_match_results": match,
                         "host_payload_bytes": transferred, "guest_host_mods_loaded": True}
+            if recovery_rejoin:
+                evidence["replacement_guest_game_pid"] = replacement_pid
             (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                                  encoding="utf-8")
             stage.rename(target)
@@ -1637,16 +1671,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         pull(guest_serial, "config/modSettings.json", settings_path)
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         if active_phase:
-            session = settings.get("lanSession")
-            original = json.loads((baseline / "guest/config/modSettings.json").read_text(encoding="utf-8"))
-            active = settings["presets"][settings["activePreset"]]
-            if (not isinstance(session, dict) or session.get("relaunchToken") is not None
-                    or session.get("originalPresetName") != original["activePreset"]
-                    or settings["activePreset"] == original["activePreset"]
-                    or not {"lan-ci-fixture", root} <= set(active["mods"])
-                    or "lan-guest-private" in active["mods"]
-                    or active.get("settings", {}).get(root, {}).get("units") is not True):
-                raise ValueError("guest must be in the active host LAN preset before interruption")
+            verify_active_preset(settings)
         elif settings.get("lanSession") is not None:
             raise ValueError("guest still has a temporary LAN session; wait for restoration")
         inventory = adb(guest_serial, "shell", "ls", "-1a", ANDROID_ACCEPTANCE_DATA + "/Mods")
@@ -1696,6 +1721,10 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             original = json.loads(baseline_settings.read_text(encoding="utf-8"))
             if not active_phase and any(settings[key] != original[key] for key in ("activePreset", "presets")):
                 raise ValueError("guest personal preset was not fully restored")
+            if phase == "loss-rejoin":
+                replacement = json.loads((workspace / "loss-rejoin-result/evidence.json").read_text(encoding="utf-8"))
+                if guest_process() == replacement["replacement_guest_game_pid"]:
+                    raise ValueError("replacement guest has not relaunched to its personal preset")
             if installed_only and not active_phase and not restored_phase:
                 result = workspace / (phase + "-result")
                 match = verify_client_match_pair(result / "host.log", result / "guest.log")
@@ -1706,6 +1735,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 evidence = {"phase": phase, "installed_only": True, "preset_restored": True,
                             "installed_mods_unchanged": True, "guest_personal_mods_loaded": True,
                             "host_payload_bytes": 0, "client_match_results": match}
+                if phase == "loss-rejoin":
+                    evidence["replacement_match_verified"] = True
                 if phase == "repeat":
                     first_result = workspace / "first-result"
                     if read_host_payload_bytes(first_result / "host.log", digest, root) != 0:
@@ -1933,6 +1964,11 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=True)
             evidence = {"phase": phase, "preset_restored": True, "sha256": actual, "bytes": size,
                         "result_screens_captured": match is not None, "guest_personal_mods_loaded": True}
+            if phase == "loss-rejoin":
+                if match is None or read_host_payload_bytes(stage / "host.log", digest, root) != 0:
+                    raise ValueError("replacement match must finish without transferring archives")
+                evidence.update(replacement_match_verified=True, host_payload_bytes=0,
+                                client_match_results=match, installed_mods_unchanged=True)
             if phase == "first-loss-rejoin":
                 initial = json.loads((workspace / "first-loss-active/evidence.json").read_text(encoding="utf-8"))
                 repeat_bytes = read_host_payload_bytes(stage / "host.log", digest, root)
@@ -2355,7 +2391,7 @@ def main() -> int:
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
                         choices=("baseline", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
-                                 "loss-active", "loss-restored", "crash-active", "crash-restored",
+                                 "loss-active", "loss-restored", "loss-rejoin-result", "loss-rejoin", "crash-active", "crash-restored",
                                  "first-loss-active", "first-loss-restored",
                                  "first-loss-rejoin-result", "first-loss-rejoin"),
                         help="collect fixture evidence and optional live result screens from two ADB devices")
@@ -2552,6 +2588,8 @@ def main() -> int:
                 print("Original guest preset and installed files verified after the active-match capture."
                       if args.android_installed_only else
                       "Original guest preset and cached archive verified after the active-match capture.")
+            elif args.capture_android == "loss-rejoin" and evidence.get("replacement_match_verified"):
+                print("Replacement match after host loss, zero archive bytes and personal preset restoration verified.")
             elif args.capture_android == "first-loss-rejoin" and evidence.get("first_download_loss_rejoin_verified"):
                 print("First-download loss recovery, completed rejoin match, zero repeat payload and restored guest verified.")
             elif evidence.get("installed_only") and evidence.get("preset_restored"):

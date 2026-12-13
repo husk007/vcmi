@@ -1679,6 +1679,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.assertEqual(repeat["repeat_host_payload_bytes"], 0)
                 self.assertTrue(repeat["installed_mods_unchanged"])
 
+                with self.assertRaisesRegex(ValueError, "record the host loss restoration"):
+                    capture("loss-rejoin-result")
                 settings_path = guest / "config/modSettings.json"
                 original = settings_path.read_text()
                 temporary = json.loads(original)
@@ -1708,17 +1710,41 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 self.assertTrue(restored["preset_restored"])
                 self.assertNotIn("sha256", restored)
 
+                with self.assertRaisesRegex(ValueError, "capture the replacement match result"):
+                    capture("loss-rejoin")
+                settings_path.write_text(json.dumps(temporary))
+                host_log.write_text(offer + host_result)
+                guest_log.write_text(guest_result)
+                with self.assertRaisesRegex(ValueError, "did not relaunch"):
+                    capture("loss-rejoin-result")
+                guest_pid = "104"
+                host_log.write_text(first_payload + host_result)
+                with self.assertRaisesRegex(ValueError, "requires 0 host payload bytes"):
+                    capture("loss-rejoin-result")
+                host_log.write_text(offer + host_result)
+                self.assertEqual(capture("loss-rejoin-result")["host_payload_bytes"], 0)
+                settings_path.write_text(original)
+                guest_log.write_text(guest_personal_log)
+                with self.assertRaisesRegex(ValueError, "has not relaunched"):
+                    capture("loss-rejoin")
+                guest_pid = "105"
+                replacement = capture("loss-rejoin")
+                self.assertTrue(replacement["replacement_match_verified"])
+                self.assertTrue(replacement["preset_restored"])
+                self.assertEqual(replacement["host_payload_bytes"], 0)
+
                 # Guest crash uses the same no-cache profile but must not be
                 # mistaken for a graceful relaunch.
                 settings_path.write_text(json.dumps(temporary))
                 guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
+                guest_pid = "106"
                 crashed = capture("crash-active")
-                self.assertEqual(crashed["guest_game_pid"], 102)
+                self.assertEqual(crashed["guest_game_pid"], 106)
                 (workspace / "controlled-guest-crash.json").write_text(json.dumps({
-                    "guest_game_pid_before_force_stop": 102, "isolated_guest_force_stopped": True}))
+                    "guest_game_pid_before_force_stop": 106, "isolated_guest_force_stopped": True}))
                 settings_path.write_text(original)
                 guest_log.write_text(guest_personal_log)
-                guest_pid = "103"
+                guest_pid = "107"
                 recovered = capture("crash-restored")
                 self.assertTrue(recovered["controlled_guest_crash_recovered"])
                 self.assertTrue(recovered["installed_mods_unchanged"])
@@ -1890,6 +1916,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(evidence["preset_restored_after_both_rounds"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 capture("repeat")
+            with self.assertRaisesRegex(ValueError, "record the host loss restoration"):
+                capture("loss-rejoin-result")
             with self.assertRaisesRegex(ValueError, "active LAN match"):
                 capture("loss-restored")
             with self.assertRaisesRegex(ValueError, "active host LAN preset"):
@@ -1946,25 +1974,48 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(restored["personal_relaunch_helper_observed"])
             self.assertTrue(restored["personal_client_initialized"])
             self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (101, 102))
+            with self.assertRaisesRegex(ValueError, "capture the replacement match result"):
+                capture("loss-rejoin")
+            settings_path.write_text(json.dumps(temporary))
+            host_log.write_text(offer + host_result)
+            guest_log.write_text(guest_result)
+            with self.assertRaisesRegex(ValueError, "did not relaunch"):
+                capture("loss-rejoin-result")
+            guest_pid = "104"
+            host_log.write_text(first_payload + host_result)
+            with self.assertRaisesRegex(ValueError, "requires 0 host payload bytes"):
+                capture("loss-rejoin-result")
+            host_log.write_text(offer + host_result)
+            self.assertEqual(capture("loss-rejoin-result")["host_payload_bytes"], 0)
+            settings_path.write_text(original)
+            guest_log.write_text(guest_personal_log)
+            with self.assertRaisesRegex(ValueError, "has not relaunched"):
+                capture("loss-rejoin")
+            guest_pid = "105"
+            replacement = capture("loss-rejoin")
+            self.assertTrue(replacement["replacement_match_verified"])
+            self.assertTrue(replacement["preset_restored"])
+            self.assertEqual(replacement["host_payload_bytes"], 0)
             # A separate match with the same cached archive is interrupted by a guest crash.
             settings_path.write_text(json.dumps(temporary))
             host_log.write_text(offer + "Player red will be lead by human\n")
             guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
-            self.assertEqual(capture("crash-active")["guest_game_pid"], 102)
+            guest_pid = "106"
+            self.assertEqual(capture("crash-active")["guest_game_pid"], 106)
             settings_path.write_text(original)
-            guest_pid = "103"
+            guest_pid = "107"
             guest_log.write_text(guest_personal_log)
             receipt = workspace / "controlled-guest-crash.json"
             receipt.write_text(json.dumps({"guest_game_pid_before_force_stop": 999,
                                            "isolated_guest_force_stopped": True}))
             with self.assertRaisesRegex(ValueError, "missing controlled guest"):
                 capture("crash-restored")
-            receipt.write_text(json.dumps({"guest_game_pid_before_force_stop": 102,
+            receipt.write_text(json.dumps({"guest_game_pid_before_force_stop": 106,
                                            "isolated_guest_force_stopped": True}))
             restored = capture("crash-restored")
             self.assertTrue(restored["controlled_guest_crash_recovered"])
             self.assertFalse(restored["personal_relaunch_helper_observed"])
-            self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (102, 103))
+            self.assertEqual((restored["old_guest_game_pid"], restored["guest_game_pid"]), (106, 107))
         self.assertIn("cache/VCMI_Client_log.txt", pulled)
         allowed_paths = ("config/", "Mods/", "lan-mod-archives/", "cache/")
         if native:
