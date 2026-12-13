@@ -1370,6 +1370,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             remaining -= chunk
         pulled = []
         guest_pid = "101"
+        native_log_unavailable = set()
+        native_logs = {
+            "host-device": "12-13 08:00:00.000 202 203 I VCMILanActivity: Game activity resumed\n",
+            "guest-device": "12-13 08:00:00.000 101 103 I VCMILanActivity: Game activity paused\n",
+        }
         apk_digest = {"host-device": "a" * 64, "guest-device": "a" * 64}
         helper_log = ""
         network_log = ""
@@ -1391,8 +1396,14 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 pulled.append(path)
                 shutil.copyfile(source / path, args[2])
             elif args == ["shell", "pidof", "is.xyz.vcmi.lanacceptance"]:
-                self.assertEqual(command[2], "guest-device")
-                output = guest_pid + "\n"
+                output = (guest_pid if command[2] == "guest-device" else "202") + "\n"
+            elif args[:2] == ["logcat", "-d"] and "VCMILanActivity:I" in args:
+                pid = guest_pid if command[2] == "guest-device" else "202"
+                self.assertEqual(args, ["logcat", "-d", "--pid=" + pid, "-v", "threadtime",
+                                        "-s", "VCMILanActivity:I", "VCMI-network:W"])
+                if command[2] in native_log_unavailable:
+                    raise subprocess.CalledProcessError(1, command)
+                output = native_logs[command[2]]
             elif args == ["logcat", "-d", "-s", "VCMILanRelaunch:I"]:
                 self.assertEqual(command[2], "guest-device")
                 output = helper_log
@@ -1474,11 +1485,28 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertEqual(failure["status"], "NOT_PASS")
             self.assertIn("received but not accepted", failure["reason"])
             self.assertFalse((failed / "evidence.json").exists())
-            # A second failed attempt must not replace the first diagnostic pair.
+            self.assertEqual(failure["native_diagnostics"], {
+                "host": {"pid": 202, "log": "host-native.log"},
+                "guest": {"pid": 101, "log": "guest-native.log"},
+            })
+            for role in ("host", "guest"):
+                self.assertEqual((failed / (role + "-native.log")).read_text(),
+                                 native_logs[role + "-device"])
+            # A second failed attempt must not replace the first diagnostic pair,
+            # even if ADB cannot retrieve one device's native logs.
+            native_log_unavailable.add("host-device")
             guest_log.write_text(guest_host_loads + "Player blue will be lead by human\n")
             with self.assertRaisesRegex(ValueError, "guest has not accepted.*not received"):
                 capture("first-turn")
-            self.assertEqual(len(list(workspace.glob("first-turn-failed-*"))), 2)
+            native_log_unavailable.clear()
+            failures = set(workspace.glob("first-turn-failed-*"))
+            self.assertEqual(len(failures), 2)
+            second, = failures - {failed}
+            second_failure = json.loads((second / "failure.json").read_text())
+            self.assertEqual(second_failure["status"], "NOT_PASS")
+            self.assertIn("error", second_failure["native_diagnostics"]["host"])
+            self.assertFalse((second / "host-native.log").exists())
+            self.assertEqual((second / "guest-native.log").read_text(), native_logs["guest-device"])
             self.assertEqual((failed / "guest.log").read_text(),
                              guest_host_loads + "Player blue will be lead by human\n"
                              "Human turn received for player blue\n")

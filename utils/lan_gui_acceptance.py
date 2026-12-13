@@ -1772,9 +1772,34 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     failed = Path(tempfile.mkdtemp(prefix=phase + "-failed-", dir=workspace))
                     for role in ("host", "guest"):
                         shutil.copyfile(stage / (role + ".log"), failed / (role + ".log"))
+                    # Keep process-scoped Android lifecycle/network evidence with
+                    # the game logs. A paused SDL Activity and a live network
+                    # timeout must be distinguishable when a remote turn stalls.
+                    diagnostics = {}
+                    for serial, role in ((host_serial, "host"), (guest_serial, "guest")):
+                        detail = {}
+                        diagnostics[role] = detail
+                        try:
+                            pid = (str(guest_pid) if role == "guest" else
+                                   adb(serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip())
+                            if not re.fullmatch(r"[1-9][0-9]*", pid):
+                                raise ValueError("expected one running Android game process")
+                            detail["pid"] = int(pid)
+                            native_log = adb(serial, "logcat", "-d", "--pid=" + pid,
+                                             "-v", "threadtime", "-s",
+                                             "VCMILanActivity:I", "VCMI-network:W")
+                            filename = role + "-native.log"
+                            (failed / filename).write_text(native_log, encoding="utf-8")
+                            detail["log"] = filename
+                        except (OSError, ValueError, subprocess.CalledProcessError,
+                                subprocess.TimeoutExpired) as error:
+                            # Diagnostics are best effort; never mask the original
+                            # match failure or discard the other device's logs.
+                            detail["error"] = str(error)
                     (failed / "failure.json").write_text(json.dumps({
                         "phase": phase, "status": "NOT_PASS", "reason": reason,
                         "guest_game_pid_before_capture": guest_pid,
+                        "native_diagnostics": diagnostics,
                     }, indent=2) + "\n", encoding="utf-8")
                     raise ValueError(f"{reason}; diagnostic logs retained at {failed}")
 
