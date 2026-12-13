@@ -43,6 +43,22 @@ inline std::string replyForProbe(std::string_view probe, std::uint16_t port)
 	return reply;
 }
 
+inline std::optional<std::uint16_t> parsePort(std::string_view portText)
+{
+	if(portText.empty())
+		return std::nullopt;
+	std::uint32_t port = 0;
+	const auto [last, error] = std::from_chars(portText.data(), portText.data() + portText.size(), port);
+	if(error != std::errc{} || last != portText.data() + portText.size() || port == 0 || port > 65535)
+		return std::nullopt;
+	return static_cast<std::uint16_t>(port);
+}
+
+inline bool isValidRemoteHostText(std::string_view host)
+{
+	return !host.empty() && host.find_first_of(" \t\r\n") == std::string_view::npos;
+}
+
 inline std::optional<Reply> parseReply(std::string_view message)
 {
 	if(!message.starts_with(replyPrefix))
@@ -50,15 +66,13 @@ inline std::optional<Reply> parseReply(std::string_view message)
 
 	message.remove_prefix(replyPrefix.size());
 	const auto suffixStart = message.find(';');
-	const auto portText = message.substr(0, suffixStart);
-	std::uint32_t port = 0;
-	const auto [last, error] = std::from_chars(portText.data(), portText.data() + portText.size(), port);
-	if(error != std::errc{} || last != portText.data() + portText.size() || port == 0 || port > 65535)
+	const auto port = parsePort(message.substr(0, suffixStart));
+	if(!port)
 		return std::nullopt;
 
 	// Unknown future capability suffixes still permit ordinary discovery.
 	const bool supportsModPreview = suffixStart != std::string_view::npos
 		&& message.substr(suffixStart) == previewSuffix;
-	return Reply{static_cast<std::uint16_t>(port), supportsModPreview};
+	return Reply{*port, supportsModPreview};
 }
 }

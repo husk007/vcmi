@@ -39,6 +39,7 @@
 #include "../lib/texts/TextOperations.h"
 #include "../lib/modding/CModHandler.h"
 #include "../lib/modding/ModDescription.h"
+#include "../lib/network/NetworkDiscoveryProtocol.h"
 #include "../lib/texts/CGeneralTextHandler.h"
 #include "../lib/texts/MetaString.h"
 #include "../lib/GameLibrary.h"
@@ -46,7 +47,6 @@
 #include "../lib/VCMIDirs.h"
 #include "LanRelaunchProcess.h"
 
-#include <charconv>
 #include <boost/dll/runtime_symbol_info.hpp>
 #include <boost/program_options.hpp>
 #include <vstd/StringUtils.h>
@@ -254,16 +254,13 @@ int main(int argc, char * argv[])
 			return 1;
 		}
 		lanPreviewHost = vm["lan-preview-host"].as<std::string>();
-		const auto portText = vm["lan-preview-port"].as<std::string>();
-		unsigned int port = 0;
-		const auto parsed = std::from_chars(portText.data(), portText.data() + portText.size(), port);
-		if(lanPreviewHost.empty() || lanPreviewHost.find_first_of(" \t\r\n") != std::string::npos
-			|| parsed.ec != std::errc{} || parsed.ptr != portText.data() + portText.size() || port == 0 || port > 65535)
+		const auto port = LanModDiscovery::parsePort(vm["lan-preview-port"].as<std::string>());
+		if(!LanModDiscovery::isValidRemoteHostText(lanPreviewHost) || !port)
 		{
 			std::cerr << "Invalid LAN preview host or port" << std::endl;
 			return 1;
 		}
-		lanPreviewPort = static_cast<ui16>(port);
+		lanPreviewPort = *port;
 	}
 
 	// Init old logging system and new (temporary) logging system

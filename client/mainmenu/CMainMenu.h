@@ -210,6 +210,7 @@ class CSimpleJoinScreen : public WindowBase
 	bool installedOnlyApproval = false;
 
 	void connectToServer();
+	void connectToEndpoint(const std::string & address, ui16 port);
 	void leaveScreen();
 	void onChange(const std::string & newText);
 	void startConnection(const std::string & addr = {}, ui16 port = 0);

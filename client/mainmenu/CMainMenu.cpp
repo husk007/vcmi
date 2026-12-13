@@ -857,7 +857,7 @@ CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16
 	{
 		inputAddress->setText(host ? GAME->server().getLocalHostname() : GAME->server().getRemoteHostname());
 		inputPort->setText(std::to_string(host ? GAME->server().getLocalPort() : GAME->server().getRemotePort()));
-		buttonOk->block(inputAddress->getText().empty() || inputPort->getText().empty());
+		onChange({});
 
 		buttonCancel = std::make_shared<CButton>(Point(142, 142), AnimationPath::builtin("MUBCANC.DEF"), LIBRARY->generaltexth->zelp[561], std::bind(&CSimpleJoinScreen::leaveScreen, this), EShortcut::GLOBAL_CANCEL);
 		statusBar = CGStatusBar::create(std::make_shared<CPicture>(background->getSurface(), Rect(7, 186, 218, 18), 7, 186));
@@ -865,15 +865,31 @@ CSimpleJoinScreen::CSimpleJoinScreen(bool host, const std::string & server, ui16
 
 	if(!server.empty())
 	{
-		inputAddress->setText(server);
-		inputPort->setText(std::to_string(port));
-		connectToServer();
+		if(inputAddress && inputPort)
+		{
+			inputAddress->setText(server);
+			inputPort->setText(std::to_string(port));
+			onChange({});
+		}
+		// Discovery, CLI and controlled relaunch supply the endpoint directly.
+		// The address widgets are not created with RoE data.
+		connectToEndpoint(server, port);
 	}
 }
 
 void CSimpleJoinScreen::connectToServer()
 {
-	if(GAME->server().getState() != EClientState::NONE)
+	if(!inputAddress || !inputPort)
+		return;
+	const auto port = LanModDiscovery::parsePort(inputPort->getText());
+	if(port)
+		connectToEndpoint(inputAddress->getText(), *port);
+}
+
+void CSimpleJoinScreen::connectToEndpoint(const std::string & address, ui16 port)
+{
+	if(GAME->server().getState() != EClientState::NONE
+		|| !LanModDiscovery::isValidRemoteHostText(address) || port == 0)
 		return;
 	if(textTitle)
 		textTitle->setText(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnecting"));
@@ -881,7 +897,7 @@ void CSimpleJoinScreen::connectToServer()
 		buttonOk->block(true);
 	ENGINE->input().stopTextInput();
 
-	startConnection(inputAddress ? inputAddress->getText() : "", inputPort ? static_cast<ui16>(std::stoul(inputPort->getText())) : 0);
+	startConnection(address, port);
 }
 
 void CSimpleJoinScreen::leaveScreen()
@@ -915,7 +931,8 @@ void CSimpleJoinScreen::onChange(const std::string & newText)
 {
 	if(buttonOk)
 		buttonOk->block(GAME->server().getState() != EClientState::NONE
-			|| inputAddress->getText().empty() || inputPort->getText().empty());
+			|| !LanModDiscovery::isValidRemoteHostText(inputAddress->getText())
+			|| !LanModDiscovery::parsePort(inputPort->getText()));
 }
 
 void CSimpleJoinScreen::startConnection(const std::string & addr, ui16 port)

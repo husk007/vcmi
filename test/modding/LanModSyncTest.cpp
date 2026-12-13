@@ -2080,6 +2080,24 @@ TEST(LanModSyncTest, LanDiscoveryRejectsMalformedPortWithoutDroppingLegacyCapabi
 	EXPECT_TRUE(LanModDiscovery::replyForProbe(LanModDiscovery::previewProbe, 0).empty());
 }
 
+TEST(LanModSyncTest, DirectLanPreviewUsesSameEndpointValidationAsDiscovery)
+{
+	for(const auto & invalid : {"", "0", "65536", "99999999999999999999", "-1", "+3030", "3030oops", " 3030", "3030 ", "3030;lanModSync=preview"})
+		EXPECT_FALSE(LanModDiscovery::parsePort(invalid).has_value()) << invalid;
+	for(const auto & portText : {"1", "3030", "65535"})
+	{
+		const auto direct = LanModDiscovery::parsePort(portText);
+		const auto discovery = LanModDiscovery::parseReply(std::string("VCMI_SERVER:") + portText);
+		ASSERT_TRUE(direct);
+		ASSERT_TRUE(discovery);
+		EXPECT_EQ(*direct, discovery->port);
+	}
+	for(const auto & invalid : {"", " ", "127.0.0.1 ", "host\n", "my host"})
+		EXPECT_FALSE(LanModDiscovery::isValidRemoteHostText(invalid)) << invalid;
+	EXPECT_TRUE(LanModDiscovery::isValidRemoteHostText("127.0.0.1"));
+	EXPECT_TRUE(LanModDiscovery::isValidRemoteHostText("host.local"));
+}
+
 TEST(LanModSyncTest, GameplayChecksumIgnoresTranslationsButDetectsChangedDefinitions)
 {
 	JsonNode content;
