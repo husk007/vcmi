@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint d1302eff98bdd86787a6ff7fac650b333bcd1a1f: validate the production discovery-session lifetime fix and ReopeningDiscoveryReleasesOldGuestAndFindsCurrentHost in real vcmitest. Previous direct endpoint checkpoint #49095328382 completed successfully (121/121 LAN); do not rerun full CTest or licensed GUI without owned assets.
+Checkpoint f2edf5b1a1b390aee1a8caed4797b7dd5cd25f4d: validate live LAN host expiry/reappearance and row reuse, including DiscoveryExpiresBusyHostAndRediscoversItWithoutReopening in real vcmitest. Previous discovery-session checkpoint #49106160242 completed successfully (122/122 LAN, 2/2 map, 3/3 additional scenarios, repeat-session and transfer telemetry passed). Licensed GUI remains opt-in.
