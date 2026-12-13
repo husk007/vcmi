@@ -6954,7 +6954,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		EXPECT_EQ(afterPreflight.getAllPresets(), personalPresets);
 		EXPECT_EQ(afterPreflight.getActiveMods(), personalMods);
 	}
-	const LanRejoinTarget savedHost{hostAddress, static_cast<std::uint16_t>(port),
+	// Carry the actual UDP-selected endpoint through durable preparation and
+	// the subsequent live TCP registration, just as the graphical guest does.
+	const LanRejoinTarget savedHost{discoveredHost->address, discoveredHost->port,
 		true, {"LAN integration guest"}, false,
 		ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives)};
 	std::optional<std::uint64_t> installedJoinPayload;
@@ -7631,6 +7633,31 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			EXPECT_FALSE(pendingPreview.disconnected);
 			EXPECT_FALSE(pendingArchive.disconnected);
 
+			// Keep a real discovery guest open across the host's retry and game
+			// startup. A failed initialization must still leave a discoverable
+			// lobby, whereas entering gameplay must retire the advertised room.
+			NetworkContext playingDiscoveryContext;
+			bool lobbyDiscovered = false;
+			bool lobbyExpired = false;
+			auto playingDiscovery = std::make_shared<ServerDiscovery>(playingDiscoveryContext,
+				[&](const DiscoveredServer & entry)
+				{
+					if(entry.address != discoveredHost->address || entry.port != discoveredHost->port)
+						return;
+					lobbyDiscovered = entry.available;
+					if(!entry.available)
+						lobbyExpired = true;
+				}, discoveryProbeTarget);
+			const auto stopPlayingDiscovery = vstd::makeScopeGuard([&]()
+			{
+				playingDiscovery->abort();
+				playingDiscoveryContext.restart();
+				playingDiscoveryContext.poll();
+			});
+			playingDiscovery->start();
+			playingDiscoveryContext.run_for(std::chrono::seconds(2));
+			ASSERT_TRUE(lobbyDiscovered) << "Host disappeared from discovery after failed map initialization";
+
 			// A retry must send a fresh prepare and finish loading for every playing peer.
 			const auto hostPreparationsBeforeRetry = host.startPreparations;
 			const auto resumedPreparationsBeforeRetry = resumedConnection.startPreparations;
@@ -7644,7 +7671,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			while((!host.receivedInitializedStart || !resumedConnection.receivedInitializedStart
 				|| !playingConcurrentPlayer.receivedInitializedStart)
 				&& std::chrono::steady_clock::now() < startDeadline)
+			{
+				playingDiscoveryContext.restart();
+				playingDiscoveryContext.poll();
 				network->getContext().run_one_for(std::chrono::milliseconds(100));
+			}
 			EXPECT_TRUE(host.receivedInitializedStart) << "Production server did not initialize the LAN game";
 			EXPECT_TRUE(resumedConnection.receivedInitializedStart)
 				<< "Prepared LAN guest did not receive the initialized game state";
@@ -7702,7 +7733,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->getContext().run_for(std::chrono::milliseconds(100));
 				ASSERT_FALSE(resumedConnection.disconnected) << "Prepared guest disconnected during gameplay idle";
 				ASSERT_FALSE(playingConcurrentPlayer.disconnected) << "Second guest disconnected during gameplay idle";
+				playingDiscoveryContext.restart();
+				playingDiscoveryContext.poll();
 			}
+			ASSERT_TRUE(lobbyExpired) << "Open discovery list never retired the now-playing host";
+			ASSERT_FALSE(lobbyDiscovered) << "Playing host still appears as a joinable LAN lobby";
+			RecordProperty("liveDiscoveryRetiresPlayingHost", "passed");
+			playingDiscovery->abort();
+			playingDiscoveryContext.restart();
+			playingDiscoveryContext.poll();
 
 			// A live turn must accept an actual gameplay request, not just broadcast
 			// a turn-start packet. Prefer the relaunched guest when its turn is active.
