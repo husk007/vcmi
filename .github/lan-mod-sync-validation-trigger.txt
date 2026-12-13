@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint 7c1bcfc1b4a66af714314e476c12de5bc63dd456 plus subnet-broadcast discovery coverage: require actual discovered endpoint → fresh negotiation → TCP manifest in all four independent-server scenarios. First host uses directed subnet broadcast, remaining hosts use unicast on non-default ports. Previous #49117432914 passed 123/123 LAN. Licensed GUI remains opt-in.
+Checkpoint f9bc101802ae628edbdad74df41400fbbe5ef62b: validate discovered endpoint through durable installed-only rejoin and require liveDiscoveryRetiresPlayingHost in all four independent-server scenarios. Previous #49129847865 passed 123/123 LAN and subnet broadcast to live TCP manifest. Licensed GUI remains opt-in.

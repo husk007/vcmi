@@ -590,7 +590,7 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
-          for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest"):
+          for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest", "liveDiscoveryRetiresPlayingHost"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live discovery-to-manifest evidence: {name}")
@@ -629,7 +629,8 @@ jobs:
           import sys
           import xml.etree.ElementTree as ET
           common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
-                    "discoveredEndpointLobbyManifest", "linuxRecoveredCacheJoinZeroPayload",
+                    "discoveredEndpointLobbyManifest", "liveDiscoveryRetiresPlayingHost",
+                     "linuxRecoveredCacheJoinZeroPayload",
                     "bothLanGuestsMovedHeroes")
           for path, required in (
               (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
