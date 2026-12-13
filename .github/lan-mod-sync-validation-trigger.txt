@@ -1,1 +1,2 @@
-Linux checkpoint fixing CI #49037320344 on c18740986092e3093c80ebe0bc29fd10feb3b3f3: use request-ID keyed move acknowledgements for both guest and host in the complete replacement LAN match; preserve zero-payload and authoritative outcome assertions.
+Full-CTest: yes
+Release regression checkpoint for 0c902704edf89526e737c16d04a80b9ae8d1ea00: 124 commits after the last full CTest pass at 01e36cfe347c8de7ace4684e648f712af895b534 (CI #48063612231), including production client/server/mod resolver changes. Run the existing full Linux build, LAN suite and all registered CTest tests; do not request the licensed GUI runner without local owned assets.
