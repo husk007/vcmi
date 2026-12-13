@@ -9311,6 +9311,90 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				do { waited = ::waitpid(inputPid, &status, 0); } while(waited == -1 && errno == EINTR);
 				return waited == inputPid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 			};
+			// A full room still shows the read-only local activation plan. Enter
+			// refreshes the room, not the personal preset or the Join registration.
+			{
+				ASSERT_TRUE(AtomicModSettings::replace(directSettings, originalBytes));
+				PreviewGuest openRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(openRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_TRUE(openRoom.error.empty()) << openRoom.error;
+				const auto * open = dynamic_cast<LobbyModSyncPreview *>(openRoom.response.get());
+				ASSERT_NE(open, nullptr);
+				ASSERT_EQ(open->participantNames.size(), 1U);
+				ASSERT_GE(open->humanPlayerSlots, 3U);
+				ASSERT_TRUE(open->hasCapacityFor(1));
+				const auto capacity = open->humanPlayerSlots;
+				openRoom.connection->close();
+
+				JoinGuest holder;
+				holder.uuid = "00000000-0000-4000-8000-000000000201";
+				holder.playerName = "LAN installed-only capacity holder";
+				for(std::size_t seat = 2; seat < capacity; ++seat)
+					holder.additionalPlayerNames.push_back("LAN installed-only seat " + std::to_string(seat));
+				const auto releaseHolder = vstd::makeScopeGuard([&]()
+				{
+					if(holder.connection && !holder.disconnected)
+					{
+						holder.connection->close();
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(500));
+					}
+				});
+				network->getContext().restart();
+				network->connectToRemote(holder, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(holder.joined) << holder.error;
+
+				ASSERT_TRUE(launchDirect(hostAddress, portText));
+				const std::string fullPlanMarker = "LAN mod preview full; installed mods ready when seats are available";
+				ASSERT_TRUE(waitForMarker(fullPlanMarker, 0));
+				const auto beforeRefresh = readDirectLog().size();
+				ASSERT_TRUE(sendEnter());
+				ASSERT_TRUE(waitForMarker(fullPlanMarker, beforeRefresh));
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+				ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(directSettings)));
+				holder.connection->close();
+
+				bool reopened = false;
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while(!reopened && std::chrono::steady_clock::now() < deadline)
+				{
+					PreviewGuest preview(true);
+					network->getContext().restart();
+					network->connectToRemote(preview, hostAddress, static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(preview.error.empty()) << preview.error;
+					const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+					ASSERT_NE(room, nullptr);
+					reopened = room->participantNames.size() == 1 && room->hasCapacityFor(1);
+					preview.connection->close();
+				}
+				ASSERT_TRUE(reopened);
+				const auto beforeOpen = readDirectLog().size();
+				ASSERT_TRUE(sendEnter());
+				ASSERT_TRUE(waitForMarker("LAN mod preview ready with installed mods only", beforeOpen));
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+				ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+				ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(directSettings)));
+				{
+					std::ifstream input(directSettings, std::ios::binary);
+					const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+					ASSERT_FALSE(bytes.empty());
+					const JsonNode state(bytes.data(), bytes.size(), "Full installed-only LAN preview");
+					ASSERT_TRUE(state["lanSession"].isNull());
+					ASSERT_EQ(state["activePreset"].String(), original["activePreset"].String());
+					ASSERT_EQ(state["presets"].toCompactString(), original["presets"].toCompactString());
+				}
+				ASSERT_EQ(::kill(directPid, SIGKILL), 0);
+				int status = 0;
+				while(::waitpid(directPid, &status, 0) == -1 && errno == EINTR) {}
+				directPid = -1;
+				fs::remove(directLogs / "VCMI_Client_log.txt");
+				ASSERT_TRUE(AtomicModSettings::replace(directSettings, directOriginal.toCompactString()));
+				RecordProperty("guiFullRoomInstalledOnlyPlanRefresh", "passed");
+			}
 			// A same-version private mod that is disabled must be rejected in the
 			// first preview, not after changing presets and restarting the client.
 			if(std::string(requiredMod) == "lan-ci-fixture")

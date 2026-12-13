@@ -158,6 +158,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	const auto installedMods = lanPreview ? LIBRARY->modh->getAllMods() : std::vector<TModID>{};
 	bool completeHostOffer = false;
 	bool installedOnlyResolutionFailed = false;
+	bool installedOnlyPlanAvailable = false;
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
 	const auto roomError = getJoinRoomErrorMessage(roomDescription, {});
 	bool canPrepareArchives = roomError.empty();
@@ -172,10 +173,11 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	}
 	if(lanPreview)
 	{
-		if(roomError.empty() && localPlan && localPlan->requiresChanges())
+		if(canPrepareArchives && localPlan && localPlan->requiresChanges())
 		{
-			installedOnlyLanJoinAllowed = LIBRARY->modh->canPrepareInstalledOnlyLanSession(*localPlan, roomDescription.modList);
-			installedOnlyResolutionFailed = !installedOnlyLanJoinAllowed;
+			installedOnlyPlanAvailable = LIBRARY->modh->canPrepareInstalledOnlyLanSession(*localPlan, roomDescription.modList);
+			installedOnlyLanJoinAllowed = roomError.empty() && installedOnlyPlanAvailable;
+			installedOnlyResolutionFailed = roomError.empty() && !installedOnlyPlanAvailable;
 		}
 		if(canPrepareArchives && onDownloadCallback)
 			completeHostOffer = ModVerificationInfo::canPrepareMissingHostArchives(
@@ -194,7 +196,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			const auto archiveState = found == archiveAvailability.end()
 				? LanArchivePreviewState::UNAVAILABLE : found->second;
 			const bool privateConflict = ModVerificationInfo::hasPrivateLanModConflict(modEntry.first, modEntry.second, installedMods);
-			switch(ModVerificationInfo::getLanPreviewAction(modEntry.second, archiveState, completeHostOffer, installedOnlyLanJoinAllowed, privateConflict))
+			switch(ModVerificationInfo::getLanPreviewAction(modEntry.second, archiveState, completeHostOffer, installedOnlyPlanAvailable, privateConflict))
 			{
 				case LanModPreviewAction::ENABLE:
 					modInfo.lanActionTextId = "vcmi.lobby.preview.lanActionEnable";
@@ -447,6 +449,8 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 	else if(cachedLanJoinPrepared)
 		logGlobal->info(cachedLanJoinAllowed ? "LAN mod preview ready with approved cached archives"
 			: "LAN mod preview full; awaiting refresh with approved cached archives");
+	else if(installedOnlyPlanAvailable && roomDescription.statusID == "full")
+		logGlobal->info("LAN mod preview full; installed mods ready when seats are available");
 	else if(buttonRefresh && !directJoinAllowed)
 		logGlobal->info("LAN mod preview awaiting refresh");
 	else if(lanPreview && directJoinAllowed)
