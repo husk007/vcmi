@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint 0e95bc767f99a0774c55dc1568aea9cf3d074135: validate production direct LAN preview/relaunch endpoint handling and shared endpoint regression in real vcmitest. Existing legacy discovery must remain compatible. Full CTest already passed on f7c95aa; do not request the licensed GUI runner without locally owned assets.
+Checkpoint d1302eff98bdd86787a6ff7fac650b333bcd1a1f: validate the production discovery-session lifetime fix and ReopeningDiscoveryReleasesOldGuestAndFindsCurrentHost in real vcmitest. Previous direct endpoint checkpoint #49095328382 completed successfully (121/121 LAN); do not rerun full CTest or licensed GUI without owned assets.
