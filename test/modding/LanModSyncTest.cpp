@@ -7353,7 +7353,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				// A guest with an approved, unchanged mod offer can still lose the
 				// last seat before registration. The negotiated UUID must not bypass
 				// admission or leave a phantom player behind.
-				const auto beforeNegotiatedOverflow = hostPayloadBytes();
+				std::optional<std::uint64_t> beforeNegotiatedOverflow;
+				if(hostLog)
+					beforeNegotiatedOverflow = hostPayloadBytes();
 				const auto registrationsBeforeOverflow = host.observedGuestNames.size();
 				JoinGuest negotiatedOverflow;
 				negotiatedOverflow.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
@@ -7363,10 +7365,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				network->connectToRemote(negotiatedOverflow, hostAddress, static_cast<std::uint16_t>(port));
 				network->getContext().run_for(std::chrono::seconds(3));
 				ASSERT_NE(negotiatedOverflow.connection, nullptr);
-				EXPECT_FALSE(negotiatedOverflow.joined);
+				// A local cleanup must not masquerade as a host-side rejection.
+				const bool rejectedByHost = negotiatedOverflow.disconnected;
 				ASSERT_TRUE(closeAndDrain(negotiatedOverflow));
+				ASSERT_TRUE(rejectedByHost) << "Full host did not close the negotiated registration";
+				EXPECT_FALSE(negotiatedOverflow.joined);
+				EXPECT_FALSE(negotiatedOverflow.error.empty());
 				EXPECT_EQ(host.observedGuestNames.size(), registrationsBeforeOverflow);
-				EXPECT_EQ(hostPayloadBytes(), beforeNegotiatedOverflow);
+				if(beforeNegotiatedOverflow)
+					EXPECT_EQ(hostPayloadBytes(), *beforeNegotiatedOverflow);
 
 				PreviewGuest afterRejectedJoin(true);
 				network->getContext().restart();
@@ -7492,7 +7499,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				// offer or require another archive download.
 				const auto reopenedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives);
 				ASSERT_EQ(reopenedFingerprint, fullRoomFingerprint);
-				const auto beforeNegotiatedRetry = hostPayloadBytes();
+				std::optional<std::uint64_t> beforeNegotiatedRetry;
+				if(hostLog)
+					beforeNegotiatedRetry = hostPayloadBytes();
 				JoinGuest retryNegotiated;
 				retryNegotiated.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
 					+ reopenedFingerprint + ":" + rejectedNegotiatedUuid;
@@ -7514,12 +7523,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_EQ(negotiatedRoom->participantNames.size(), 3U);
 				EXPECT_EQ(std::count(negotiatedRoom->participantNames.begin(), negotiatedRoom->participantNames.end(),
 					rejectedNegotiatedName), 1);
-				EXPECT_EQ(hostPayloadBytes(), beforeNegotiatedRetry);
+				EXPECT_EQ(ModVerificationInfo::fingerprintLanHostOffer(negotiatedRoom->mods, negotiatedRoom->archives), fullRoomFingerprint);
+				EXPECT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedNegotiatedName), 1);
+				EXPECT_EQ(retryNegotiated.archiveChunk, nullptr);
+				if(beforeNegotiatedRetry)
+					EXPECT_EQ(hostPayloadBytes(), *beforeNegotiatedRetry);
 				ASSERT_TRUE(closeAndDrain(afterNegotiatedRetry));
 				ASSERT_TRUE(closeAndDrain(retryNegotiated));
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::seconds(2));
-				RecordProperty("negotiatedRegistrationRejectedThenZeroPayloadRetry", "passed");
+				// Only attest to zero payload when actual server telemetry was available.
+				if(beforeNegotiatedOverflow && beforeNegotiatedRetry)
+					RecordProperty("negotiatedRegistrationRejectedThenZeroPayloadRetry", "passed");
 
 				if(!cacheMatchRequested)
 				{

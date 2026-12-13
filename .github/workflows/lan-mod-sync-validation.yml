@@ -595,7 +595,7 @@ jobs:
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live discovery-to-manifest evidence: {name}")
               print(f"Live discovery-to-manifest: {name} passed")
-          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "liveInactiveFileBackedChecksumPreview", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "bothLanGuestsMovedHeroes", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
+          for name in ("withdrawnAndRepublishedHostShare", "liveCachedPrivateSubmodConflict", "staleLanOfferRegistration", "changedGameplayChecksumRegistrationRejected", "liveResolverRulesChecksumRegistrationRejected", "liveInactiveFileBackedChecksumPreview", "negotiatedArchiveOfferRegistration", "refreshedLanOfferRejoin", "installedOnlyLiveOfferChangedDuringRelaunch", "negotiatedAndLegacyCompleteMatch", "bothLanGuestsMovedHeroes", "installedOnlyMatchZeroPayload", "linuxRecoveredCacheJoinZeroPayload", "resumedLegacyPreviewRenegotiatedManifest", "legacyRegistrationRejectedThenPreview", "negotiatedRegistrationRejectedThenZeroPayloadRetry", "rejectedLegacyGuestReclaimedSeat", "linuxMixedInstalledCachedJoinZeroPayload"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
                   raise SystemExit(f"Missing live host offer registration evidence: {name}")
@@ -630,6 +630,7 @@ jobs:
           import xml.etree.ElementTree as ET
           common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
                     "discoveredEndpointLobbyManifest", "liveDiscoveryRetiresPlayingHost",
+                    "negotiatedRegistrationRejectedThenZeroPayloadRetry",
                      "linuxRecoveredCacheJoinZeroPayload",
                     "bothLanGuestsMovedHeroes")
           for path, required in (
