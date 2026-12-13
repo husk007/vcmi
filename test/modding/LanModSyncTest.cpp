@@ -5465,10 +5465,39 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		ASSERT_TRUE(directPreview) << "Production host did not advertise mod sync on its selected game port";
 	}
 
-	PreviewGuest optIn(port == 3030 ? negotiatedPreview : directPreview);
+	// Exercise the live discovery observer used by JoinScreen against the
+	// independent production host, not just a one-shot capability probe.
+	// The CI fixture has an explicit IPv4 endpoint (including a non-default
+	// game port when UDP 3030 is occupied), so use directed unicast discovery.
+	// A physical subnet broadcast still requires LAN acceptance.
+	NetworkContext discoveryContext;
+	using Udp = boost::asio::ip::udp;
+	Udp::resolver resolver(discoveryContext);
+	const auto discoveryEndpoints = resolver.resolve(Udp::v4(), hostAddress, std::to_string(port));
+	ASSERT_FALSE(discoveryEndpoints.empty());
+	const auto discoveryTarget = discoveryEndpoints.begin()->endpoint();
+	std::optional<DiscoveredServer> discoveredHost;
+	auto discovery = std::make_shared<ServerDiscovery>(discoveryContext,
+		[&](const DiscoveredServer & entry)
+		{
+			if(entry.available && entry.address == discoveryTarget.address().to_string()
+				&& entry.port == port && entry.lanModSyncPreview)
+				discoveredHost = entry;
+		}, discoveryTarget);
+	discovery->start();
+	discoveryContext.run_for(std::chrono::seconds(2));
+	discovery->abort();
+	discoveryContext.restart();
+	discoveryContext.poll();
+	ASSERT_TRUE(discoveredHost.has_value()) << "The live guest discovery list did not find the independent host";
+	// Match JoinScreen -> CSimpleJoinScreen: use the discovered endpoint and
+	// recheck the advisory capability immediately before the TCP preview.
+	const bool discoveredPreview = ServerDiscovery::probeHostPreview(discoveredHost->address, discoveredHost->port);
+	ASSERT_TRUE(discoveredPreview);
+	PreviewGuest optIn(discoveredPreview);
 
 	network->getContext().restart();
-	network->connectToRemote(optIn, hostAddress, static_cast<std::uint16_t>(port));
+	network->connectToRemote(optIn, discoveredHost->address, discoveredHost->port);
 	network->getContext().run_for(std::chrono::seconds(4));
 
 	ASSERT_TRUE(legacy.error.empty()) << legacy.error;
@@ -5499,6 +5528,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	EXPECT_TRUE(syncedMods->acceptingPlayers);
 	EXPECT_TRUE(host.observedGuestNames.empty()) << "Read-only legacy refresh registered a player";
 	RecordProperty("legacyPreviewRefreshNegotiatedManifest", "passed");
+	RecordProperty("discoveredEndpointLobbyManifest", "passed");
 	if(directPreview)
 		RecordProperty("directGamePortLobbyManifest", "passed");
 
