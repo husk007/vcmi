@@ -6240,6 +6240,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto nativeOriginBackup = isolated / "native-origin-backup.txt";
 			bool restoreNative = false;
 			bool createdNativeVariant = false;
+			std::optional<std::string> previousNativeDigest;
+			std::optional<std::string> previousNativeOffer;
 			const auto restoreNativePublication = vstd::makeScopeGuard([&]()
 			{
 				if(!restoreNative)
@@ -6308,6 +6310,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				oldMods.at(root).version = CModVersion::fromString("1.0");
 				const auto oldFingerprint = ModVerificationInfo::fingerprintHostArchiveRoot(oldMods, root);
 				ASSERT_NE(oldFingerprint, currentFingerprint);
+				// Simulate a returning guest with the previously approved native
+				// version, not an empty cache. The other root is already verified.
+				previousNativeDigest = *oldDigest;
+				auto oldArchives = syncedMods->archives;
+				oldArchives.at(root) = ModArchiveManifestEntry{*oldDigest, static_cast<std::int64_t>(fs::file_size(nativeBase))};
+				previousNativeOffer = ModVerificationInfo::fingerprintLanHostOffer(oldMods, oldArchives);
+				ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guestDataPaths.front(), root, *oldDigest, nativeBase));
+				ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(guestDataPaths.front(), root, *oldDigest));
+				ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(guestDataPaths.front(), *previousNativeOffer));
 				{
 					std::ofstream origin(nativeOrigin, std::ios::binary | std::ios::trunc);
 					origin << oldFingerprint << '\n' << *oldDigest << '\n';
@@ -6323,6 +6334,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_NE(variantLobby, nullptr);
 				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(variantLobby->mods, variantLobby->archives),
 					ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+				const auto currentOffer = ModVerificationInfo::fingerprintLanHostOffer(variantLobby->mods, variantLobby->archives);
+				ASSERT_NE(currentOffer, *previousNativeOffer);
+				EXPECT_FALSE(LanModArchiveCache::hasApprovedHostOffer(guestDataPaths.front(), currentOffer));
+				const ModListVerificationStatus returningGuest = {
+					{requiredMod, ModVerificationStatus::NOT_INSTALLED}, {root, ModVerificationStatus::NOT_INSTALLED}
+				};
+				const auto returningAvailability = ModVerificationInfo::inspectHostArchiveAvailability(
+					returningGuest, variantLobby->archives, guestDataPaths.front());
+				ASSERT_EQ(returningAvailability.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+				ASSERT_EQ(returningAvailability.at(root), LanArchivePreviewState::OFFERED_BY_HOST);
+				EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(returningAvailability, variantLobby->archives), nextArchive.bytes);
+				EXPECT_FALSE(LanModPackageStage::prepareCachedHostPlan(returningGuest, variantLobby->archives, {}, guestDataPaths.front()));
 				variantPreview.connection->close();
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(250));
@@ -6459,7 +6482,28 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 			RecordProperty("interruptedMultiRootRetry", "passed");
 			if(createdNativeVariant)
+			{
+				ASSERT_TRUE(previousNativeDigest);
+				ASSERT_TRUE(previousNativeOffer);
+				const auto & returningData = guestDataPaths.front();
+				ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(returningData, secondMod, *previousNativeDigest));
+				ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(returningData, secondMod, nextArchive.sha256));
+				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(returningData, *previousNativeOffer));
+				const auto currentOffer = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
+				ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(returningData, currentOffer));
+				auto currentStatuses = bothMissing;
+				if(secondSubmod)
+					currentStatuses.emplace(secondSubmod, ModVerificationStatus::NOT_INSTALLED);
+				const auto currentPlan = LanModPackageStage::prepareCachedHostPlan(currentStatuses,
+					syncedMods->archives, {}, returningData);
+				ASSERT_TRUE(currentPlan);
+				EXPECT_EQ(currentPlan->staged, bothExpected);
+				EXPECT_TRUE(currentPlan->plan.downloadOrUpdate.empty());
+				EXPECT_TRUE(currentPlan->plan.reuseCachedArchive.empty());
+				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(returningData, secondMod, *previousNativeDigest));
+				EXPECT_FALSE(fs::exists(returningData / "Mods" / secondMod));
 				RecordProperty("realNativeVariantTransferAndCacheReuse", "passed");
+			}
 
 			// CI uses disposable, explicitly generated mod shares. Refresh one ZIP
 			// while the production host stays online and verify that a new preview
