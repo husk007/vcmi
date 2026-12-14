@@ -2030,6 +2030,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
 			return false;
 		};
+		if(!onLobbyPreviewJoin)
+			return failPreparation();
 		if(canPreviewLocalPreparation)
 		{
 			const auto statuses = LIBRARY->modh->verifyLanModList(hostMods);
@@ -2075,8 +2077,6 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				return failPreparation();
 			}
 		}
-		if(!onLobbyPreviewJoin)
-			return failPreparation();
 		ENGINE->windows().popWindows(1);
 		pendingLanJoinFingerprint = selectedHost.approvedHostModsSha256;
 		onLobbyPreviewJoin();
@@ -2317,14 +2317,10 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			const bool unchangedHostMods = (!installedOnlyApproval && approvedHostModsSha256.empty())
 				|| (canPreviewLocalPreparation && ModVerificationInfo::matchesLanRejoinApproval(
 					hostMods, hostArchives, approvedHostModsSha256, installedOnlyApproval));
-			// A compatible preview is not proof that the final local join check succeeded.
-			const bool joinStarted = unchangedHostMods && (canPreviewLocalPreparation
-				? room->allowsDirectLanJoin() && performJoin(LanJoinPreparation::DIRECT, false)
-				: room->joinIfCompatible());
-			if(!joinStarted)
+			const auto rejectJoin = [this, hostMods, canPreviewLocalPreparation, unchangedHostMods, roomStatus = roomDescription.statusID]()
 			{
-				if(unchangedHostMods && canPreviewLocalPreparation && roomDescription.statusID != "open")
-					logNetwork->info("LAN automatic rejoin rejected: room status %s", roomDescription.statusID);
+				if(unchangedHostMods && canPreviewLocalPreparation && roomStatus != "open")
+					logNetwork->info("LAN automatic rejoin rejected: room status %s", roomStatus);
 				// An installed mod can have the correct version but different loaded
 				// gameplay settings. Report this separately from a changed host offer.
 				if(unchangedHostMods && canPreviewLocalPreparation)
@@ -2339,7 +2335,6 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 							logNetwork->warn("LAN rejoin rejected: gameplay content differs for mod %s", modId);
 					}
 				}
-				// The approved host may have changed while the client was restarting.
 				// Do not leave the temporary LAN preset active after a rejected rejoin.
 				try
 				{
@@ -2356,7 +2351,30 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				onLobbyPreviewJoin = {};
 				CInfoWindow::showInfoDialog(
 					LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRejoinRejected"), {});
+			};
+			if(!unchangedHostMods || !room->allowsDirectLanJoin())
+			{
+				rejectJoin();
+				return;
 			}
+			// Schedule registration like other confirmed LAN joins. A cancelled
+			// or replaced preview must not start another connection on the next frame.
+			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
+			ENGINE->dispatchMainThread([this, weakRoom, performJoin, rejectJoin, canPreviewLocalPreparation]()
+			{
+				auto openRoom = weakRoom.lock();
+				if(!openRoom || !ENGINE || !ENGINE->windows().isTopWindow(openRoom.get())
+					|| getState() != EClientState::NONE || networkConnection)
+					return;
+				assert(ENGINE->amIGuiThread());
+				if(ENGINE->amIGuiThread())
+					logNetwork->info("LAN automatic rejoin confirmed on GUI thread");
+				const bool joinStarted = openRoom->allowsDirectLanJoin() && (canPreviewLocalPreparation
+					? performJoin(LanJoinPreparation::DIRECT, false)
+					: openRoom->joinIfCompatible());
+				if(!joinStarted)
+					rejectJoin();
+			});
 		}
 	}
 }

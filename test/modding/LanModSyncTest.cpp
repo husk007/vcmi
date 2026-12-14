@@ -10720,6 +10720,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			RecordProperty("guiInstalledOnlyFreshPreview", "passed");
 			ASSERT_EQ(host.observedGuestNames.size(), installedRegistrationsBefore + 1);
 			ASSERT_EQ(host.observedGuestNames.back(), guiGuestName);
+			// The replacement client must finish automatic registration through the GUI event loop.
+			std::ifstream rejoinedLog(firstLogs / "VCMI_Client_log.txt");
+			const std::string rejoinedOutput((std::istreambuf_iterator<char>(rejoinedLog)), std::istreambuf_iterator<char>());
+			ASSERT_NE(rejoinedOutput.find("LAN automatic rejoin confirmed on GUI thread"), std::string::npos);
 			ASSERT_EQ(hostPayloadBytes(), installedPayloadBefore) << "Installed-only join transferred archive bytes";
 			ASSERT_FALSE(fs::exists(firstDataHome / "vcmi" / "lan-mod-archives"));
 			ASSERT_EQ(::kill(-guiGroup, 0), 0);
