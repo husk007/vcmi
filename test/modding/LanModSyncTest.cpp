@@ -7334,6 +7334,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const std::string rejectedNegotiatedUuid = "00000000-0000-4000-8000-000000000209";
 			const std::string rejectedNegotiatedName = "LAN negotiated overflow guest";
 			const auto fullRoomFingerprint = ModVerificationInfo::fingerprintLanHostOffer(occupied->mods, occupied->archives);
+			std::optional<std::uint64_t> beforeNegotiatedOverflow;
 			if(chosenMap->amountOfHumanControllablePlayers == 3)
 			{
 				// The preview is not the admission gate: race an ordinary, legacy-
@@ -7353,7 +7354,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				// A guest with an approved, unchanged mod offer can still lose the
 				// last seat before registration. The negotiated UUID must not bypass
 				// admission or leave a phantom player behind.
-				std::optional<std::uint64_t> beforeNegotiatedOverflow;
 				if(hostLog)
 					beforeNegotiatedOverflow = hostPayloadBytes();
 				const auto registrationsBeforeOverflow = host.observedGuestNames.size();

@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint ed6a7af176310e6fa8175f22e4e183ce1239d394: compile installed-only full-room preview and real GUI capacity-race continuation through explicit Join, zero payload and existing gameplay/rollback gate. Prior #49155255279 passed real Linux build and 123/123 LAN tests. Licensed GUI remains opt-in.
+Checkpoint: fix vcmitest compilation regression in 03afb0420ab00d9ea11d5dff2662310b6e15f6e2 (CI #49181436671). Preserve optional overflow telemetry across rejection and retry; revalidate real VCMI and all four Linux match scenarios. Licensed GUI remains opt-in.

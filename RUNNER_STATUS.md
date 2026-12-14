@@ -32,7 +32,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 4. M5: [Android CI #49084141174](https://github.com/husk007/vcmi/actions/runs/49084141174) on `01b8788`: new [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49084141174/artifacts/16664567273), v1/v2 verified, expires Dec 20. Physical GUI acceptance still requires owned Heroes III data.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
 6. M5 Android: historic two-phone stall on divergent `02f151b` remains unverified. [Tools #49089852575](https://github.com/husk007/vcmi/actions/runs/49089852575) passed; [updated kit](https://github.com/husk007/vcmi/actions/runs/49089852575/artifacts/16665782881) includes both-device failure logs.
-7. M1/M2/M4: [#49169098806](https://github.com/husk007/vcmi/actions/runs/49169098806) on `104f99e`: full Linux build, 123/123 LAN, 2/2 map, 3/3 additional matches; GUI skipped. Full-room installed-only UI built. Negotiated overflow retry requires host-side disconnect, unchanged offer and real zero-payload telemetry in all four CI match scenarios. CODE_ONLY; no LAN_PASS. [Linux kit](https://github.com/husk007/vcmi/actions/runs/49169098806/artifacts/16702201290), expires Dec 20.
+7. M1/M2/M4: [#49169098806](https://github.com/husk007/vcmi/actions/runs/49169098806) on `104f99e`: full build, 123/123 LAN, 2/2 map, 3/3 additional matches; GUI skipped. Negotiated overflow retry: [#49181436671](https://github.com/husk007/vcmi/actions/runs/49181436671) failed vcmitest compilation (telemetry variable scope); scope fixed without weakening the two zero-payload checks. Revalidation pending, CODE_ONLY; no LAN_PASS. [Linux kit](https://github.com/husk007/vcmi/actions/runs/49169098806/artifacts/16702201290), expires Dec 20.
 
 ## Evidence/reporting discipline
 
@@ -40,5 +40,5 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 - `BUILD_PASS`: full project compiled in a named environment, with commit and run URL.
 - `TEST_PASS`: committed `LanModSyncTest.*` executed under actual `vcmitest`.
 - `LAN_PASS`: actual two-client join/play/restore verified with proof.
-- No empty status-only commits. Do not mark M0–M5 or related L0–L4 checkboxes as complete without the matching evidence.
+- No status-only commits or unchecked evidence claims.
 
