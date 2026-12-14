@@ -32,7 +32,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 4. M5: [Android CI #49084141174](https://github.com/husk007/vcmi/actions/runs/49084141174) on `01b8788`: new [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49084141174/artifacts/16664567273), v1/v2 verified, expires Dec 20. Physical GUI acceptance still requires owned Heroes III data.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
 6. M5 Android: historic two-phone stall on divergent `02f151b` remains unverified. [Tools #49089852575](https://github.com/husk007/vcmi/actions/runs/49089852575) passed; [updated kit](https://github.com/husk007/vcmi/actions/runs/49089852575/artifacts/16665782881) includes both-device failure logs.
-7. M1/M2/M4: [#49201813022](https://github.com/husk007/vcmi/actions/runs/49201813022) on `729beee`: full Linux build, 123/123 LAN, 2/2 map, 3/3 additional matches; GUI skipped. `fd55d5b` locks manual actions during approved rejoin. Both successful registration and rejected-preview recovery now use the same guarded GUI callback; GUI fixture requires rejection before personal restart. New checkpoint CODE_ONLY; no LAN_PASS.
+7. M1/M2/M4: [#49215103630](https://github.com/husk007/vcmi/actions/runs/49215103630) on `37a0bbd`: full Linux build, 123/123 LAN, 2/2 map, 3/3 additional matches; licensed GUI skipped. `e6341c3` restores personal resources after refused relaunch TCP. New GUI acceptance requires refusal rollback and explicit zero-payload join on the same recovered profile. Checkpoint requested; no LAN_PASS.
 
 ## Evidence/reporting discipline
 

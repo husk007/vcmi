@@ -8970,6 +8970,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
 		bool cancelledInstalledProfile = false;
 		bool recoveredFullRoomProfile = false;
+		bool recoveredRefusedProfile = false;
 		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT, FULL_ROOM, CONNECTION_REFUSED };
 		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT, PreviewFailure::FULL_ROOM, PreviewFailure::CONNECTION_REFUSED})
 		{
@@ -9297,6 +9298,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(seatsReleased);
 				recoveredFullRoomProfile = reuseInstalledProfile;
 			}
+			if(connectionRefused)
+				recoveredRefusedProfile = reuseInstalledProfile;
 			RecordProperty(connectionRefused ? "guiRefusedPreviewPersonalReload" : silentPreview ? "guiSilentPreviewPersonalReload"
 				: (cancelPreview ? "guiCancelledPreviewPersonalReload"
 					: (changedContent ? "guiChangedGameplayContentPersonalReload"
@@ -10775,6 +10778,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					ASSERT_TRUE(cancelledInstalledProfile) << "The explicit Join must reuse the recovered cancelled guest profile";
 				ASSERT_TRUE(recoveredFullRoomProfile) << "The explicit Join must reuse the profile restored after a full-room automatic rejoin rejection";
 				RecordProperty("guiFullRoomRecoveredProfileExplicitJoin", "passed");
+				ASSERT_TRUE(recoveredRefusedProfile) << "The explicit Join must reuse the profile restored after TCP refusal";
+				RecordProperty("guiRefusedProfileExplicitJoin", "passed");
 				RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
 			}
 		}

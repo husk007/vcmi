@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: fd55d5b9f3b6d905debc5507da42037714baf4b8 plus GUI-thread rejection and recovery for approved LAN relaunch. Validate exclusive preview, actual VCMI Linux compile and LanModSyncTest.*. Licensed GUI remains opt-in.
+Checkpoint: e6341c3c26cb3fd46837fcd67e58fa413e109107 plus required same-profile recovery and explicit join after TCP refusal. Validate actual VCMI Linux compile and LanModSyncTest.*. Licensed GUI remains opt-in.

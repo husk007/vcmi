@@ -231,6 +231,8 @@ REQUIRED_GUI_MATCH_PROPERTIES = frozenset({
     "guiInactiveContentMismatchBeforeRelaunch",
     "guiFullRoomRejoinPersonalReload",
     "guiFullRoomRecoveredProfileExplicitJoin",
+    "guiRefusedPreviewPersonalReload",
+    "guiRefusedProfileExplicitJoin",
     "guiApprovedCachedFreshPreview",
     "guiInstalledOnlyArchiveWithdrawalZeroPayload",
     "guiRejectedOfferThenExplicitJoin",
@@ -255,6 +257,7 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                                  "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
                                  "guiFullRoomInstalledOnlyPlanRefresh", "guiInstalledOnlyCapacityRaceExplicitJoin",
                                  "guiFullRoomRecoveredProfileExplicitJoin",
+                                 "guiRefusedPreviewPersonalReload", "guiRefusedProfileExplicitJoin",
                                  "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"}
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",

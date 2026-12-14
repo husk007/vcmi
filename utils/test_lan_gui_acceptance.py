@@ -272,7 +272,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         write_report(required - {"guiStaleArchiveConsentRefresh"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiStaleArchiveConsentRefresh"})
         for marker in ("guiFullRoomRejoinPersonalReload", "guiFullRoomInstalledOnlyPlanRefresh",
-                       "guiInstalledOnlyCapacityRaceExplicitJoin", "guiFullRoomRecoveredProfileExplicitJoin"):
+                       "guiInstalledOnlyCapacityRaceExplicitJoin", "guiFullRoomRecoveredProfileExplicitJoin",
+                       "guiRefusedPreviewPersonalReload", "guiRefusedProfileExplicitJoin"):
             write_report(required - {marker})
             self.assertEqual(missing_gui_match_evidence(report), {marker})
             self.assertNotIn(marker, FRESH_GUI_MATCH_PROPERTIES)
@@ -292,6 +293,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
                           "guiFullRoomInstalledOnlyPlanRefresh", "guiInstalledOnlyCapacityRaceExplicitJoin",
                           "guiFullRoomRecoveredProfileExplicitJoin",
+                          "guiRefusedPreviewPersonalReload", "guiRefusedProfileExplicitJoin",
                           "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
