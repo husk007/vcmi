@@ -5935,6 +5935,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	const bool cacheMatchRequested = std::getenv("VCMI_LAN_TEST_CACHE_MATCH") != nullptr;
 	const bool mixedMatchRequested = cacheMatchRequested && std::getenv("VCMI_LAN_TEST_MIXED_MATCH") != nullptr;
 	const bool interruptActiveMatch = std::getenv("VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH") != nullptr;
+	const bool silentActiveMatch = std::getenv("VCMI_LAN_TEST_SILENT_ACTIVE_MATCH") != nullptr;
+	ASSERT_TRUE(!silentActiveMatch || interruptActiveMatch);
+#if !defined(__linux__) || defined(VCMI_MOBILE)
+	ASSERT_FALSE(silentActiveMatch) << "Silent active-match fixture requires a disposable Linux host";
+#endif
 	if(interruptActiveMatch)
 	{
 #if defined(__linux__) && !defined(VCMI_MOBILE)
@@ -8323,14 +8328,42 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(resumedConnection.disconnected);
 				const auto pid = static_cast<pid_t>(std::stol(fixtureHostPid));
 				ASSERT_GT(pid, 1);
-				ASSERT_EQ(::kill(pid, SIGKILL), 0);
+				bool stoppedHost = false;
+				const auto terminateStoppedHost = vstd::makeScopeGuard([&]()
+				{
+					if(stoppedHost)
+						::kill(pid, SIGKILL);
+				});
+				if(silentActiveMatch)
+				{
+					// Keep the real server and its sockets alive while the application
+					// stops answering. This exercises the receive watchdog, not EOF.
+					// Shorten the production three-minute deadline for the fixture;
+					// the real ten-second heartbeat scheduling remains unchanged.
+					playingConcurrentPlayer.connection->setReceiveTimeout(std::chrono::seconds(12));
+					resumedConnection.connection->setReceiveTimeout(std::chrono::seconds(12));
+					ASSERT_EQ(::kill(pid, SIGSTOP), 0);
+					stoppedHost = true;
+				}
+				else
+					ASSERT_EQ(::kill(pid, SIGKILL), 0);
 				network->getContext().restart();
-				const auto lossDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+				const auto lossDeadline = std::chrono::steady_clock::now()
+					+ std::chrono::seconds(silentActiveMatch ? 35 : 15);
 				while((!playingConcurrentPlayer.disconnected || !resumedConnection.disconnected)
 					&& std::chrono::steady_clock::now() < lossDeadline)
 					network->getContext().run_one_for(std::chrono::milliseconds(50));
 				ASSERT_TRUE(playingConcurrentPlayer.disconnected) << "Cache-backed guest missed real host transport loss";
 				ASSERT_TRUE(resumedConnection.disconnected) << "Installed-only guest missed real host transport loss";
+				if(silentActiveMatch)
+				{
+					// Both callbacks must precede termination. Only then allow
+					// the CI driver to launch the replacement host.
+					ASSERT_EQ(::kill(pid, 0), 0);
+					ASSERT_EQ(::kill(pid, SIGKILL), 0);
+					stoppedHost = false;
+					RecordProperty("linuxSilentActiveHostWatchdogBothGuests", "passed");
+				}
 				lostHostAfterMatch = true;
 			}
 #elif defined(_WIN32) && !defined(VCMI_MOBILE)
@@ -8680,6 +8713,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					RecordProperty("linuxHostLossReplacementDesktopProfileRecovered", "passed");
 					RecordProperty("linuxHostLossReplacementGameplayZeroPayload", "passed");
 					RecordProperty("linuxHostLossReplacementCompleteMatch", "passed");
+					if(silentActiveMatch)
+						RecordProperty("linuxSilentActiveHostReplacementZeroPayload", "passed");
 				}
 #endif
 				if(!HasFailure())

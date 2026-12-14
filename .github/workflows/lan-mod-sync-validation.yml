@@ -477,17 +477,20 @@ jobs:
           unset VCMI_LAN_TEST_SHARE_REFRESH
           export VCMI_LAN_TEST_CACHE_MATCH=1
           port=3031
-          # Preserve both complete matches; a third disposable server is killed
-          # during an active turn with the mixed installed/cached profile.
-          for match_kind in cache mixed interrupted; do
-            unset VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH
+          # Preserve complete matches and abrupt host-loss coverage. Also test
+          # a live but silent server during an active turn before replacing it.
+          for match_kind in cache mixed interrupted silent; do
+            unset VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH VCMI_LAN_TEST_SILENT_ACTIVE_MATCH
             if [ "$match_kind" = cache ]; then
               unset VCMI_LAN_TEST_MIXED_MATCH
             else
               export VCMI_LAN_TEST_MIXED_MATCH=1
             fi
-            if [ "$match_kind" = interrupted ]; then
+            if [ "$match_kind" = interrupted ] || [ "$match_kind" = silent ]; then
               export VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH=1
+            fi
+            if [ "$match_kind" = silent ]; then
+              export VCMI_LAN_TEST_SILENT_ACTIVE_MATCH=1
             fi
             match_prefix="$RUNNER_TEMP/lan-$match_kind-match"
             sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
@@ -513,8 +516,11 @@ jobs:
             )
             test "${#match_server_pids[@]}" -eq 1
             export VCMI_LAN_TEST_CACHE_MATCH_HOST_PID="${match_server_pids[0]}"
-            if [ "$match_kind" = interrupted ]; then
+            if [ "$match_kind" = interrupted ] || [ "$match_kind" = silent ]; then
               replacement_prefix="$RUNNER_TEMP/lan-replacement-match"
+              if [ "$match_kind" = silent ]; then
+                replacement_prefix="$RUNNER_TEMP/lan-silent-replacement-match"
+              fi
               replacement_port=$((port + 1))
               export VCMI_LAN_TEST_REPLACEMENT_PORT="$replacement_port"
               export VCMI_LAN_TEST_REPLACEMENT_READY="$replacement_prefix-ready"
@@ -544,12 +550,14 @@ jobs:
               ./vcmitest --gtest_filter='LanModSyncTest.RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview' --gtest_color=no \
                 --gtest_output="xml:$match_prefix-tests.xml" || {
               tail -n 120 "$match_prefix-host.log"
-              if [ "$match_kind" = interrupted ]; then tail -n 120 "$replacement_prefix-host.log"; fi
+              if [ "$match_kind" = interrupted ] || [ "$match_kind" = silent ]; then
+                tail -n 120 "$replacement_prefix-host.log" || true
+              fi
               exit 1
             }
             wait "$host_pid" 2>/dev/null || true
             host_pid=
-            if [ "$match_kind" = interrupted ]; then
+            if [ "$match_kind" = interrupted ] || [ "$match_kind" = silent ]; then
               # Only the replacement server and discovery reservation can remain.
               for pid in $(sudo ip netns pids "$namespace"); do
                 if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
@@ -567,7 +575,7 @@ jobs:
             test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
             port=$((port + 1))
           done
-          unset VCMI_LAN_TEST_MIXED_MATCH VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH
+          unset VCMI_LAN_TEST_MIXED_MATCH VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH VCMI_LAN_TEST_SILENT_ACTIVE_MATCH
 
       - name: Require Linux repeat-session real client evidence
         shell: bash
@@ -625,7 +633,7 @@ jobs:
               raise SystemExit("Missing silent TCP host and live heartbeat regression")
           print("Silent TCP host disconnect and heartbeat compatibility: passed")
           PY
-          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" "$RUNNER_TEMP/lan-mixed-match-tests.xml" "$RUNNER_TEMP/lan-interrupted-match-tests.xml" <<'PY'
+          python3 - "$RUNNER_TEMP/lan-cache-match-tests.xml" "$RUNNER_TEMP/lan-mixed-match-tests.xml" "$RUNNER_TEMP/lan-interrupted-match-tests.xml" "$RUNNER_TEMP/lan-silent-match-tests.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           common = ("legacyPreviewRefreshNegotiatedManifest", "directGamePortLobbyManifest",
@@ -644,6 +652,11 @@ jobs:
                              "linuxMixedInstalledCachedInterruptedMatchZeroPayload",
                              "linuxCacheMatchHostLossDuringTurn", "linuxHostLossReplacementGameplayZeroPayload",
                              "linuxHostLossReplacementDesktopProfileRecovered", "linuxHostLossReplacementCompleteMatch")),
+              (sys.argv[4], ("linuxMixedInstalledCachedJoinZeroPayload",
+                             "linuxMixedInstalledCachedInterruptedMatchZeroPayload",
+                             "linuxSilentActiveHostWatchdogBothGuests",
+                             "linuxHostLossReplacementDesktopProfileRecovered", "linuxHostLossReplacementCompleteMatch",
+                             "linuxSilentActiveHostReplacementZeroPayload")),
           ):
               case = next(c for c in ET.parse(path).iter("testcase")
                           if c.get("name") == "RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview")
@@ -675,6 +688,11 @@ jobs:
             ${{ runner.temp }}/lan-interrupted-match-host-cache/vcmi/VCMI_Server_log.txt
             ${{ runner.temp }}/lan-replacement-match-host.log
             ${{ runner.temp }}/lan-replacement-match-host-cache/vcmi/VCMI_Server_log.txt
+            ${{ runner.temp }}/lan-silent-match-tests.xml
+            ${{ runner.temp }}/lan-silent-match-host.log
+            ${{ runner.temp }}/lan-silent-match-host-cache/vcmi/VCMI_Server_log.txt
+            ${{ runner.temp }}/lan-silent-replacement-match-host.log
+            ${{ runner.temp }}/lan-silent-replacement-match-host-cache/vcmi/VCMI_Server_log.txt
           if-no-files-found: warn
           retention-days: 7
 
