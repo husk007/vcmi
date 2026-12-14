@@ -566,6 +566,61 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             launch.assert_not_called()
             run.assert_not_called()
 
+    def test_first_download_desktop_record_requires_matching_host_payload_and_gameplay_when_supplied(self):
+        workspace = self.base / "first-download"
+        data, config, baseline = manual_session(self.owned, workspace, "guest")
+        archive = b"host archive fixture"
+        digest = hashlib.sha256(archive).hexdigest()
+        cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+        cache.mkdir(parents=True)
+        (cache / (digest + ".zip")).write_bytes(archive)
+        host_evidence = self.base / "host-evidence"
+        host_result = host_evidence / "first" / "result"
+        guest_result = workspace / "desktop-evidence" / "first" / "result"
+        host_result.mkdir(parents=True)
+        guest_result.mkdir(parents=True)
+        (host_result / "client.log").write_text(
+            "Player red will be lead by human\nScenario result screen opened: victory\n")
+        host_loads = "".join(f"Loading mod: OK ({mod})\n" for mod in
+                             ("lan-ci-fixture", "lan-ci-extra", "lan-ci-extra.units"))
+        (guest_result / "client.log").write_text(
+            host_loads + "Player blue will be lead by human\nScenario result screen opened: defeat\n")
+        live = desktop_round_logs(workspace, "guest")["client"]
+        live.parent.mkdir(parents=True, exist_ok=True)
+        live.write_text("Loading mod: OK (lan-guest-private)\n"
+                        "Loading mod: OK (lan-guest-private.units)\n"
+                        "Initialization of VCMI (together): 1\n")
+        offer = f"LAN archive offer: root=lan-ci-extra sha256={digest}\n"
+        payload = f"LAN archive payload: root=lan-ci-extra sha256={digest} bytes={len(archive)}\n"
+        server = host_result / "server.log"
+        record = workspace / "first-round-evidence.json"
+        command = [sys.executable, str(PUBLISHER.with_name("lan_gui_acceptance.py")),
+                   "--bin-dir", str(self.base), "--assets-dir", str(self.owned),
+                   "--manual-role", "guest", "--workspace", str(workspace),
+                   "--verify-only", "--record-first", "--expected-sha256", digest,
+                   "--desktop-host-evidence", str(host_evidence)]
+        server.write_text(offer)
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        self.assertIn("first match transferred 0 archive bytes", rejected.stderr)
+        self.assertFalse(record.exists())
+        server.write_text(offer + payload)
+        (host_result / "client.log").write_text(
+            "Player blue will be lead by human\nScenario result screen opened: victory\n")
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        self.assertIn("distinct human colors", rejected.stderr)
+        self.assertFalse(record.exists())
+        (host_result / "client.log").write_text(
+            "Player red will be lead by human\nScenario result screen opened: victory\n")
+        accepted = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        evidence, _ = json.JSONDecoder().raw_decode(accepted.stdout)
+        self.assertEqual(evidence["first_host_payload_bytes"], len(archive))
+        self.assertTrue(evidence["guest_host_and_personal_mods_loaded"])
+        self.assertEqual(evidence["client_match_results"]["first"]["guest"]["result"], "defeat")
+        self.assertEqual(json.loads(record.read_text()), verify_manual_guest(data, config, baseline, digest))
+
     def test_installed_only_manual_match_checks_zero_transfer_and_full_restoration(self):
         workspace = self.base / "installed"
         data, config, baseline = manual_session(self.owned, workspace, "guest", installed_only=True)

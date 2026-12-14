@@ -2215,11 +2215,27 @@ def run_manual(args: argparse.Namespace) -> int:
     if args.verify_only:
         round_name = "first" if args.record_first else "repeat"
         round_dir = baseline.parent / "desktop-evidence" / round_name
-        if round_dir.exists() or getattr(args, "desktop_host_evidence", None):
-            verify_manual_guest(data, config, baseline, args.expected_sha256)
+        host_evidence = getattr(args, "desktop_host_evidence", None)
+        first_match = None
+        if round_dir.exists() or host_evidence:
+            restored = verify_manual_guest(data, config, baseline, args.expected_sha256)
             capture_desktop_guest_restoration(baseline.parent, round_name)
+            if args.record_first and host_evidence:
+                host_result = host_evidence / "first" / "result"
+                guest_result = round_dir / "result"
+                payload = read_host_payload_bytes(host_result / "server.log", restored["sha256"],
+                                                  "lan-ci-extra")
+                if payload != restored["bytes"]:
+                    raise ValueError(f"first match transferred {payload} archive bytes; "
+                                     f"expected {restored['bytes']}")
+                first_match = {"first_host_payload_bytes": payload,
+                               "client_match_results": {"first": verify_client_match_pair(
+                                   host_result / "client.log", guest_result / "client.log")},
+                               "guest_host_and_personal_mods_loaded": True}
         evidence = capture_manual_guest_round(data, config, baseline, args.expected_sha256,
                                               record_first=args.record_first)
+        if first_match is not None:
+            evidence.update(first_match)
         if args.first_host_log:
             evidence.update(verify_manual_host_transfers(args.first_host_log, args.repeat_host_log,
                                                         evidence["sha256"], evidence["bytes"]))
@@ -2229,7 +2245,7 @@ def run_manual(args: argparse.Namespace) -> int:
             evidence.update(verify_manual_client_matches(
                 args.first_host_client_log, args.first_guest_client_log,
                 args.repeat_host_client_log, args.repeat_guest_client_log))
-        if getattr(args, "desktop_host_evidence", None):
+        if host_evidence and not args.record_first:
             if not evidence["preset_restored_after_both_rounds"]:
                 raise ValueError("record the first guest restoration before verifying both matches")
             evidence.update(verify_captured_desktop_rounds(
@@ -2240,7 +2256,10 @@ def run_manual(args: argparse.Namespace) -> int:
             print("First-round restoration and cache recorded. Reuse this workspace for the repeat match.")
         elif not evidence["preset_restored_after_both_rounds"]:
             print("No first-round guest record; only current restoration was verified.")
-        if args.first_host_client_log or getattr(args, "desktop_host_evidence", None):
+        if first_match is not None:
+            print("First round has client gameplay/result, guest restoration and host payload evidence. "
+                  "Keep the original logs and independently confirm they belong to the same LAN match.")
+        elif args.first_host_client_log or host_evidence:
             print("Both rounds have client gameplay/result, guest restoration and host payload evidence. "
                   "Keep the original logs and independently confirm they belong to the same LAN matches.")
         else:
@@ -2496,7 +2515,6 @@ def main() -> int:
                                             or args.repeat_join_host or args.manual_map or args.expected_sha256):
             parser.error("--capture-desktop-result is a separate live result capture")
         if args.desktop_host_evidence and args.capture_desktop_loss != "restored" and (args.manual_role != "guest" or not args.verify_only
-                                           or (args.record_first and not args.installed_only)
                                            or args.first_host_log or args.repeat_host_log):
             parser.error("--desktop-host-evidence requires guest --verify-only without explicit host logs")
     if args.first_join_host is not None or args.first_join_port is not None:
