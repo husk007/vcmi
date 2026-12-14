@@ -9244,6 +9244,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(silentPreview)
 			{
 				EXPECT_TRUE(previewTimedOut) << "Pre-lobby rollback must follow a native TCP receive timeout";
+				const auto restoredAfterTransportLoss = rejectedOutput.find("LAN transport disconnected before registration; restored personal mod preset");
+				ASSERT_NE(restoredAfterTransportLoss, std::string::npos);
+				EXPECT_LT(restoredAfterTransportLoss, rejectedOutput.find("Restarted client with personal mods, process ID:"));
 				EXPECT_EQ(::kill(silentPreviewPid, 0), 0);
 			}
 			if(cancelPreview)
@@ -11897,8 +11900,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			EXPECT_TRUE(originalExited && WIFEXITED(originalStatus) && WEXITSTATUS(originalStatus) == 0)
 				<< "The old GUI client did not exit cleanly for the personal preset reload";
-			EXPECT_NE(originalOutput.find("Restarted client with personal mods, process ID:"), std::string::npos)
+			const auto lobbyRestored = originalOutput.find("LAN lobby disconnected; restored personal mod preset");
+			ASSERT_NE(lobbyRestored, std::string::npos);
+			const auto personalRestart = originalOutput.find("Restarted client with personal mods, process ID:");
+			ASSERT_NE(personalRestart, std::string::npos)
 				<< "The live client did not initiate its own personal-preset restart";
+			EXPECT_LT(lobbyRestored, personalRestart);
 			EXPECT_NE(restartedOutput.find("Initialization of VCMI (together):"), std::string::npos)
 				<< "The automatically restarted GUI did not finish loading the personal preset";
 			EXPECT_EQ(restartedOutput.find("Loading mod: OK (" + std::string(requiredMod) + ")"), std::string::npos);

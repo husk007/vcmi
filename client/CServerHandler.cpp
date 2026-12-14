@@ -1382,13 +1382,15 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		logicConnection.reset();
 		networkConnection.reset();
 		setState(EClientState::NONE);
+		bool restoredPersonalLanMods = false;
 		if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
 		{
 			try
 			{
-				if(LIBRARY->modh->restoreLanSession())
+				restoredPersonalLanMods = LIBRARY->modh->restoreLanSession();
+				if(restoredPersonalLanMods)
 				{
-					mayRefreshJoin = false;
+					logNetwork->info("LAN transport disconnected before registration; restored personal mod preset");
 					restartAfterRestoringLanMods();
 				}
 			}
@@ -1402,6 +1404,8 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 			mayRefreshJoin = false;
 		if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 			ENGINE->windows().popWindows(1);
+		if(restoredPersonalLanMods)
+			return;
 		if(mayRefreshJoin && ENGINE && !settings["session"]["headless"].Bool())
 		{
 			CInfoWindow::showYesNoDialog(
@@ -1419,6 +1423,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 
 	logNetwork->error("Lost connection to server! Connection has been closed");
 
+	bool disconnectedRemoteLobby = false;
 	if(client)
 	{
 		// The transport has already failed. Do not send LobbyClientDisconnected
@@ -1451,8 +1456,7 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 			applyPackOnLobbyScreen(lcd);
 		}
 		logicConnection.reset();
-		if(ENGINE && !settings["session"]["headless"].Bool())
-			showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
+		disconnectedRemoteLobby = true;
 	}
 	else
 	{
@@ -1465,10 +1469,14 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	{
 		try
 		{
-			// A lobby disconnect can restore the preset on disk while the loaded resources
-			// still belong to the LAN host. Make the required reload visible to the player.
+			// Complete the personal-resource reload before opening any disconnect dialog.
 			if(LIBRARY->modh->restoreLanSession())
+			{
+				if(disconnectedRemoteLobby)
+					logNetwork->info("LAN lobby disconnected; restored personal mod preset");
 				restartAfterRestoringLanMods();
+				disconnectedRemoteLobby = false;
+			}
 		}
 		catch(const std::exception & e)
 		{
@@ -1477,6 +1485,8 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	}
 
 	networkConnection.reset();
+	if(disconnectedRemoteLobby && ENGINE && !settings["session"]["headless"].Bool())
+		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
 }
 
 void CServerHandler::waitForServerShutdown()
