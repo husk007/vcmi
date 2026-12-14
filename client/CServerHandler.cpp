@@ -1425,8 +1425,15 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		// during endGameplay; finish local teardown and LAN preset restoration.
 		auto lostConnection = std::move(networkConnection);
 		lostConnection->close();
-		endGameplay();
+		const bool restoredPersonalLanMods = endGameplay();
 		GAME->mainmenu()->menu->switchToTab("main");
+		if(restoredPersonalLanMods)
+		{
+			// endGameplay already restored the preset and requested its resource reload.
+			// Do not open a second dialog or repeat restoration in the old client.
+			logNetwork->info("LAN gameplay disconnected; restored personal mod preset");
+			return;
+		}
 		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
 	}
 	else if(remoteLanGuest)

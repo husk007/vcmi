@@ -11343,6 +11343,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 								&& (!silentHost || oldOutput.find("TCP receive inactivity timeout; closing connection") != std::string::npos)
 								&& oldOutput.find("Scenario result screen opened:") == std::string::npos
 								&& oldOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
+								&& oldOutput.find("LAN gameplay disconnected; restored personal mod preset")
+									< oldOutput.find("Restarted client with personal mods, process ID:")
 								&& newOutput.find("Initialization of VCMI (together):") != std::string::npos
 								&& newOutput.find("Loading mod: OK (" + std::string(requiredMod) + ")") == std::string::npos
 								&& newOutput.find("Loading mod: OK (" + cachedRootId + ")") == std::string::npos
