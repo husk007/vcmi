@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -565,6 +566,72 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 run_manual(args)
             launch.assert_not_called()
             run.assert_not_called()
+
+    def test_marked_desktop_repeat_from_lan_menu_requires_restored_download_profile(self):
+        binaries = self.base / "bin"
+        binaries.mkdir()
+        windows = sys.platform == "win32"
+        if windows:
+            for name in ("VCMI_client.exe", "VCMI_server.exe", "VCMI_lib.dll"):
+                (binaries / name).write_bytes(b"engine binary placeholder")
+            for name in ("config", "Mods", "scripts"):
+                (binaries / name).mkdir()
+        else:
+            executable = binaries / "vcmiclient"
+            executable.touch()
+            executable.chmod(0o755)
+        workspace = self.base / "menu-repeat"
+        args = argparse.Namespace(assets_dir=self.owned, workspace=workspace,
+                                  manual_role="guest", verify_only=False,
+                                  first_join_host=None, first_join_port=None,
+                                  repeat_join_host=None, repeat_join_port=None,
+                                  manual_round="repeat", manual_map=None, bin_dir=binaries)
+        with patch("utils.lan_gui_acceptance.os.chdir"), \
+                patch("utils.lan_gui_acceptance.os.execve") as launch, \
+                patch("utils.lan_gui_acceptance.subprocess.run",
+                      return_value=subprocess.CompletedProcess([], 0)) as run:
+            with self.assertRaisesRegex(ValueError, "profile does not exist"):
+                run_manual(args)
+            self.assertFalse(workspace.exists())
+            data, config, baseline = manual_session(self.owned, workspace, "guest")
+            first_dir = workspace / "desktop-evidence" / "first"
+            (first_dir / "result").mkdir(parents=True)
+            (first_dir / "result" / "client.log").write_text(
+                "Player blue will be lead by human\nScenario result screen opened: defeat\n")
+            with self.assertRaisesRegex(ValueError, "record the first guest restoration"):
+                run_manual(args)
+            payload = b"host archive fixture"
+            digest = hashlib.sha256(payload).hexdigest()
+            cache = data / "lan-mod-archives" / hashlib.sha256(b"lan-ci-extra").hexdigest()
+            cache.mkdir(parents=True)
+            archive = cache / (digest + ".zip")
+            archive.write_bytes(payload)
+            first = capture_manual_guest_round(data, config, baseline, digest, record_first=True)
+            (first_dir / "restored.log").write_text(
+                "Loading mod: OK (lan-guest-private)\n"
+                "Loading mod: OK (lan-guest-private.units)\n"
+                "Initialization of VCMI (together): 1\n")
+            archive.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "SHA-256 does not match"):
+                run_manual(args)
+            archive.write_bytes(payload)
+            os.utime(archive, ns=(archive.stat().st_atime_ns, first["cache_mtime_ns"]))
+            launch.assert_not_called()
+            run.assert_not_called()
+            self.assertFalse((workspace / "desktop-evidence" / "repeat").exists())
+            self.assertEqual(run_manual(args), 0)
+            if windows:
+                launch.assert_not_called()
+                run.assert_called_once()
+                command = run.call_args.args[0]
+            else:
+                run.assert_not_called()
+                launch.assert_called_once()
+                command = launch.call_args.args[1]
+            self.assertEqual(command[1:], ["--nointro"])
+            self.assertTrue((workspace / "desktop-evidence" / "repeat" / "started.json").is_file())
+            self.assertEqual(archive.stat().st_mtime_ns, first["cache_mtime_ns"])
+            self.assertEqual((config / "vcmi" / "modSettings.json").read_bytes(), baseline.read_bytes())
 
     def test_first_download_desktop_record_requires_matching_host_payload_and_gameplay_when_supplied(self):
         workspace = self.base / "first-download"

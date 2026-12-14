@@ -2137,27 +2137,32 @@ def run_manual(args: argparse.Namespace) -> int:
     repeat_host = getattr(args, "repeat_join_host", None)
     installed_only = getattr(args, "installed_only", False)
     native = getattr(args, "native_host_publication", False)
-    recovery_round = getattr(args, "manual_round", None) == "recovery"
+    round_name = getattr(args, "manual_round", None)
+    later_round = round_name in ("repeat", "loss", "recovery")
+    guest_later_round = args.manual_role == "guest" and later_round
     data, config, baseline = manual_session(
         args.assets_dir, args.workspace, args.manual_role,
         existing_only=args.verify_only or bool(capture_round) or bool(capture_loss) or bool(repeat_host)
-        or getattr(args, "manual_round", None) in ("loss", "recovery"),
+        or later_round,
         fresh_only=bool(args.first_join_host), installed_only=installed_only,
         native_host_publication=native)
     installed_record = baseline.parent / "first-installed-only-evidence.json"
-    if installed_only and (repeat_host or getattr(args, "manual_round", None) in ("repeat", "loss", "recovery")):
+    if installed_only and (repeat_host or guest_later_round):
         if not installed_record.is_file():
             raise ValueError("record the first installed-only guest restoration before repeat join")
         verify_installed_only_state(data, config, baseline)
         verify_guest_runtime_mod_loads(baseline.parent / "desktop-evidence" / "first" / "restored.log",
                                        personal=True)
-    elif repeat_host or (recovery_round and args.manual_role == "guest"):
+    elif repeat_host or guest_later_round:
         record = baseline.parent / "first-round-evidence.json"
         if not record.is_file():
-            raise ValueError("record the first guest restoration before a direct repeat join")
+            raise ValueError("record the first guest restoration before a repeat join")
         first = json.loads(record.read_text(encoding="utf-8"))
         if verify_manual_guest(data, config, baseline, first["sha256"]) != first:
             raise ValueError("first-round guest cache evidence differs before repeat join")
+        if guest_later_round:
+            verify_guest_runtime_mod_loads(
+                baseline.parent / "desktop-evidence" / "first" / "restored.log", personal=True)
     if capture_loss:
         print(json.dumps(capture_desktop_loss(
             data, config, baseline, args.manual_role, capture_loss,
@@ -2319,7 +2324,6 @@ def run_manual(args: argparse.Namespace) -> int:
     print(f"Client log: {client_log}", flush=True)
     print("For full-match evidence, copy this file while the result screen is open, "
           "before dismissing it or restarting the client. Save each round separately.", flush=True)
-    round_name = getattr(args, "manual_round", None)
     if round_name:
         begin_desktop_round(workspace, args.manual_role, round_name)
         if round_name == "loss":
