@@ -2357,6 +2357,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				rejectJoin();
 				return;
 			}
+			room->lockLanAutomaticRejoin();
 			// Schedule registration like other confirmed LAN joins. A cancelled
 			// or replaced preview must not start another connection on the next frame.
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);

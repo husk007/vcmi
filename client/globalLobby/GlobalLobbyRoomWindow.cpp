@@ -546,6 +546,18 @@ void GlobalLobbyRoomWindow::joinApprovedLanSession(const std::string & hostFinge
 		onJoin();
 }
 
+void GlobalLobbyRoomWindow::lockLanAutomaticRejoin()
+{
+	// Refresh would replace the approved preview while temporary LAN resources are loaded.
+	for(const auto & button : {buttonJoin, buttonDownload, buttonPrepareOnly, buttonRefresh})
+	{
+		if(!button)
+			continue;
+		button->block(true);
+		button->assignedKey = EShortcut::NONE;
+	}
+}
+
 bool GlobalLobbyRoomWindow::joinIfCompatible()
 {
 	if(!directJoinAllowed)
