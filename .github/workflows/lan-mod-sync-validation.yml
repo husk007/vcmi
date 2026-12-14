@@ -667,6 +667,10 @@ jobs:
           if variant is None or variant.get("value") != "passed":
               raise SystemExit("Missing real versioned native archive transfer/cache evidence")
           print("Real versioned native archive transfer and cache reuse: passed")
+          returning = case.find("./properties/property[@name='returningNativeGuestRenegotiatedOffer']")
+          if returning is None or returning.get("value") != "passed":
+              raise SystemExit("Missing returning native guest offer renegotiation evidence")
+          print("Returning native guest offer renegotiation and cache reuse: passed")
           for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest", "liveDiscoveryRetiresPlayingHost"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":

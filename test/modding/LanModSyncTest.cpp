@@ -6059,6 +6059,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		firstTransfer.uuid = "offer:" + approvedJoinFingerprint + ":00000000-0000-4000-8000-000000000004";
 		JoinGuest secondGuest;
 		JoinGuest resumedSecondGuest;
+		JoinGuest returningTransfer;
 		secondGuest.archiveOnly = true;
 		secondGuest.uuid = "00000000-0000-4000-8000-000000000003";
 		network->getContext().restart();
@@ -6346,6 +6347,29 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(returningAvailability.at(root), LanArchivePreviewState::OFFERED_BY_HOST);
 				EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(returningAvailability, variantLobby->archives), nextArchive.bytes);
 				EXPECT_FALSE(LanModPackageStage::prepareCachedHostPlan(returningGuest, variantLobby->archives, {}, guestDataPaths.front()));
+
+				// A returning guest must renegotiate the changed offer before downloading.
+				firstTransfer.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+				JoinGuest previousTransfer;
+				previousTransfer.archiveOnly = true;
+				previousTransfer.uuid = "offer:" + *previousNativeOffer + ":00000000-0000-4000-8000-000000000004";
+				network->getContext().restart();
+				network->connectToRemote(previousTransfer, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(previousTransfer.disconnected);
+				ASSERT_FALSE(previousTransfer.joined);
+				ASSERT_EQ(previousTransfer.archiveChunk, nullptr);
+				ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(guestDataPaths.front(), currentOffer));
+				returningTransfer.archiveOnly = true;
+				returningTransfer.uuid = "offer:" + currentOffer + ":00000000-0000-4000-8000-000000000004";
+				network->getContext().restart();
+				network->connectToRemote(returningTransfer, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(returningTransfer.joined) << returningTransfer.error;
+				ASSERT_EQ(returningTransfer.assignedHostId, originalHostId);
+				transferGuests.front() = &returningTransfer;
 				variantPreview.connection->close();
 				network->getContext().restart();
 				network->getContext().run_for(std::chrono::milliseconds(250));
@@ -6490,7 +6514,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(returningData, secondMod, nextArchive.sha256));
 				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(returningData, *previousNativeOffer));
 				const auto currentOffer = ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives);
-				ASSERT_TRUE(LanModArchiveCache::rememberApprovedHostOffer(returningData, currentOffer));
+				ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(returningData, currentOffer));
 				auto currentStatuses = bothMissing;
 				if(secondSubmod)
 					currentStatuses.emplace(secondSubmod, ModVerificationStatus::NOT_INSTALLED);
@@ -6503,6 +6527,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(returningData, secondMod, *previousNativeDigest));
 				EXPECT_FALSE(fs::exists(returningData / "Mods" / secondMod));
 				RecordProperty("realNativeVariantTransferAndCacheReuse", "passed");
+				RecordProperty("returningNativeGuestRenegotiatedOffer", "passed");
 			}
 
 			// CI uses disposable, explicitly generated mod shares. Refresh one ZIP
@@ -6783,7 +6808,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 		}
 		// Remove both archive-only connections while keeping the real player.
-		firstTransfer.connection->close();
+		transferGuests[0]->connection->close();
 		transferGuests[1]->connection->close();
 		network->getContext().restart();
 		network->getContext().run_for(std::chrono::seconds(2));
