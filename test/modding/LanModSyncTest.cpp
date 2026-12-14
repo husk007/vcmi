@@ -9233,6 +9233,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(::kill(silentPreviewPid, 0), 0);
 				cancelledInstalledProfile = reuseInstalledProfile;
 			}
+			if(!silentPreview && !cancelPreview)
+			{
+				const auto rejectedOnGui = rejectedOutput.find("LAN automatic rejoin rejection on GUI thread");
+				ASSERT_NE(rejectedOnGui, std::string::npos);
+				EXPECT_LT(rejectedOnGui, rejectedOutput.find("Restarted client with personal mods, process ID:"))
+					<< "The rejected preview must complete GUI recovery before restarting the personal client";
+			}
 			ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), rejectedName), 0)
 				<< rejectedName << " must not register before a valid preview response";
 			if(changedContent)

@@ -2319,6 +2319,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					hostMods, hostArchives, approvedHostModsSha256, installedOnlyApproval));
 			const auto rejectJoin = [this, hostMods, canPreviewLocalPreparation, unchangedHostMods, roomStatus = roomDescription.statusID]()
 			{
+				assert(ENGINE->amIGuiThread());
+				logNetwork->info("LAN automatic rejoin rejection on GUI thread");
 				if(unchangedHostMods && canPreviewLocalPreparation && roomStatus != "open")
 					logNetwork->info("LAN automatic rejoin rejected: room status %s", roomStatus);
 				// An installed mod can have the correct version but different loaded
@@ -2352,22 +2354,22 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				CInfoWindow::showInfoDialog(
 					LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRejoinRejected"), {});
 			};
-			if(!unchangedHostMods || !room->allowsDirectLanJoin())
-			{
-				rejectJoin();
-				return;
-			}
 			room->lockLanAutomaticRejoin();
-			// Schedule registration like other confirmed LAN joins. A cancelled
-			// or replaced preview must not start another connection on the next frame.
+			// Registration and rejected-preset recovery both own the GUI transition.
+			// A cancelled or replaced preview must not affect a subsequent window.
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, performJoin, rejectJoin, canPreviewLocalPreparation]()
+			ENGINE->dispatchMainThread([this, weakRoom, performJoin, rejectJoin, canPreviewLocalPreparation, unchangedHostMods]()
 			{
 				auto openRoom = weakRoom.lock();
 				if(!openRoom || !ENGINE || !ENGINE->windows().isTopWindow(openRoom.get())
 					|| getState() != EClientState::NONE || networkConnection)
 					return;
 				assert(ENGINE->amIGuiThread());
+				if(!unchangedHostMods || !openRoom->allowsDirectLanJoin())
+				{
+					rejectJoin();
+					return;
+				}
 				if(ENGINE->amIGuiThread())
 					logNetwork->info("LAN automatic rejoin confirmed on GUI thread");
 				const bool joinStarted = openRoom->allowsDirectLanJoin() && (canPreviewLocalPreparation

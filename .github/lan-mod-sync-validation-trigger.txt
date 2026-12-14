@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: GUI-thread registration after approved LAN relaunch, preserve immediate full-room rollback; include 584ccd1492010313b045173939dfb1ed120f2a55 same-profile recovery fixture. Validate actual VCMI Linux compile and LanModSyncTest.*. Licensed GUI remains opt-in.
+Checkpoint: fd55d5b9f3b6d905debc5507da42037714baf4b8 plus GUI-thread rejection and recovery for approved LAN relaunch. Validate exclusive preview, actual VCMI Linux compile and LanModSyncTest.*. Licensed GUI remains opt-in.
