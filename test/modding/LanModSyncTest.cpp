@@ -8970,24 +8970,25 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
 		bool cancelledInstalledProfile = false;
 		bool recoveredFullRoomProfile = false;
-		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT, FULL_ROOM };
-		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT, PreviewFailure::FULL_ROOM})
+		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT, FULL_ROOM, CONNECTION_REFUSED };
+		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT, PreviewFailure::FULL_ROOM, PreviewFailure::CONNECTION_REFUSED})
 		{
 			const bool silentPreview = failure == PreviewFailure::TIMEOUT;
 			const bool cancelPreview = failure == PreviewFailure::CANCEL;
 			const char * suspendedHost = silentPreview ? silentHostForPreview : (cancelPreview ? cancelHostForPreview : nullptr);
 			const bool changedContent = failure == PreviewFailure::CONTENT_MISMATCH;
 			const bool fullRoom = failure == PreviewFailure::FULL_ROOM;
+			const bool connectionRefused = failure == PreviewFailure::CONNECTION_REFUSED;
 			// Change only the synthetic CI mod in a disposable, isolated profile.
 			if(freshDownloadMatch || ((silentPreview || cancelPreview) && !suspendedHost)
 				|| (changedContent && std::string(requiredMod) != "lan-ci-fixture")
 				|| (fullRoom && !freshInstalledJoin))
 				continue;
-			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-"
+			const std::string profilePrefix = connectionRefused ? "refused-preview-" : silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-"
 				: (changedContent ? "changed-content-" : (fullRoom ? "full-room-" : "rejected-")));
 			// Reuse the installed-only profile for rejection, cancellation and full-room
 			// rollback, then join and play with that same profile.
-			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview || fullRoom);
+			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview || fullRoom || connectionRefused);
 			const auto rejectedConfig = reuseInstalledProfile ? configRoot : sandbox / (profilePrefix + "config");
 			const auto rejectedData = reuseInstalledProfile ? firstDataHome : sandbox / (profilePrefix + "data");
 			const auto rejectedCache = reuseInstalledProfile ? firstCacheHome : sandbox / (profilePrefix + "cache");
@@ -9028,12 +9029,25 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(failure == PreviewFailure::STALE_OFFER)
 				approvedFingerprint[0] = approvedFingerprint[0] == '0' ? '1' : '0';
 			const std::string rejectedName = reuseInstalledProfile ? guiGuestName
-				: (silentPreview ? "LAN GUI silent preview guest"
+				: (connectionRefused ? "LAN GUI refused preview guest" : silentPreview ? "LAN GUI silent preview guest"
 					: (cancelPreview ? "LAN GUI cancelled preview guest"
 						: (changedContent ? "LAN GUI different content guest"
 							: (fullRoom ? "LAN GUI full room guest" : "LAN GUI stale offer guest"))));
+			// Reserve a loopback TCP port without listening. The client must see a
+			// real connection refusal, not a missing preview on an established socket.
+			using Tcp = boost::asio::ip::tcp;
+			Tcp::acceptor refusedEndpoint(network->getContext());
+			std::string rejoinAddress = hostAddress;
+			auto rejoinPort = static_cast<std::uint16_t>(port);
+			if(connectionRefused)
+			{
+				refusedEndpoint.open(Tcp::v4());
+				refusedEndpoint.bind(Tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
+				rejoinAddress = "127.0.0.1";
+				rejoinPort = refusedEndpoint.local_endpoint().port();
+			}
 			LanModSessionState::setRejoinTarget(rejectedStaged,
-				{hostAddress, static_cast<std::uint16_t>(port), true, {rejectedName}, false, approvedFingerprint});
+				{rejoinAddress, rejoinPort, true, {rejectedName}, false, approvedFingerprint});
 			const auto rejectedToken = LanRelaunchToken::generate();
 			LanModSessionState::prepareControlledRelaunch(rejectedStaged, rejectedToken);
 			const auto rejectedOriginalBytes = rejectedOriginal.toCompactString();
@@ -9196,7 +9210,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						&& state["activePreset"].String() == rejectedOriginal["activePreset"].String()
 						&& state["presets"].toCompactString() == rejectedOriginal["presets"].toCompactString();
 				}
-				if(rejectedRestored && previewConnected && rejectedExited
+				if(rejectedRestored && (previewConnected || connectionRefused) && rejectedExited
+					&& (!connectionRefused || rejectedOutput.find("LAN connection failed before registration; restored personal mod preset") != std::string::npos)
 					&& rejectedOutput.find("Restarted client with personal mods, process ID:") != std::string::npos
 					&& restoredOutput.find("Initialization of VCMI (together):") != std::string::npos
 					&& (!silentPreview || previewTimedOut)
@@ -9205,7 +9220,15 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					&& !fs::exists(LanModRecoveryJournal::pathForSettings(rejectedSettings)))
 					break;
 			}
-			ASSERT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
+			if(connectionRefused)
+			{
+				ASSERT_FALSE(previewConnected) << "The reserved TCP endpoint must refuse the connection";
+				const auto restoredAfterRefusal = rejectedOutput.find("LAN connection failed before registration; restored personal mod preset");
+				ASSERT_NE(restoredAfterRefusal, std::string::npos);
+				EXPECT_LT(restoredAfterRefusal, rejectedOutput.find("Restarted client with personal mods, process ID:"));
+			}
+			else
+				ASSERT_TRUE(previewConnected) << rejectedName << " did not establish TCP";
 			ASSERT_TRUE(rejectedRestored) << rejectedName << " did not restore all personal presets";
 			ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(rejectedSettings)));
 			ASSERT_TRUE(rejectedExited && WIFEXITED(rejectedStatus) && WEXITSTATUS(rejectedStatus) == 0)
@@ -9233,7 +9256,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_EQ(::kill(silentPreviewPid, 0), 0);
 				cancelledInstalledProfile = reuseInstalledProfile;
 			}
-			if(!silentPreview && !cancelPreview)
+			if(!silentPreview && !cancelPreview && !connectionRefused)
 			{
 				const auto rejectedOnGui = rejectedOutput.find("LAN automatic rejoin rejection on GUI thread");
 				ASSERT_NE(rejectedOnGui, std::string::npos);
@@ -9274,7 +9297,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(seatsReleased);
 				recoveredFullRoomProfile = reuseInstalledProfile;
 			}
-			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload"
+			RecordProperty(connectionRefused ? "guiRefusedPreviewPersonalReload" : silentPreview ? "guiSilentPreviewPersonalReload"
 				: (cancelPreview ? "guiCancelledPreviewPersonalReload"
 					: (changedContent ? "guiChangedGameplayContentPersonalReload"
 						: (fullRoom ? "guiFullRoomRejoinPersonalReload" : "guiRejectedOfferPersonalReload"))), "passed");

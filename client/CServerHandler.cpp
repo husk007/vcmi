@@ -409,8 +409,9 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			{
 				if(LIBRARY->modh->restoreLanSession())
 				{
-					mayRefreshFailedJoin = false;
+					logNetwork->info("LAN connection failed before registration; restored personal mod preset");
 					restartAfterRestoringLanMods();
+					return; // Do not open a retry/error dialog while personal resources are being reloaded.
 				}
 			}
 			catch(const std::exception & e)
