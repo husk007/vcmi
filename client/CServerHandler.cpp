@@ -2259,7 +2259,11 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			});
 		}
 		else
+		{
+			if(room)
+				room->showLanPreviewReviewRequired();
 			logNetwork->info("LAN archive consent paused by fresh lobby preview");
+		}
 		return;
 	}
 
@@ -2294,9 +2298,13 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			});
 		}
 		else
+		{
+			if(room)
+				room->showLanPreviewReviewRequired();
 			logNetwork->info(preparation == LanJoinPreparation::DIRECT
 				? "LAN direct auto-join paused by fresh lobby preview"
 				: "LAN installed-only auto-join paused by fresh lobby preview");
+		}
 		return;
 	}
 
@@ -2322,7 +2330,11 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			});
 		}
 		else
+		{
+			if(room)
+				room->showLanPreviewReviewRequired();
 			logNetwork->info("LAN prepared archive auto-join paused by fresh lobby preview");
+		}
 		return;
 	}
 

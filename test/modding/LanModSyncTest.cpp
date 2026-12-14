@@ -10135,6 +10135,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						fs::rename(liveShare, withdrawnShare);
 						const auto stalePrepareOffset = readFreshPreviewLog().size();
 						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreview("LAN fresh preview requires player review", stalePrepareOffset));
 						ASSERT_TRUE(waitForPreview("LAN archive consent paused by fresh lobby preview", stalePrepareOffset));
 						ASSERT_EQ(readFreshPreviewLog().find("LAN archive trust dialog opened", stalePrepareOffset), std::string::npos);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
@@ -10203,6 +10204,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					fs::rename(liveShare, withdrawnShare);
 					const auto beforeRejectedJoin = readRepeatLog().size();
 					ASSERT_TRUE(sendEnter());
+					ASSERT_TRUE(waitForRepeatMarker("LAN fresh preview requires player review", beforeRejectedJoin));
 					ASSERT_TRUE(waitForRepeatMarker("LAN prepared archive auto-join paused by fresh lobby preview", beforeRejectedJoin));
 					ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
 					ASSERT_EQ(hostPayloadBytes(), payloadBefore);
@@ -10933,6 +10935,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 
 				const auto beforeBlockedJoin = readInstalledLog().size();
 				ASSERT_TRUE(sendInstalledJoin());
+				ASSERT_TRUE(waitForInstalledMarker("LAN fresh preview requires player review", beforeBlockedJoin));
 				ASSERT_TRUE(waitForInstalledMarker("LAN installed-only auto-join paused by fresh lobby preview", beforeBlockedJoin));
 				ASSERT_NE(readInstalledLog().find("LAN mod preview full; installed mods ready when seats are available", beforeBlockedJoin), std::string::npos);
 				assertPersonalUnchanged();

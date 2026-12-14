@@ -546,6 +546,13 @@ void GlobalLobbyRoomWindow::joinApprovedLanSession(const std::string & hostFinge
 		onJoin();
 }
 
+void GlobalLobbyRoomWindow::showLanPreviewReviewRequired()
+{
+	labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanReviewRequired")
+		+ "\n" + lanTransferOriginalStatus);
+	logGlobal->info("LAN fresh preview requires player review");
+}
+
 void GlobalLobbyRoomWindow::lockLanAutomaticRejoin()
 {
 	// Refresh would replace the approved preview while temporary LAN resources are loaded.

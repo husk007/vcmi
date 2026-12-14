@@ -108,6 +108,8 @@ public:
 		bool lanPreview = false, ModArchiveManifest hostArchives = {}, std::function<void(bool)> onDownload = {},
 		std::function<void()> onRefresh = {});
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
+	/// Explain why a requested Join or Prepare stopped at the fresh preview.
+	void showLanPreviewReviewRequired();
 	/// Suspend manual Join, Prepare and Refresh while the approved rejoin is queued; Cancel stays available.
 	void lockLanAutomaticRejoin();
 	/// Complete an approved LAN join only if the fresh preview is compatible.
