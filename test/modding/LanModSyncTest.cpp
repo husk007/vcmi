@@ -6230,6 +6230,105 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto & nextArchive = secondOffer->second;
 			ASSERT_GT(nextArchive.bytes, 64U * 1024U);
 
+			// Exercise the versioned native archive through the real server, not
+			// only through the publisher's in-process test. The disposable Linux
+			// host already published this root. Model a retained older publication
+			// by preserving its current ZIP as the current variant and making the
+			// base ZIP different. The active gameplay list itself is unchanged.
+			fs::path nativeBase, nativeOrigin, nativeVariant;
+			const auto nativeBaseBackup = isolated / "native-base-backup.zip";
+			const auto nativeOriginBackup = isolated / "native-origin-backup.txt";
+			bool restoreNative = false;
+			bool createdNativeVariant = false;
+			const auto restoreNativePublication = vstd::makeScopeGuard([&]()
+			{
+				if(!restoreNative)
+					return;
+				std::error_code error;
+				fs::copy_file(nativeBaseBackup, nativeBase, fs::copy_options::overwrite_existing, error);
+				EXPECT_FALSE(error) << "Cannot restore native host base ZIP: " << error.message();
+				error.clear();
+				fs::copy_file(nativeOriginBackup, nativeOrigin, fs::copy_options::overwrite_existing, error);
+				EXPECT_FALSE(error) << "Cannot restore native origin: " << error.message();
+				if(createdNativeVariant)
+				{
+					error.clear();
+					fs::remove(nativeVariant, error);
+					EXPECT_FALSE(error) << "Cannot remove disposable variant: " << error.message();
+				}
+			});
+#ifndef _WIN32
+			if(const char * allowRefresh = std::getenv("VCMI_LAN_TEST_SHARE_REFRESH");
+				allowRefresh && std::string(allowRefresh) == "1" && std::string(secondMod) == "lan-ci-extra")
+			{
+				const char * configured = std::getenv("VCMI_LAN_TEST_HOST_SHARE_DIR");
+				ASSERT_NE(configured, nullptr);
+				ASSERT_NE(*configured, '\0');
+				const fs::path shares(configured);
+				const TModID root(secondMod);
+				const auto currentFingerprint = ModVerificationInfo::fingerprintHostArchiveRoot(syncedMods->mods, root);
+				nativeBase = shares / (root + ".zip");
+				nativeOrigin = shares / (root + ".zip.native-origin");
+				nativeVariant = shares / (root + "." + currentFingerprint + ".zip");
+				ASSERT_FALSE(fs::exists(nativeVariant));
+				std::string recordedFingerprint, recordedDigest;
+				{
+					std::ifstream origin(nativeOrigin, std::ios::binary);
+					ASSERT_TRUE(std::getline(origin, recordedFingerprint));
+					ASSERT_TRUE(std::getline(origin, recordedDigest));
+				}
+				ASSERT_EQ(recordedFingerprint, currentFingerprint);
+				ASSERT_EQ(recordedDigest, nextArchive.sha256);
+				ASSERT_TRUE(fs::copy_file(nativeBase, nativeBaseBackup));
+				ASSERT_TRUE(fs::copy_file(nativeOrigin, nativeOriginBackup));
+				restoreNative = true;
+				ASSERT_TRUE(fs::copy_file(nativeBase, nativeVariant));
+				createdNativeVariant = true;
+
+				// The retained base must have different bytes so a regression
+				// that still opens root.zip cannot satisfy the verified download.
+				zipFile zip = zipOpen(nativeBase.string().c_str(), APPEND_STATUS_ADDINZIP);
+				ASSERT_NE(zip, nullptr);
+				const auto marker = root + "/assets/lan-previous-native-fixture.txt";
+				const std::string previous = "Earlier native publication";
+				const int opened = zipOpenNewFileInZip(zip, marker.c_str(), nullptr,
+					nullptr, 0, nullptr, 0, nullptr, 0, 0);
+				EXPECT_EQ(opened, ZIP_OK);
+				if(opened == ZIP_OK)
+				{
+					EXPECT_EQ(zipWriteInFileInZip(zip, previous.data(), static_cast<unsigned int>(previous.size())), ZIP_OK);
+					EXPECT_EQ(zipCloseFileInZip(zip), ZIP_OK);
+				}
+				ASSERT_EQ(zipClose(zip, nullptr), ZIP_OK);
+				const auto oldDigest = ModArchiveDigest::sha256File(nativeBase, LanModArchiveCache::maxArchiveBytes);
+				ASSERT_TRUE(oldDigest);
+				ASSERT_NE(*oldDigest, nextArchive.sha256);
+				auto oldMods = syncedMods->mods;
+				ASSERT_TRUE(oldMods.contains(root));
+				oldMods.at(root).version = CModVersion::fromString("1.0");
+				const auto oldFingerprint = ModVerificationInfo::fingerprintHostArchiveRoot(oldMods, root);
+				ASSERT_NE(oldFingerprint, currentFingerprint);
+				{
+					std::ofstream origin(nativeOrigin, std::ios::binary | std::ios::trunc);
+					origin << oldFingerprint << '\n' << *oldDigest << '\n';
+					ASSERT_TRUE(origin.good());
+				}
+
+				PreviewGuest variantPreview(true);
+				network->getContext().restart();
+				network->connectToRemote(variantPreview, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(variantPreview.error.empty()) << variantPreview.error;
+				const auto * variantLobby = dynamic_cast<LobbyModSyncPreview *>(variantPreview.response.get());
+				ASSERT_NE(variantLobby, nullptr);
+				ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(variantLobby->mods, variantLobby->archives),
+					ModVerificationInfo::fingerprintLanHostOffer(syncedMods->mods, syncedMods->archives));
+				variantPreview.connection->close();
+				network->getContext().restart();
+				network->getContext().run_for(std::chrono::milliseconds(250));
+			}
+#endif
+
 			// Interrupt the second guest after it verified the first root and
 			// received only part of the second. Retry with negotiated consent
 			// against a fresh host preview, keeping the already verified first root.
@@ -6359,6 +6458,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 
 			RecordProperty("interruptedMultiRootRetry", "passed");
+			if(createdNativeVariant)
+				RecordProperty("realNativeVariantTransferAndCacheReuse", "passed");
 
 			// CI uses disposable, explicitly generated mod shares. Refresh one ZIP
 			// while the production host stays online and verify that a new preview
