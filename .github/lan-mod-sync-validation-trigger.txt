@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: 958ea829566291a65961c242fd8e16b4737a2cf7 plus first-download desktop round evidence before repeat join. Validate lobby transport-loss restoration and real Linux LAN suite. Licensed GUI remains opt-in.
+Checkpoint: 2d56e55265b36efc03ffcabbee5d5ef3578d36c4. Validate refreshed LAN preview, preserve Prepare and Join intent when lobby capacity changes, and run the real Linux LAN suite. Licensed GUI remains opt-in.
