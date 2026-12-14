@@ -1706,6 +1706,78 @@ TEST(LanModSyncTest, NativeHostPublishesOnlyApprovedRootsForVerifiedGuestReuse)
 	changedMods.at("native-share.units").version = CModVersion::fromString("2.0");
 	EXPECT_NE(installedOnlyApproval, ModVerificationInfo::fingerprintHostMods(changedMods));
 	EXPECT_FALSE(ModVerificationInfo::matchesLanRejoinApproval(changedMods, updatedManifest, installedOnlyApproval, true));
+
+	// The host upgrades one installed submod. Its prior native ZIP is not an
+	// offer for the new gameplay list, and the other root stays a cache hit.
+	const auto laterDigest = updatedManifest.at("native-later").sha256;
+	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guest, "native-later", laterDigest,
+		host / "lan-mod-shares" / "native-later.zip"));
+	std::ofstream(host / "Mods" / "native-share" / "Mods" / "units" / "mod.json", std::ios::trunc)
+		<< R"({"name":"Units","version":"2.0"})";
+	const auto beforeRefresh = ModVerificationInfo::buildHostArchiveManifest(changedMods, host);
+	EXPECT_FALSE(beforeRefresh.contains("native-share"));
+	EXPECT_EQ(beforeRefresh.at("native-later").sha256, laterDigest);
+	EXPECT_EQ(LanHostModPublisher::publishApprovedMissingRoots(changedMods, {"native-share", "native-later"}, host, cancelled),
+		(std::set<TModID>{"native-share"}));
+
+	const auto refreshed = ModVerificationInfo::buildHostArchiveManifest(changedMods, host);
+	ASSERT_TRUE(refreshed.contains("native-share"));
+	const auto freshDigest = refreshed.at("native-share").sha256;
+	EXPECT_NE(freshDigest, digest);
+	EXPECT_EQ(refreshed.at("native-later").sha256, laterDigest);
+	const auto freshArchive = ModVerificationInfo::hostArchivePathForRoot(changedMods, host, "native-share");
+	EXPECT_NE(freshArchive, archive);
+	ASSERT_TRUE(fs::is_regular_file(freshArchive));
+	EXPECT_EQ(ModArchiveDigest::sha256File(archive, LanModArchiveCache::maxArchiveBytes), std::optional<std::string>(digest));
+	EXPECT_FALSE(LanHostArchiveTransfer::open(changedMods, host, "native-share", digest));
+	const ModListVerificationStatus needs{
+		{"native-share.units", ModVerificationStatus::NOT_INSTALLED},
+		{"native-later", ModVerificationStatus::NOT_INSTALLED}
+	};
+	const auto availability = ModVerificationInfo::inspectHostArchiveAvailability(needs, refreshed, guest);
+	EXPECT_EQ(availability.at("native-share"), LanArchivePreviewState::OFFERED_BY_HOST);
+	EXPECT_EQ(availability.at("native-later"), LanArchivePreviewState::VERIFIED_IN_CACHE);
+	EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(availability, refreshed),
+		static_cast<std::uint64_t>(refreshed.at("native-share").bytes));
+
+	// Read the new ZIP through the same pinned transfer used by a registered
+	// guest, then verify and stage it without destroying the earlier cache.
+	auto transfer = LanHostArchiveTransfer::open(changedMods, host, "native-share", freshDigest);
+	ASSERT_TRUE(transfer);
+	const auto received = directory / "refreshed.zip";
+	{
+		std::ofstream output(received, std::ios::binary);
+		std::int64_t offset = 0;
+		while(!transfer->complete())
+		{
+			const auto chunk = transfer->next("native-share", freshDigest, offset);
+			ASSERT_TRUE(chunk);
+			ASSERT_FALSE(chunk->data.empty());
+			output.write(chunk->data.data(), static_cast<std::streamsize>(chunk->data.size()));
+			offset += static_cast<std::int64_t>(chunk->data.size());
+		}
+		ASSERT_TRUE(output.good());
+		EXPECT_EQ(offset, refreshed.at("native-share").bytes);
+	}
+	transfer.reset();
+	ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(guest, "native-share", freshDigest, received));
+	const auto newStage = LanModPackageStage::stageVerifiedArchive(guest, "native-share", freshDigest);
+	ASSERT_TRUE(newStage);
+	EXPECT_TRUE(fs::is_regular_file(*newStage / "Mods" / "units" / "mod.json"));
+	EXPECT_TRUE(LanModArchiveCache::findVerifiedArchive(guest, "native-share", digest));
+	EXPECT_TRUE(LanHostModPublisher::publishApprovedMissingRoots(changedMods, {"native-share", "native-later"}, host, cancelled).empty());
+	EXPECT_EQ(ModVerificationInfo::buildHostArchiveManifest(changedMods, host).at("native-share").sha256, freshDigest);
+	EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(
+		ModVerificationInfo::inspectHostArchiveAvailability(needs, refreshed, guest), refreshed), 0U);
+
+	// If the owner explicitly replaces the base share, the marker no longer
+	// owns its bytes. It becomes a manual share and is never superseded.
+	fs::copy_file(freshArchive, archive, fs::copy_options::overwrite_existing);
+	auto thirdVersion = changedMods;
+	thirdVersion.at("native-share.units").version = CModVersion::fromString("3.0");
+	EXPECT_EQ(ModVerificationInfo::hostArchivePathForRoot(thirdVersion, host, "native-share"), archive);
+	EXPECT_TRUE(LanHostModPublisher::publishApprovedMissingRoots(thirdVersion, {"native-share"}, host, cancelled).empty());
+	EXPECT_EQ(ModVerificationInfo::buildHostArchiveManifest(thirdVersion, host).at("native-share").sha256, freshDigest);
 }
 
 TEST(LanModSyncTest, HostStagedArchiveManifestFeedsGuestVerifiedCachePreflight)

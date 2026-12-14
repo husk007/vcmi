@@ -26,7 +26,7 @@ namespace LanHostModPublisher
 
 /// Create a new share from an explicitly approved installed root. Existing shares are never replaced.
 inline bool publishMissingRoot(const std::filesystem::path & userData, const TModID & rootId,
-	const std::atomic<bool> & cancelled)
+	const ModCompatibilityInfo & activeMods, const std::atomic<bool> & cancelled)
 {
 	namespace fs = std::filesystem;
 	if(rootId.empty() || rootId == "core" || rootId == "vcmi"
@@ -37,7 +37,8 @@ inline bool publishMissingRoot(const std::filesystem::path & userData, const TMo
 	const auto mods = userData / "Mods";
 	const auto root = mods / rootId;
 	const auto shares = userData / "lan-mod-shares";
-	const auto destination = shares / (rootId + ".zip");
+	const auto base = shares / (rootId + ".zip");
+	const auto destination = ModVerificationInfo::hostArchivePathForRoot(activeMods, userData, rootId);
 	const auto partial = shares / (".part-" + LanRelaunchToken::generate());
 	bool ownsPartial = false;
 	try
@@ -141,7 +142,32 @@ inline bool publishMissingRoot(const std::filesystem::path & userData, const TMo
 		}
 		if(cancelled)
 			throw std::runtime_error("LAN publication cancelled");
+		// Only first native publication records ownership. A later source
+		// version gets its own immutable file; explicit ZIPs are never replaced.
+		std::optional<std::string> originDigest;
+		if(destination == base)
+		{
+			originDigest = ModArchiveDigest::sha256File(partial, LanModArchiveCache::maxArchiveBytes);
+			if(!originDigest)
+				throw std::runtime_error("Cannot hash native LAN archive");
+		}
 		AtomicModSettings::publishWithoutReplacing(partial, destination);
+		if(originDigest)
+		{
+			try
+			{
+				const auto marker = shares / (rootId + ".zip.native-origin");
+				if(!AtomicModSettings::createNew(marker,
+					ModVerificationInfo::fingerprintHostArchiveRoot(activeMods, rootId) + "\n" + *originDigest + "\n"))
+					logGlobal->warn("LAN mod '%s': native origin could not be made durable", rootId);
+			}
+			catch(const std::exception & e)
+			{
+				// The published ZIP remains usable as an explicit share. Do not
+				// claim that an untracked archive can be refreshed automatically.
+				logGlobal->warn("LAN mod '%s': native origin not recorded: %s", rootId, e.what());
+			}
+		}
 		std::error_code cleanup;
 		fs::remove(partial, cleanup);
 		logGlobal->info("LAN mod '%s': published approved installed root", rootId);
@@ -169,7 +195,7 @@ inline std::set<TModID> publishApprovedMissingRoots(const ModCompatibilityInfo &
 	{
 		if(cancelled)
 			break;
-		if(approved.contains(root) && publishMissingRoot(userData, root, cancelled))
+		if(approved.contains(root) && publishMissingRoot(userData, root, activeMods, cancelled))
 			published.insert(root);
 	}
 	return published;

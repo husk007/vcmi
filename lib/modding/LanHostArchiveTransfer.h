@@ -121,7 +121,7 @@ public:
             return {};
 
         auto transfer = std::unique_ptr<LanHostArchiveTransfer>(new LanHostArchiveTransfer);
-        const auto path = userDataPath / "lan-mod-shares" / (requestedRoot + ".zip");
+        const auto path = ModVerificationInfo::hostArchivePathForRoot(selected, userDataPath, requestedRoot);
 #ifdef _WIN32
         transfer->archive = ModArchiveDigest::detail::openRegularArchiveNoFollow(path);
         if(transfer->archive == INVALID_HANDLE_VALUE)

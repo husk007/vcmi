@@ -12,7 +12,9 @@
 #include "ModArchiveDigest.h"
 #include "LanModArchiveCache.h"
 
+#include <array>
 #include <chrono>
+#include <fstream>
 #include <mutex>
 
 #include "CModHandler.h"
@@ -322,6 +324,53 @@ static bool isHostShareDirectory(const std::filesystem::path & directory)
 	return std::filesystem::is_directory(std::filesystem::symlink_status(directory, error)) && !error;
 }
 
+std::string ModVerificationInfo::fingerprintHostArchiveRoot(const ModCompatibilityInfo & activeMods, const TModID & rootId)
+{
+	ModCompatibilityInfo selected;
+	for(const auto & [modId, info] : activeMods)
+		if(modId == rootId || modId.starts_with(rootId + "."))
+			selected.emplace(modId, info);
+	return fingerprintHostMods(selected);
+}
+
+std::filesystem::path ModVerificationInfo::hostArchivePathForRoot(const ModCompatibilityInfo & activeMods,
+	const std::filesystem::path & userDataPath, const TModID & rootId)
+{
+	namespace fs = std::filesystem;
+	if(!isValidLanModId(rootId) || rootId.find('.') != rootId.npos)
+		return {};
+	const auto shares = userDataPath / "lan-mod-shares";
+	const auto base = shares / (rootId + ".zip");
+	if(!isHostShareDirectory(shares) || !LanModArchiveCache::isAllowedArchiveSize(base))
+		return base;
+
+	// An untracked ZIP is an explicit host share. Never replace or silently
+	// supersede it. A native origin binds both the original metadata and bytes.
+	const auto marker = shares / (rootId + ".zip.native-origin");
+	std::error_code error;
+	if(!fs::is_regular_file(fs::symlink_status(marker, error)) || error)
+		return base;
+	std::array<char, 130> record{};
+	std::ifstream input(marker, std::ios::binary);
+	if(!input.read(record.data(), record.size()) || input.peek() != std::char_traits<char>::eof()
+		|| record[64] != '\n' || record[129] != '\n')
+		return base;
+	const std::string initialFingerprint(record.data(), 64);
+	const std::string initialDigest(record.data() + 65, 64);
+	if(!ModArchiveDigest::isSha256(initialFingerprint) || !ModArchiveDigest::isSha256(initialDigest))
+		return base;
+	const auto actualDigest = hostArchiveDigest(base);
+	if(!actualDigest || !ModArchiveDigest::sameSha256(initialDigest, *actualDigest))
+		return base; // The owner replaced the explicit share after publication.
+
+	const auto currentFingerprint = fingerprintHostArchiveRoot(activeMods, rootId);
+	if(currentFingerprint == initialFingerprint)
+		return base;
+	// Keep the initial native ZIP and every previous variant untouched. Until
+	// the new publication is ready, the old bytes must not be offered as current.
+	return shares / (rootId + "." + currentFingerprint + ".zip");
+}
+
 std::set<TModID> ModVerificationInfo::findUnpublishedHostGameplayRoots(
 	const ModCompatibilityInfo & activeMods, const std::filesystem::path & userDataPath)
 {
@@ -330,7 +379,7 @@ std::set<TModID> ModVerificationInfo::findUnpublishedHostGameplayRoots(
 	if(isHostShareDirectory(shareDirectory))
 		std::erase_if(missing, [&](const auto & rootId)
 		{
-			return LanModArchiveCache::isAllowedArchiveSize(shareDirectory / (rootId + ".zip"));
+			return LanModArchiveCache::isAllowedArchiveSize(hostArchivePathForRoot(activeMods, userDataPath, rootId));
 		});
 	return missing;
 }
@@ -358,7 +407,7 @@ std::set<TModID> ModVerificationInfo::findNativeHostPublicationCandidates(
 		std::error_code ec;
 		if(!isHostShareDirectory(root) || !fs::is_regular_file(fs::symlink_status(root / "mod.json", ec)) || ec)
 			return true;
-		return fs::symlink_status(shares / (rootId + ".zip"), ec).type() != fs::file_type::not_found;
+		return fs::symlink_status(hostArchivePathForRoot(activeMods, userDataPath, rootId), ec).type() != fs::file_type::not_found;
 	});
 	return missing;
 }
@@ -377,7 +426,7 @@ ModArchiveManifest ModVerificationInfo::buildHostArchiveManifest(
 		if(manifest.size() >= 64)
 			break;
 
-		const auto archive = shareDirectory / (rootId + ".zip");
+		const auto archive = hostArchivePathForRoot(activeMods, userDataPath, rootId);
 		if(!LanModArchiveCache::isAllowedArchiveSize(archive))
 			continue;
 		const auto digest = hostArchiveDigest(archive);

@@ -132,7 +132,7 @@ uint16_t CVCMIServer::startAcceptingIncomingConnections(bool listenForConnection
 		{
 			ModCompatibilityInfo activeMods;
 			for(const auto & id : LIBRARY->modh->getActiveMods())
-				activeMods.emplace(id, LIBRARY->modh->getModInfo(id).getVerificationInfo());
+				activeMods.emplace(id, LIBRARY->modh->getLanModVerificationInfo(id));
 			const std::set<TModID> approved(configured.begin(), configured.end());
 			const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
 			lanPublicationThread = std::thread([this, activeMods = std::move(activeMods), approved, userData]()

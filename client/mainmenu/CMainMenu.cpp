@@ -842,7 +842,7 @@ void CMultiPlayers::enterSelectionScreen()
 	{
 		ModCompatibilityInfo activeMods;
 		for(const auto & id : LIBRARY->modh->getActiveMods())
-			activeMods.emplace(id, LIBRARY->modh->getModInfo(id).getVerificationInfo());
+			activeMods.emplace(id, LIBRARY->modh->getLanModVerificationInfo(id));
 		auto candidates = ModVerificationInfo::findNativeHostPublicationCandidates(activeMods,
 			std::filesystem::path(VCMIDirs::get().userDataPath().native()));
 		const auto configured = settings["server"]["lanShareApprovedRoots"].convertTo<std::vector<std::string>>();

@@ -133,7 +133,13 @@ struct DLL_LINKAGE ModVerificationInfo
 	{
 		return !approvedDigest.empty() && approvedDigest == (installedOnly ? fingerprintHostMods(mods) : fingerprintLanHostOffer(mods, archives));
 	}
-	/// Host-side preflight: gameplay roots without an eligible share file, before hashing or transfer.
+	/// Fingerprint only the active metadata of one root and its submods.
+	static std::string fingerprintHostArchiveRoot(const ModCompatibilityInfo & activeMods, const TModID & rootId);
+	/// Resolve an explicit share or a tracked native publication for the current root metadata.
+	/// The same path is used for preview, publication and the pinned transfer.
+	static std::filesystem::path hostArchivePathForRoot(const ModCompatibilityInfo & activeMods,
+		const std::filesystem::path & userDataPath, const TModID & rootId);
+	/// Host-side preflight: gameplay roots without an eligible share file.
 	static std::set<TModID> findUnpublishedHostGameplayRoots(const ModCompatibilityInfo & activeMods,
 		const std::filesystem::path & userDataPath);
 	/// Missing gameplay roots eligible for native publication from the user's installed Mods directory.

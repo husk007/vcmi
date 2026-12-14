@@ -70,7 +70,7 @@ void ApplyOnServerNetPackVisitor::visitLobbyQueryState(LobbyQueryState & pack)
 		response.offset = request->offset;
 		ModCompatibilityInfo activeMods;
 		for(const auto & modId : LIBRARY->modh->getActiveMods())
-			activeMods.emplace(modId, LIBRARY->modh->getModInfo(modId).getVerificationInfo());
+			activeMods.emplace(modId, LIBRARY->modh->getLanModVerificationInfo(modId));
 		// A 64 KiB request must not trigger another full ZIP SHA-256 pass.
 		// Bind the verified, pinned source to this registered guest until EOF.
 		if(request->offset == 0)
