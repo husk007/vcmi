@@ -2244,7 +2244,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
 		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
 			&& selectedHost.approvedHostModsSha256 == approvedHostModsSha256
-			&& room && room->allowsLanArchiveConsent())
+			&& room && room->allowsLanArchiveConsent()
+			&& (resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_ONLY || room->allowsLanArchiveJoinAfterPreparation()))
 		{
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
 			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, showArchiveConsent, resumeArchiveConsent]()
@@ -2253,9 +2254,9 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 					&& ENGINE->windows().isTopWindow(openRoom.get())
 					&& getState() == EClientState::NONE && !networkConnection
 					&& openRoom->matchesLanArchiveOffer(approvedHostModsSha256)
-					&& openRoom->allowsLanArchiveConsent())
-					showArchiveConsent(resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_AND_JOIN
-						&& openRoom->allowsLanArchiveJoinAfterPreparation());
+					&& openRoom->allowsLanArchiveConsent()
+					&& (resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_ONLY || openRoom->allowsLanArchiveJoinAfterPreparation()))
+					showArchiveConsent(resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_AND_JOIN);
 			});
 		}
 		else

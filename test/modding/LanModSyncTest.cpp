@@ -10146,6 +10146,76 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_TRUE(sendEnter()); // Refresh the blocked preview.
 						ASSERT_TRUE(waitForPreview("LAN mod preview awaiting explicit archive consent", publishedOffset));
 						RecordProperty("guiStaleArchiveConsentRefresh", "passed");
+
+						// A full room must not silently convert Prepare and Join into Prepare Only.
+						PreviewGuest openRoom(true);
+						network->getContext().restart();
+						network->connectToRemote(openRoom, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(3));
+						ASSERT_TRUE(openRoom.error.empty()) << openRoom.error;
+						const auto * open = dynamic_cast<LobbyModSyncPreview *>(openRoom.response.get());
+						ASSERT_NE(open, nullptr);
+						ASSERT_TRUE(open->hasCapacityFor(1));
+						const auto occupiedSeats = open->participantNames.size();
+						const auto remainingSeats = open->humanPlayerSlots - occupiedSeats;
+						openRoom.connection->close();
+
+						JoinGuest holder;
+						holder.uuid = "00000000-0000-4000-8000-000000000203";
+						holder.playerName = "LAN archive consent late capacity holder";
+						for(std::size_t seat = 1; seat < remainingSeats; ++seat)
+							holder.additionalPlayerNames.push_back("LAN archive consent late seat " + std::to_string(seat));
+						const auto releaseHolder = vstd::makeScopeGuard([&]()
+						{
+							if(holder.connection && !holder.disconnected)
+							{
+								holder.connection->close();
+								network->getContext().restart();
+								network->getContext().run_for(std::chrono::milliseconds(500));
+							}
+						});
+						network->getContext().restart();
+						network->connectToRemote(holder, hostAddress, static_cast<std::uint16_t>(port));
+						network->getContext().run_for(std::chrono::seconds(4));
+						ASSERT_TRUE(holder.joined) << holder.error;
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations + remainingSeats);
+						previousRegistrations = host.observedGuestNames.size();
+
+						const auto fullOffset = readFreshPreviewLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForPreview("LAN fresh preview requires player review", fullOffset));
+						ASSERT_TRUE(waitForPreview("LAN archive consent paused by fresh lobby preview", fullOffset));
+						ASSERT_NE(readFreshPreviewLog().find("LAN mod preview full; awaiting explicit archive consent", fullOffset), std::string::npos);
+						ASSERT_EQ(readFreshPreviewLog().find("LAN archive trust dialog opened", fullOffset), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+						holder.connection->close();
+
+						bool reopened = false;
+						const auto reopenDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+						while(!reopened && std::chrono::steady_clock::now() < reopenDeadline)
+						{
+							PreviewGuest preview(true);
+							network->getContext().restart();
+							network->connectToRemote(preview, hostAddress, static_cast<std::uint16_t>(port));
+							network->getContext().run_for(std::chrono::seconds(2));
+							ASSERT_TRUE(preview.error.empty()) << preview.error;
+							const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+							ASSERT_NE(room, nullptr);
+							reopened = room->participantNames.size() == occupiedSeats && room->hasCapacityFor(1);
+							preview.connection->close();
+						}
+						ASSERT_TRUE(reopened);
+						const auto reopenedOffset = readFreshPreviewLog().size();
+						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(waitForPreview("LAN mod preview awaiting explicit archive consent", reopenedOffset));
+						ASSERT_EQ(readFreshPreviewLog().find("LAN archive trust dialog opened", reopenedOffset), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						RecordProperty("guiArchiveConsentCapacityChangeRequiresReview", "passed");
 					}
 				}
 				const auto idleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);

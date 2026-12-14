@@ -1,6 +1,6 @@
 # VCMI Hourly Runner — current state
 
-**Checkpoint:** 2026-12-14.
+**Checkpoint:** 2026-12-15.
 
 ## Configuration
 
@@ -32,7 +32,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 4. M5: [Android CI #49084141174](https://github.com/husk007/vcmi/actions/runs/49084141174) on `01b8788`: new [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49084141174/artifacts/16664567273), v1/v2 verified, expires Dec 20. Physical GUI acceptance still requires owned Heroes III data.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
 6. M5 Android: historic two-phone stall on divergent `02f151b` remains unverified. [Tools #49089852575](https://github.com/husk007/vcmi/actions/runs/49089852575) passed; [updated kit](https://github.com/husk007/vcmi/actions/runs/49089852575/artifacts/16665782881) includes both-device failure logs.
-7. M2–M5: [Linux #49378172984](https://github.com/husk007/vcmi/actions/runs/49378172984) on `3a9dd3d`: SUCCESS, full build, 123/123 LAN, 2/2 map, 4/4 additional matches, silent live host replacement and versioned native archive transfer/cache evidence. [Linux kit](https://github.com/husk007/vcmi/actions/runs/49378172984/artifacts/16809801781), [evidence](https://github.com/husk007/vcmi/actions/runs/49378172984/artifacts/16809007150), expire Dec 21. Licensed SDL job skipped; no LAN_PASS. Returning guest upgrade/renegotiation checkpoint pending.
+7. M2–M5: [Linux #49401736680](https://github.com/husk007/vcmi/actions/runs/49401736680) on `1c7d07b`: SUCCESS, full build, 123/123 LAN, 2/2 map, 4/4 additional matches, returning native guest renegotiation and cache reuse passed. [Linux kit](https://github.com/husk007/vcmi/actions/runs/49401736680/artifacts/16817544734), [map](https://github.com/husk007/vcmi/actions/runs/49401736680/artifacts/16818568259), [evidence](https://github.com/husk007/vcmi/actions/runs/49401736680/artifacts/16818558365), expire Dec 21. Licensed SDL job skipped; no LAN_PASS. Next: validate fresh-preview review and unchanged Prepare/Join intent.
 
 ## Evidence/reporting discipline
 
