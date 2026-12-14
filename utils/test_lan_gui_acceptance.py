@@ -301,20 +301,24 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                                           "guiRepeatTimedWaitingGuests"}
         for mode, marker in (("silent", "guiSilentHostLossPersonalReload"),
                              ("abrupt", "guiAbruptHostLossPersonalReload")):
-            write_report((interruption_common | {marker}) - {"guiBothGuestsAppliedSecondDayMovement"})
+            markers = {marker}
+            if mode == "abrupt":
+                markers |= {"guiRepeatHostLossRejoinedZeroPayload",
+                            "guiRepeatHostLossReplacementMatchCompleted"}
+            expected = interruption_common | markers
+            write_report(expected - {"guiBothGuestsAppliedSecondDayMovement"})
             self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
                              {"guiBothGuestsAppliedSecondDayMovement"})
             write_report(interruption_common)
-            self.assertEqual(missing_gui_match_evidence(report, interruption=mode), {marker})
-            write_report((interruption_common | {marker}) - {"guiChangedGameplayContentPersonalReload"})
-            self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
-                             {"guiChangedGameplayContentPersonalReload"})
-            write_report(interruption_common | {marker})
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode), markers)
+            for missing_marker in markers | {"guiChangedGameplayContentPersonalReload"}:
+                write_report(expected - {missing_marker})
+                self.assertEqual(missing_gui_match_evidence(report, interruption=mode), {missing_marker})
+            write_report(expected)
             self.assertFalse(missing_gui_match_evidence(report, interruption=mode))
             self.assertTrue(missing_gui_match_evidence(report))
-            write_report(interruption_common | {marker}, "<skipped/>")
-            self.assertEqual(missing_gui_match_evidence(report, interruption=mode),
-                             interruption_common | {marker})
+            write_report(expected, "<skipped/>")
+            self.assertEqual(missing_gui_match_evidence(report, interruption=mode), expected)
         fresh_loss = (FRESH_GUI_MATCH_PROPERTIES - {
             "guiFreshDownloadCompletedMatch", "guiDownloadedGuestCompletedMatch",
             "guiBothGuestsReloadedPersonalResourcesAfterMatch", "guiNoArchivePayloadDuringMatch",
@@ -382,7 +386,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 (False, "silent", "silent-host-loss",
                  interruption_common | {"guiSilentHostLossPersonalReload"}),
                 (False, "abrupt", "abrupt-host-loss",
-                 interruption_common | {"guiAbruptHostLossPersonalReload"})):
+                 interruption_common | {"guiAbruptHostLossPersonalReload",
+                                        "guiRepeatHostLossRejoinedZeroPayload",
+                                        "guiRepeatHostLossReplacementMatchCompleted"})):
             properties = "".join(f'<property name="{name}" value="passed"/>' for name in required)
             report.write_text(
                 '<testsuites><testsuite><testcase classname="LanModSyncTest" '

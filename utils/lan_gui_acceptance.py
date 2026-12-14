@@ -279,6 +279,9 @@ def required_gui_match_properties(*, fresh_match=False, interruption=None):
         if fresh_match:
             required = (required - {"guiFreshDownloadCompletedMatch"}) | {
                 "guiFreshDownloadHostLossPersonalReload", "guiFreshDownloadHostLossRejoinedZeroPayload", "guiFreshDownloadHostLossReplacementMatchCompleted"}
+        elif interruption == "abrupt":
+            required = required | {"guiRepeatHostLossRejoinedZeroPayload",
+                                   "guiRepeatHostLossReplacementMatchCompleted"}
     return required
 
 
@@ -442,9 +445,8 @@ def run(args: argparse.Namespace) -> int:
                     env["VCMI_LAN_TEST_SILENT_HOST_PID"] = str(server.pid)
                 if args.drop_host:
                     env["VCMI_LAN_TEST_DROP_HOST_PID"] = str(server.pid)
-                    if args.fresh_match:
-                        env["VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_DATA"] = host_env["XDG_DATA_HOME"]
-                        env["VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_CONFIG"] = host_env["XDG_CONFIG_HOME"]
+                    env["VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_DATA"] = host_env["XDG_DATA_HOME"]
+                    env["VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_CONFIG"] = host_env["XDG_CONFIG_HOME"]
                 with test_log.open("w", encoding="utf-8") as test_out:
                     completed = subprocess.run([
                         xvfb, "--auto-servernum", "--server-args=-screen 0 1280x720x24",
@@ -496,10 +498,8 @@ def run(args: argparse.Namespace) -> int:
                     elif args.drop_host:
                         print("Both GUI guests completed their first turn, lost the isolated host "
                               "abruptly, and restored and reloaded their personal presets with zero extra payload.")
-                        if args.fresh_match:
-                            print("The initial download guest recovered its private mods and retained the "
-                                  "verified archive after host loss during its first match; "
-                                  "then joined the replacement server and restored again without payload.")
+                        print("Both recovered guest profiles joined a replacement server, completed "
+                              "another match and restored their own presets without archive payload.")
                     elif not args.start_map:
                         print("The generated three-player map completed a full match: both GUI "
                               "guests received defeat results and restored their own presets.")
@@ -2356,8 +2356,9 @@ def main() -> int:
                                "without injected offer changes or a guest crash")
     parser.add_argument("--drop-host", action="store_true",
                         help="terminate only the disposable host after day one and require both "
-                             "real SDL clients to restore and reload their original presets; "
-                             "combine with --fresh-match to interrupt the first downloaded match")
+                             "real SDL clients to restore their original presets and complete a "
+                             "replacement match without archive payload; combine with --fresh-match "
+                             "to interrupt the first downloaded match")
     parser.add_argument("--silent-host", action="store_true",
                         help="pause the isolated Linux host after day one, or in the registered lobby "
                              "with --lobby-only, and require TCP timeout recovery")

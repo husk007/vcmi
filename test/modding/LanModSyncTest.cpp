@@ -11379,11 +11379,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_EQ(hostPayloadBytes(), beforeLossPayload);
 						RecordProperty(silentHost ? "guiSilentHostLossPersonalReload"
 							: "guiAbruptHostLossPersonalReload", "passed");
-						if(freshDownloadMatch)
+						if(droppedHost)
 						{
-							ASSERT_NE(droppedHost, nullptr);
 							ASSERT_TRUE(host.gameplayOutcomes.empty());
-							RecordProperty("guiFreshDownloadHostLossPersonalReload", "passed");
+							if(freshDownloadMatch)
+								RecordProperty("guiFreshDownloadHostLossPersonalReload", "passed");
 							// Restart a real server with the same published archives, but separate
 							// telemetry, and rejoin from the recovered guest's existing profile.
 							const char * replacementData = std::getenv("VCMI_LAN_TEST_GUI_REPLACEMENT_HOST_DATA");
@@ -11684,8 +11684,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							ASSERT_EQ(finalArchive, retained);
 							ASSERT_EQ(fs::last_write_time(*finalArchive), *guiArchiveWriteTimeAfterJoin);
 							ASSERT_EQ(readLog(replacementLog).find("LAN archive payload:"), std::string::npos);
-							RecordProperty("guiFreshDownloadHostLossReplacementMatchCompleted", "passed");
-							RecordProperty("guiFreshDownloadHostLossRejoinedZeroPayload", "passed");
+							RecordProperty(freshDownloadMatch ? "guiFreshDownloadHostLossReplacementMatchCompleted"
+								: "guiRepeatHostLossReplacementMatchCompleted", "passed");
+							RecordProperty(freshDownloadMatch ? "guiFreshDownloadHostLossRejoinedZeroPayload"
+								: "guiRepeatHostLossRejoinedZeroPayload", "passed");
 						}
 					}
 					else
