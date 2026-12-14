@@ -8969,6 +8969,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		const char * silentHostForPreview = std::getenv("VCMI_LAN_TEST_SILENT_HOST_PID");
 		const char * cancelHostForPreview = std::getenv("VCMI_LAN_TEST_GUI_HOST_PID");
 		bool cancelledInstalledProfile = false;
+		bool recoveredFullRoomProfile = false;
 		enum class PreviewFailure { STALE_OFFER, CONTENT_MISMATCH, CANCEL, TIMEOUT, FULL_ROOM };
 		for(const auto failure : {PreviewFailure::STALE_OFFER, PreviewFailure::CONTENT_MISMATCH, PreviewFailure::CANCEL, PreviewFailure::TIMEOUT, PreviewFailure::FULL_ROOM})
 		{
@@ -8984,9 +8985,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				continue;
 			const std::string profilePrefix = silentPreview ? "silent-preview-" : (cancelPreview ? "cancel-preview-"
 				: (changedContent ? "changed-content-" : (fullRoom ? "full-room-" : "rejected-")));
-			// In match mode both the stale offer and cancellation must recover
-			// the same installed-only profile that subsequently joins and plays.
-			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview);
+			// Reuse the installed-only profile for rejection, cancellation and full-room
+			// rollback, then join and play with that same profile.
+			const bool reuseInstalledProfile = freshInstalledJoin && (failure == PreviewFailure::STALE_OFFER || cancelPreview || fullRoom);
 			const auto rejectedConfig = reuseInstalledProfile ? configRoot : sandbox / (profilePrefix + "config");
 			const auto rejectedData = reuseInstalledProfile ? firstDataHome : sandbox / (profilePrefix + "data");
 			const auto rejectedCache = reuseInstalledProfile ? firstCacheHome : sandbox / (profilePrefix + "cache");
@@ -9264,6 +9265,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					reopened.connection->close();
 				}
 				ASSERT_TRUE(seatsReleased);
+				recoveredFullRoomProfile = reuseInstalledProfile;
 			}
 			RecordProperty(silentPreview ? "guiSilentPreviewPersonalReload"
 				: (cancelPreview ? "guiCancelledPreviewPersonalReload"
@@ -10737,6 +10739,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				if(cancelHostForPreview)
 					ASSERT_TRUE(cancelledInstalledProfile) << "The explicit Join must reuse the recovered cancelled guest profile";
+				ASSERT_TRUE(recoveredFullRoomProfile) << "The explicit Join must reuse the profile restored after a full-room automatic rejoin rejection";
+				RecordProperty("guiFullRoomRecoveredProfileExplicitJoin", "passed");
 				RecordProperty("guiRejectedOfferThenExplicitJoin", "passed");
 			}
 		}

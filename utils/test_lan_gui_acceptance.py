@@ -272,7 +272,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         write_report(required - {"guiStaleArchiveConsentRefresh"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiStaleArchiveConsentRefresh"})
         for marker in ("guiFullRoomRejoinPersonalReload", "guiFullRoomInstalledOnlyPlanRefresh",
-                       "guiInstalledOnlyCapacityRaceExplicitJoin"):
+                       "guiInstalledOnlyCapacityRaceExplicitJoin", "guiFullRoomRecoveredProfileExplicitJoin"):
             write_report(required - {marker})
             self.assertEqual(missing_gui_match_evidence(report), {marker})
             self.assertNotIn(marker, FRESH_GUI_MATCH_PROPERTIES)
@@ -291,6 +291,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
                           "guiFullRoomInstalledOnlyPlanRefresh", "guiInstalledOnlyCapacityRaceExplicitJoin",
+                          "guiFullRoomRecoveredProfileExplicitJoin",
                           "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"})
         interruption_common = required - {"guiDownloadedGuestCompletedMatch",
                                           "guiBothGuestsReloadedPersonalResourcesAfterMatch",
