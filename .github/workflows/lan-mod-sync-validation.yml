@@ -372,8 +372,11 @@ jobs:
             if [ -n "$replacement_watch_pid" ]; then
               kill "$replacement_watch_pid" 2>/dev/null || true
             fi
-            sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true
+            # A failed silent-host test can leave a SIGSTOP'ed process. TERM
+            # alone cannot reap it and would hang the failure-reporting path.
+            sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill -KILL 2>/dev/null || true
             if [ -n "$host_pid" ]; then
+              sudo kill -KILL "$host_pid" 2>/dev/null || true
               wait "$host_pid" 2>/dev/null || true
             fi
             sudo ip netns delete "$namespace" 2>/dev/null || true
@@ -525,23 +528,51 @@ jobs:
               export VCMI_LAN_TEST_REPLACEMENT_PORT="$replacement_port"
               export VCMI_LAN_TEST_REPLACEMENT_READY="$replacement_prefix-ready"
               export VCMI_LAN_TEST_REPLACEMENT_LOG="$replacement_prefix-host-cache/vcmi/VCMI_Server_log.txt"
+              rm -f "$VCMI_LAN_TEST_REPLACEMENT_READY"
               (
-                while kill -0 "$VCMI_LAN_TEST_CACHE_MATCH_HOST_PID" 2>/dev/null; do sleep 0.5; done
+                # kill -0 also succeeds for a zombie (or a reused PID).
+                # Wait for the old real server's TCP listener to disappear
+                # instead: SIGSTOP leaves it open, SIGKILL releases it even
+                # if the sudo/runuser wrapper has not reaped the process yet.
+                echo "Waiting for interrupted host PID $VCMI_LAN_TEST_CACHE_MATCH_HOST_PID on port $port"
+                old_listener_gone=0
+                for attempt in $(seq 1 1200); do
+                  listeners="$(sudo ip netns exec "$namespace" ss -H -ltn "sport = :$port")"
+                  if [ -z "$listeners" ]; then
+                    old_listener_gone=1
+                    break
+                  fi
+                  sleep 0.5
+                done
+                if [ "$old_listener_gone" -ne 1 ]; then
+                  echo "Interrupted host listener never closed" >&2
+                  ps -p "$VCMI_LAN_TEST_CACHE_MATCH_HOST_PID" -o pid,ppid,stat,comm || true
+                  exit 1
+                fi
+                echo "Old listener closed; starting replacement on port $replacement_port"
                 sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
                   HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
                   XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$replacement_prefix-host-cache" \
                   ./vcmiserver --port "$replacement_port" &
                 replacement_server=$!
                 for attempt in $(seq 1 80); do
-                  kill -0 "$replacement_server"
+                  if ! kill -0 "$replacement_server"; then
+                    echo "Replacement host exited before opening port $replacement_port" >&2
+                    exit 1
+                  fi
                   # Inspect the listener without making a disposable TCP connection.
-                  if sudo ip netns exec "$namespace" ss -H -ltn "sport = :$replacement_port" | grep -q .; then
+                  listeners="$(sudo ip netns exec "$namespace" ss -H -ltn "sport = :$replacement_port")"
+                  if [ -n "$listeners" ]; then
                     touch "$VCMI_LAN_TEST_REPLACEMENT_READY"
+                    echo "Replacement host ready on port $replacement_port"
                     break
                   fi
                   sleep 0.5
                 done
-                test -f "$VCMI_LAN_TEST_REPLACEMENT_READY"
+                if [ ! -f "$VCMI_LAN_TEST_REPLACEMENT_READY" ]; then
+                  echo "Replacement host did not open port $replacement_port" >&2
+                  exit 1
+                fi
                 wait "$replacement_server"
               ) > "$replacement_prefix-host.log" 2>&1 &
               replacement_watch_pid=$!
@@ -573,7 +604,8 @@ jobs:
             # replace the archive already used by the guest's digest cache.
             test "$(sha256sum "$native_archive" | cut -d ' ' -f 1)" = "$native_digest"
             test "$(sha256sum "$share_dir/lan-ci-fixture.zip" | cut -d ' ' -f 1)" = "$explicit_digest"
-            port=$((port + 1))
+            # Reserve a distinct replacement port even across match cases.
+            port=$((port + 2))
           done
           unset VCMI_LAN_TEST_MIXED_MATCH VCMI_LAN_TEST_INTERRUPT_ACTIVE_MATCH VCMI_LAN_TEST_SILENT_ACTIVE_MATCH
 
