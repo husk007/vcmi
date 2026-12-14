@@ -368,6 +368,32 @@ jobs:
           namespace=vcmi-lan-host
           host_pid=
           replacement_watch_pid=
+          # The test processes own disposable servers. A successful GoogleTest
+          # must not leave the job blocked in an unbounded shell wait.
+          reap_lan_job() {
+            local pid="$1" label="$2" state attempt
+            for attempt in $(seq 1 60); do
+              state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+              if [[ -z "$state" || "$state" == Z* ]]; then
+                wait "$pid" 2>/dev/null || true
+                echo "Reaped $label (PID $pid)"
+                return 0
+              fi
+              sleep 0.25
+            done
+            echo "Forcing cleanup of $label (PID $pid, state $state)" >&2
+            sudo kill -KILL "$pid" 2>/dev/null || true
+            for attempt in $(seq 1 20); do
+              state="$(ps -p "$pid" -o stat= 2>/dev/null || true)"
+              if [[ -z "$state" || "$state" == Z* ]]; then
+                wait "$pid" 2>/dev/null || true
+                return 0
+              fi
+              sleep 0.25
+            done
+            echo "Could not reap $label (PID $pid, state $state)" >&2
+            return 1
+          }
           cleanup_lan_host() {
             if [ -n "$replacement_watch_pid" ]; then
               kill "$replacement_watch_pid" 2>/dev/null || true
@@ -377,7 +403,10 @@ jobs:
             sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill -KILL 2>/dev/null || true
             if [ -n "$host_pid" ]; then
               sudo kill -KILL "$host_pid" 2>/dev/null || true
-              wait "$host_pid" 2>/dev/null || true
+              reap_lan_job "$host_pid" "host wrapper" || true
+            fi
+            if [ -n "$replacement_watch_pid" ]; then
+              reap_lan_job "$replacement_watch_pid" "replacement watcher" || true
             fi
             sudo ip netns delete "$namespace" 2>/dev/null || true
             sudo ip link delete vcmi-lan-c 2>/dev/null || true
@@ -463,8 +492,8 @@ jobs:
 
           # A second independent host preserves the original legacy gameplay gate
           # while the cache-backed guest takes the released seat into a full match.
-          sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true
-          wait "$host_pid" 2>/dev/null || true
+          sudo ip netns pids "$namespace" 2>/dev/null | xargs -r sudo kill -KILL 2>/dev/null || true
+          reap_lan_job "$host_pid" "initial host wrapper"
           host_pid=
           # Occupy the legacy discovery port without answering probes. The
           # second match must negotiate via the selected game port over veth.
@@ -496,6 +525,7 @@ jobs:
               export VCMI_LAN_TEST_SILENT_ACTIVE_MATCH=1
             fi
             match_prefix="$RUNNER_TEMP/lan-$match_kind-match"
+            echo "Starting LAN match scenario: $match_kind"
             sudo ip netns exec "$namespace" runuser -u "$(id -un)" -- env \
               HOME="$HOME" LD_LIBRARY_PATH="$PWD" XDG_DATA_HOME="$RUNNER_TEMP/lan-host-data" \
               XDG_CONFIG_HOME="$RUNNER_TEMP/lan-host-config" XDG_CACHE_HOME="$match_prefix-host-cache" \
@@ -586,16 +616,19 @@ jobs:
               fi
               exit 1
             }
-            wait "$host_pid" 2>/dev/null || true
+            echo "GoogleTest passed for $match_kind; stopping disposable servers"
+            # The match and payload checks have already completed. Do not rely
+            # on a server with no connected clients processing SIGTERM.
+            # Keep the separate discovery reservation alive for the next case.
+            for pid in $(sudo ip netns pids "$namespace"); do
+              if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
+                sudo kill -KILL "$pid" 2>/dev/null || true
+              fi
+            done
+            reap_lan_job "$host_pid" "$match_kind host wrapper"
             host_pid=
             if [ "$match_kind" = interrupted ] || [ "$match_kind" = silent ]; then
-              # Only the replacement server and discovery reservation can remain.
-              for pid in $(sudo ip netns pids "$namespace"); do
-                if [ "$(ps -p "$pid" -o comm=)" = vcmiserver ]; then
-                  sudo kill "$pid" 2>/dev/null || true
-                fi
-              done
-              wait "$replacement_watch_pid" 2>/dev/null || true
+              reap_lan_job "$replacement_watch_pid" "$match_kind replacement watcher"
               replacement_watch_pid=
               unset VCMI_LAN_TEST_REPLACEMENT_PORT VCMI_LAN_TEST_REPLACEMENT_READY VCMI_LAN_TEST_REPLACEMENT_LOG
             fi
@@ -630,6 +663,10 @@ jobs:
           print("Linux real client interrupted multi-root mount/recovery: passed")
           print("Linux real client repeat cache mount/recovery: passed")
           print("Live host multi-root interrupted download retry: passed")
+          variant = case.find("./properties/property[@name='realNativeVariantTransferAndCacheReuse']")
+          if variant is None or variant.get("value") != "passed":
+              raise SystemExit("Missing real versioned native archive transfer/cache evidence")
+          print("Real versioned native archive transfer and cache reuse: passed")
           for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest", "liveDiscoveryRetiresPlayingHost"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":
