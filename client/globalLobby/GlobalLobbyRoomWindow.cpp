@@ -526,9 +526,10 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 	if(!lanTransferInProgress)
 	{
 		lanTransferInProgress = true;
-		buttonDownload->assignedKey = EShortcut::NONE; // Enter must not accidentally stop a download.
+		buttonDownload->assignedKey = EShortcut::LOBBY_STOP_DOWNLOAD; // Enter must not accidentally stop a download.
 		labelDownload->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveStopButton"));
 		buttonDownload->block(false);
+		logGlobal->info("LAN archive stop control available");
 	}
 	if(buttonPrepareOnly)
 		buttonPrepareOnly->block(true);

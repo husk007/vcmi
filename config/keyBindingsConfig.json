@@ -173,6 +173,7 @@
 		"lobbyToggleChat":          "C",
 		"lobbyRefreshPreview":      "F5",
 		"lobbyPrepareOnly":         "F6",
+		"lobbyStopDownload":        "F7",
 		"lobbyTurnOptions":         "T",
 		"lobbyCampaignSets":        "G",
 		"lobbyBattleMode":          "X",

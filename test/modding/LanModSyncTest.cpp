@@ -10850,6 +10850,47 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
 						RecordProperty("guiArchiveTrustDeclineThenRetry", "passed");
 
+						// Stall the isolated host before accepting consent so the real Stop
+						// control can be activated deterministically before any ZIP bytes arrive.
+						if(cancelHostForPreview)
+						{
+							const auto downloadHostPid = static_cast<pid_t>(std::stol(cancelHostForPreview));
+							ASSERT_GT(downloadHostPid, 1);
+							ASSERT_EQ(::kill(downloadHostPid, SIGSTOP), 0);
+							{
+								const auto resumeDownloadHost = vstd::makeScopeGuard([&]() { ::kill(downloadHostPid, SIGCONT); });
+								const auto beforeStop = trustLog().size();
+								ASSERT_TRUE(sendEnter());
+								ASSERT_TRUE(waitForTrustMarker("LAN archive stop control available", beforeStop));
+								ASSERT_TRUE(sendEnter("F7"));
+								ASSERT_TRUE(waitForTrustMarker("LAN archive download stopped in preview; verified packages retained", beforeStop));
+								ASSERT_EQ(trustLog().find("LAN archive preview refresh offered", beforeStop), std::string::npos);
+								ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+								ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+								ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+								ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+									syncedMods->archives.at(cachedRootId).sha256));
+								ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+								std::ifstream stoppedInput(freshSettings, std::ios::binary);
+								const std::string stoppedBytes((std::istreambuf_iterator<char>(stoppedInput)), std::istreambuf_iterator<char>());
+								ASSERT_FALSE(stoppedBytes.empty());
+								const JsonNode stoppedState(stoppedBytes.data(), stoppedBytes.size(), "Stopped GUI LAN download");
+								ASSERT_TRUE(stoppedState["lanSession"].isNull());
+								ASSERT_EQ(stoppedState["activePreset"].String(), secondOriginal["activePreset"].String());
+								ASSERT_EQ(stoppedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+							}
+							const auto beforeStopRefresh = trustLog().size();
+							ASSERT_TRUE(sendEnter("F5"));
+							ASSERT_TRUE(waitForTrustMarker("LAN mod preview awaiting explicit archive consent", beforeStopRefresh));
+							ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+							ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+							const auto beforeStopRetry = trustLog().size();
+							ASSERT_TRUE(sendEnter());
+							ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-and-join", beforeStopRetry));
+							ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+							RecordProperty("guiStoppedArchivePreviewRetry", "passed");
+						}
+
 						// Withdraw the disposable host share between consent and the
 						// first archive request. The real server must deny the stale
 						// request. Restore the share, refresh via the GUI, and require
