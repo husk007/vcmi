@@ -1,2 +1,2 @@
-2026-12-15 dc3c468c39fbc44d6feb47e267a3cb810749f381
-Validate latest Linux client (including prepare-only retry fix compiled on Android) and real bidirectional TCP packet burst after startup timeout renewal.
+2026-12-15 fb243b20ea5a7f00722a8d97a2b9da1ff6ca5b3e
+Repair vcmitest compilation failure in CI #49644737336: track HostClient disconnect in the real first- and second-day gameplay chat scenario. Run full Linux validation with the new required chat evidence.
