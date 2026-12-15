@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: 2d56e55265b36efc03ffcabbee5d5ef3578d36c4. Validate refreshed LAN preview, preserve Prepare and Join intent when lobby capacity changes, and run the real Linux LAN suite. Licensed GUI remains opt-in.
+Checkpoint: fd3fd4738821369c5cfa7a0b77e339cb11a78095. Validate production F7 stop-download control and the corrected repeat GUI evidence fixture with the full Linux LAN suite. Licensed GUI remains opt-in.
