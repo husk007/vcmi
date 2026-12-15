@@ -5288,6 +5288,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::optional<PlayerColor> ownedGameplayColor;
 		TurnConfirmation turnConfirmation;
 		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
+		std::vector<std::pair<PlayerColor, std::string>> observedChat;
 		std::optional<bool> endTurnAccepted;
 		std::map<int, bool> heroMoveResults;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5351,6 +5352,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					activeGameState->preInit(LIBRARY);
 					peer->setCallback(*activeGameState);
 				}
+				return;
+			}
+			if(const auto * chat = dynamic_cast<PlayerMessageClient *>(packet.get()))
+			{
+				observedChat.emplace_back(chat->player, chat->text);
 				return;
 			}
 			if(const auto * newDay = dynamic_cast<NewTurn *>(packet.get()))
@@ -5749,6 +5755,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::optional<PlayerColor> ownedGameplayColor;
 		TurnConfirmation turnConfirmation;
 		std::map<PlayerColor, TurnTimerInfo> observedTurnTimers;
+		std::vector<std::pair<PlayerColor, std::string>> observedChat;
 		std::optional<bool> endTurnAccepted;
 		std::map<int, bool> heroMoveResults;
 		std::optional<int3> lastSuccessfulHeroDestination;
@@ -5832,6 +5839,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			if(const auto * chunk = dynamic_cast<LobbyLanModArchiveChunk *>(packet.get()))
 			{
 				archiveChunk = std::make_unique<LobbyLanModArchiveChunk>(*chunk);
+				return;
+			}
+			if(const auto * chat = dynamic_cast<PlayerMessageClient *>(packet.get()))
+			{
+				observedChat.emplace_back(chat->player, chat->text);
 				return;
 			}
 			if(const auto * newDay = dynamic_cast<NewTurn *>(packet.get()))
@@ -8273,6 +8285,43 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			ASSERT_EQ(ownedPlayers.size(), players.size())
 				<< "The three LAN connections must own different player colors";
 
+			// Chat remains available independently of turn ownership and confirmation.
+			const auto verifyGameplayChat = [&]()
+			{
+				const std::array<std::pair<PlayerColor, std::string>, 3> messages{{
+					{*players[0].ownColor, "LAN prepared guest chat"},
+					{*players[1].ownColor, "LAN host chat"},
+					{*players[2].ownColor, "LAN second guest chat"}
+				}};
+				for(std::size_t i = 0; i < messages.size(); ++i)
+				{
+					PlayerMessage chat(messages[i].second, ObjectInstanceID(-1));
+					chat.player = messages[i].first;
+					chat.requestID = static_cast<uint32_t>(90 + i);
+					players[i].peer->sendPack(chat);
+				}
+				const auto allMessagesReceived = [&]()
+				{
+					for(const auto * received : {&host.observedChat, &resumedConnection.observedChat,
+						&playingConcurrentPlayer.observedChat})
+						for(const auto & message : messages)
+							if(std::find(received->begin(), received->end(), message) == received->end())
+								return false;
+					return true;
+				};
+				const auto chatDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+				network->getContext().restart();
+				while(!allMessagesReceived() && std::chrono::steady_clock::now() < chatDeadline)
+					network->getContext().run_one_for(std::chrono::milliseconds(50));
+				ASSERT_TRUE(allMessagesReceived()) << "Gameplay chat did not reach all three LAN clients";
+				for(const auto * received : {&host.observedChat, &resumedConnection.observedChat,
+					&playingConcurrentPlayer.observedChat})
+					for(const auto & message : messages)
+						EXPECT_EQ(std::count(received->begin(), received->end(), message), 1)
+							<< "Missing or duplicate gameplay chat: " << message.second;
+				RecordProperty("realGameplayChatRoundTrip", "passed");
+			};
+
 			if(simultaneousTimedMatch)
 			{
 				const auto allTurnsStarted = [&]()
@@ -8337,6 +8386,11 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(independentCountdown())
 					<< "All peers must see confirmed players' clocks count down while the unconfirmed clock stays paused";
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value());
+				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat());
+				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value())
+					<< "Chat must not accept the delayed guest's pending turn";
+				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.accepted.empty());
+				RecordProperty("gameplayChatWhileTurnConfirmationPending", "passed");
 				playingConcurrentPlayer.turnConfirmation.deferred = false;
 				playingConcurrentPlayer.turnConfirmation.submit(*playingConcurrentPlayer.peer,
 					*playingConcurrentPlayer.ownedGameplayColor);
@@ -8356,6 +8410,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(resumedConnection.turnConfirmation.rejected);
 				ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
 			}
+			else
+				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat());
 
 			std::string mapFilename = std::filesystem::path(mapResource).filename().string();
 			std::transform(mapFilename.begin(), mapFilename.end(), mapFilename.begin(),
