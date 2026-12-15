@@ -5272,6 +5272,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		std::unique_ptr<GameConnection> peer;
 		std::string error;
 		bool joined = false;
+		bool disconnected = false;
 		std::size_t startPreparations = 0;
 		std::optional<unsigned char> lastLoadProgress;
 		std::optional<unsigned char> loadProgressAtStart;
@@ -5309,6 +5310,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		}
 		void onDisconnected(const NetworkConnectionPtr &, const std::string & reason) override
 		{
+			disconnected = true;
 			if(!joined)
 				error = reason;
 		}
