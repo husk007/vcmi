@@ -1930,7 +1930,22 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 		{
 			CInfoWindow::showYesNoDialog(
 				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveRefreshOffer"), {},
-				[this]() { refreshLanLobbyPreview(); }, []() {});
+				[this, requestedOffer, autoJoin]()
+				{
+					const auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+					if(!room || !room->matchesLanArchiveOffer(requestedOffer)
+						|| !room->allowsLanArchiveConsent() || getState() != EClientState::NONE || networkConnection)
+						return;
+					const auto address = serverHostname;
+					const auto port = serverPort;
+					auto join = onLobbyPreviewJoin;
+					ENGINE->windows().popWindows(1);
+					const bool supportsPreview = ServerDiscovery::probeHostPreview(address, port);
+					const auto intent = autoJoin ? LanArchiveConsentIntent::PREPARE_AND_JOIN : LanArchiveConsentIntent::PREPARE_ONLY;
+					logNetwork->info("LAN archive retry requesting fresh lobby preview");
+					startLobbyPreview(address, port, std::move(join), supportsPreview, false,
+						requestedOffer, false, std::nullopt, false, intent);
+				}, []() {});
 			logNetwork->info("LAN archive preview refresh offered");
 		}
 		else

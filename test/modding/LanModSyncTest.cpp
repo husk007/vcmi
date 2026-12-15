@@ -10965,7 +10965,6 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						// a new consent before the normal first-download scenario.
 						ASSERT_TRUE(fs::is_regular_file(liveShare));
 						ASSERT_FALSE(fs::exists(withdrawnShare));
-						fs::rename(liveShare, withdrawnShare);
 						const auto waitForLogAfter = [&](const std::string & marker, std::size_t offset)
 						{
 							const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -10980,8 +10979,33 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 							}
 							return std::string::npos;
 						};
+						// Retry a failed prepare-only attempt without granting permission to join.
+						const auto beforePrepareFailure = trustLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", beforePrepareFailure));
+						ASSERT_TRUE(sendEnter("F6"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-only", beforePrepareFailure));
+						fs::rename(liveShare, withdrawnShare);
+						ASSERT_TRUE(sendEnter());
+						const auto failedPrepareAt = waitForLogAfter("LAN archive preview refresh offered", beforePrepareFailure);
+						ASSERT_NE(failedPrepareAt, std::string::npos);
+						fs::rename(withdrawnShare, liveShare);
+						ASSERT_TRUE(sendEnter());
+						const auto retryPrepareAt = waitForLogAfter("LAN archive trust dialog opened: prepare-only", failedPrepareAt);
+						ASSERT_NE(retryPrepareAt, std::string::npos);
+						ASSERT_EQ(trustLog().find("LAN archive trust dialog opened: prepare-and-join", failedPrepareAt), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", retryPrepareAt));
+						const auto beforeJoinFailure = trustLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-and-join", beforeJoinFailure));
+						fs::rename(liveShare, withdrawnShare);
 						ASSERT_TRUE(sendEnter()) << "Unable to accept the first trust dialog";
-						const auto failedAt = waitForLogAfter("LAN archive preview refresh offered", 0);
+						const auto failedAt = waitForLogAfter("LAN archive preview refresh offered", beforeJoinFailure);
 						ASSERT_NE(failedAt, std::string::npos);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
@@ -10993,8 +11017,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_NE(refreshedAt, std::string::npos);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
-						ASSERT_TRUE(sendEnter()) << "Unable to reopen the refreshed trust dialog";
-						ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened: prepare-and-join", refreshedAt), std::string::npos);
+						ASSERT_NE(waitForLogAfter("LAN archive trust dialog opened: prepare-and-join", failedAt), std::string::npos);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
 						ASSERT_TRUE(sendEnter()) << "Unable to accept the refreshed trust dialog";
 						RecordProperty("guiArchiveOfferRefresh", "passed");

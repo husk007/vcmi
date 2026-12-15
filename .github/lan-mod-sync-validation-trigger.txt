@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: d9431c94df0ad24d968766452bc0069371889700. Fix stale resetLanArchiveProgress call in deferred lobby completion; revalidate open-room Prepare-only retry and full Linux LAN suite. Licensed GUI remains opt-in.
+Checkpoint: retry failed LAN archive preparation with the original explicit intent after fresh host negotiation; regression for both prepare-only and prepare-and-join. Licensed GUI remains opt-in.

@@ -938,7 +938,7 @@
 	"vcmi.lobby.preview.lanArchiveDownloadConsent": "Missing packages will be downloaded, SHA-256 verified and unpacked into isolated LAN storage without overwriting your personal Mods folder. Mods may contain untrusted scripts. Only approve hosts you trust and packages you have rights to use.",
 	"vcmi.lobby.preview.lanArchiveDownloadDone": "Verified host packages are cached in LAN-only staging. Your personal mods are unchanged. Join remains unavailable if private mod versions conflict.",
 	"vcmi.lobby.preview.lanArchiveDownloadFailed": "Host mod download failed or was cancelled. Your personal mod installations and settings were not changed.",
-	"vcmi.lobby.preview.lanArchiveRefreshOffer": "Host mod download failed. Verified packages are kept and your personal mods are unchanged. Refresh the host's mod list?",
+	"vcmi.lobby.preview.lanArchiveRefreshOffer": "Host mod download failed. Verified packages are kept and your personal mods are unchanged. Check the current host offer and retry the same action?",
 	"vcmi.lobby.preview.lanRefreshButton": "Refresh lobby",
 	"vcmi.lobby.preview.lanReviewRequired": "Lobby changed. Review before continuing.",
 	"vcmi.lobby.preview.lanRegistrationRefreshOffer": "The host disconnected before accepting your join. The room or its mod offer may have changed. Refresh the lobby and review the current offer?",
