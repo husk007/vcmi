@@ -1151,6 +1151,12 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "Do not replace Data/ or other original game assets. Do not mix the overlays.\n"
         "With a complete APK kit, use --deploy-android-fixture PATH --host-serial HOST\n"
         "--guest-serial GUEST to stage and hash-check both stopped isolated profiles.\n"
+        "For a direct LAN control match, use the prepared kit with --android-direct-control\n"
+        "on deployment and baseline, first-turn and first-result captures in a new workspace.\n"
+        "Both clients start with matching active host mods. Join normally, move a hero on each\n"
+        "phone, capture first-turn after both accept, then first-result at both result screens.\n"
+        "No mod transfer, temporary preset or process restart is expected. This isolates\n"
+        "network turn stalls from the mod-sync/relaunch path; it is not sync acceptance.\n"
         "For a separate installed-only M2 match, use the prepared (not native) APK kit and\n"
         "add --android-installed-only to deployment and every capture. Both host roots will\n"
         "be installed but disabled on the guest. Complete both normal rounds, then the\n"
@@ -1303,7 +1309,8 @@ def android_installed_apk_digest(serial):
     return fields[0]
 
 
-def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *, installed_only=False) -> dict:
+def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *, installed_only=False,
+                           direct_control=False) -> dict:
     """Stage a generated acceptance kit on two stopped, fresh, isolated installations."""
     if not host_serial or not guest_serial or host_serial == guest_serial:
         raise ValueError("select two different ADB device serials")
@@ -1314,8 +1321,10 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *
             or not re.fullmatch(r"[0-9a-f]{64}", digest)):
         raise ValueError("use a complete Android acceptance APK kit with its bound APK digest")
     native = expected.get("native_publication") is True
-    if installed_only and native:
-        raise ValueError("installed-only acceptance requires the prepared host archive kit")
+    if direct_control and installed_only:
+        raise ValueError("direct control and installed-only are separate scenarios")
+    if (installed_only or direct_control) and native:
+        raise ValueError("installed-only and direct control require the prepared host archive kit")
     common = ("Mods/lan-ci-fixture/mod.json", "Mods/lan-ci-fixture/assets/payload.bin",
               "Maps/LanTwoHumanAcceptanceMap.h3m")
     host_files = common + ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
@@ -1326,11 +1335,12 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *
                             "Mods/lan-guest-private/Mods/units/mod.json")
     extra_files = ("Mods/lan-ci-extra/mod.json", "Mods/lan-ci-extra/assets/payload.bin",
                    "Mods/lan-ci-extra/Mods/units/mod.json")
-    if installed_only:
+    if installed_only or direct_control:
         guest_files += extra_files
 
     def fixture_file(source, relative):
-        if installed_only and source == fixture / "guest" and relative in extra_files:
+        if source == fixture / "guest" and ((installed_only or direct_control) and relative in extra_files
+                or direct_control and relative == "config/modSettings.json"):
             return fixture / "host" / relative
         return source / relative
 
@@ -1398,7 +1408,8 @@ def deploy_android_fixture(fixture: Path, host_serial: str, guest_serial: str, *
             if fields != [hashlib.sha256(local.read_bytes()).hexdigest(), remote]:
                 raise ValueError(f"fixture verification failed on {serial}: {relative}")
     return {"host": host_serial, "guest": guest_serial, "apk_sha256": digest,
-            "native_publication": native, "installed_only": installed_only, "fixture_files_verified": True}
+            "native_publication": native, "installed_only": installed_only, "fixture_files_verified": True,
+            "direct_control": direct_control}
 
 
 def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
@@ -1415,6 +1426,123 @@ def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
                      or "Rejoining selected LAN host after mod preset relaunch" in content
                      or re.search(r"Player [^\r\n]+? will be lead by human\b", content)):
         raise ValueError("wait for a fresh personal-preset client initialization")
+
+
+
+def capture_android_direct_control(phase: str, workspace: Path, expected_file: Path,
+                                   host_serial: str, guest_serial: str) -> dict:
+    """Compare ordinary LAN play with the same active mods and no sync or relaunch."""
+    if phase not in ("baseline", "first-turn", "first-result"):
+        raise ValueError("direct control requires baseline, first-turn or first-result")
+    if not host_serial or not guest_serial or host_serial == guest_serial:
+        raise ValueError("select two different ADB device serials")
+    expected = json.loads(expected_file.read_text(encoding="utf-8"))
+    digest = expected.get("apk_sha256")
+    if (expected.get("root") != "lan-ci-extra" or expected.get("native_publication")
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("use a complete prepared Android acceptance APK kit")
+    workspace = workspace.expanduser().resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    target = workspace / phase
+    if target.exists():
+        raise ValueError("direct control checkpoint already exists")
+    identity = {"direct_control": True, "apk_sha256": digest,
+                "host_serial": host_serial, "guest_serial": guest_serial}
+    baseline = workspace / "baseline"
+    previous = None
+    if phase != "baseline":
+        previous = json.loads((baseline / "evidence.json").read_text(encoding="utf-8"))
+        if any(previous.get(key) != value for key, value in identity.items()):
+            raise ValueError("direct control baseline belongs to different devices or APK")
+        if phase == "first-result" and not (workspace / "first-turn/evidence.json").is_file():
+            raise ValueError("capture the live direct-control turn before the result")
+
+    # Preserve failed captures separately; a stalled turn must never create a PASS checkpoint.
+    stage = Path(tempfile.mkdtemp(prefix=phase + "-pending-", dir=workspace))
+    pids = {}
+    colors = {}
+    try:
+        for role, serial in (("host", host_serial), ("guest", guest_serial)):
+            if android_adb(serial, "get-state").strip() != "device" or android_installed_apk_digest(serial) != digest:
+                raise ValueError(f"{role}: installed APK does not match the acceptance kit")
+            def game_pid():
+                pid = android_adb(serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip()
+                if not re.fullmatch(r"[1-9][0-9]*", pid):
+                    raise ValueError(f"{role}: expected one running acceptance game")
+                return int(pid)
+            pids[role] = game_pid()
+            for remote, local in (("config/modSettings.json", role + "-settings.json"),
+                                  ("cache/VCMI_Client_log.txt", role + ".log")):
+                android_adb(serial, "pull", ANDROID_ACCEPTANCE_DATA + "/" + remote, str(stage / local))
+            settings = json.loads((stage / (role + "-settings.json")).read_text(encoding="utf-8"))
+            active = settings["presets"][settings["activePreset"]]
+            if (settings.get("lanSession") is not None
+                    or not {"vcmi", "lan-ci-fixture", "lan-ci-extra"} <= set(active["mods"])
+                    or "lan-guest-private" in active["mods"]
+                    or active.get("settings", {}).get("lan-ci-extra", {}).get("units") is not True):
+                raise ValueError(f"{role}: direct control requires matching active host mods, without a LAN preset")
+            cache = ANDROID_ACCEPTANCE_DATA + "/lan-mod-archives"
+            if android_adb(serial, "shell",
+                           f"if [ -d '{cache}' ]; then find '{cache}' -type f -name '*.zip' -print; fi").strip():
+                raise ValueError(f"{role}: direct control must not have cached ZIPs")
+            log = stage / (role + ".log")
+            content = log.read_text(encoding="utf-8", errors="replace")
+            verify_guest_runtime_mod_loads(log, personal=False, content=content)
+            if ("LAN archive payload:" in content
+                    or "Rejoining selected LAN host after mod preset relaunch" in content):
+                raise ValueError(f"{role}: unexpected archive transfer or controlled relaunch")
+            if phase == "baseline":
+                if ("Initialization of VCMI (together):" not in content
+                        or "will be lead by human" in content or "Scenario result screen opened:" in content):
+                    raise ValueError(f"{role}: start with a fresh initialized client before joining")
+            else:
+                if pids[role] != previous["game_pids"][role]:
+                    raise ValueError(f"{role}: client relaunched during the direct control")
+                if settings != json.loads((baseline / (role + "-settings.json")).read_text(encoding="utf-8")):
+                    raise ValueError(f"{role}: original preset changed during direct control")
+                if not content.startswith((baseline / (role + ".log")).read_text(encoding="utf-8", errors="replace")):
+                    raise ValueError(f"{role}: game log was reset after baseline")
+                humans = re.findall(r"Player ([^\r\n]+?) will be lead by human\b", content)
+                if len(humans) != 1:
+                    raise ValueError(f"{role}: expected one human player interface")
+                colors[role] = humans[0]
+                start = content.index(f"Player {humans[0]} will be lead by human")
+                received = content.find(f"Human turn received for player {humans[0]}", start)
+                accepted = content.find(f"Human turn accepted for player {humans[0]}", received) if received >= 0 else -1
+                if accepted < 0:
+                    raise ValueError(f"{role}: first gameplay turn not accepted")
+                if role == "guest" and "LAN mod preview ready for direct join" not in content[:start]:
+                    raise ValueError("guest did not use the direct LAN preview")
+                if phase == "first-turn" and "Scenario result screen opened:" in content:
+                    raise ValueError("capture both live turns before a result screen")
+                if phase == "first-result" and not content.startswith(
+                        (workspace / "first-turn" / (role + ".log")).read_text(encoding="utf-8", errors="replace")):
+                    raise ValueError(f"{role}: result is not from the recorded live turn")
+            if game_pid() != pids[role]:
+                raise ValueError(f"{role}: game process changed during capture")
+
+        evidence = {**identity, "phase": phase, "game_pids": pids,
+                    "archive_payload_bytes": 0, "temporary_preset": False}
+        if phase != "baseline":
+            if colors["host"] == colors["guest"]:
+                raise ValueError("direct control requires distinct human players")
+            for role, remote in (("host", "guest"), ("guest", "host")):
+                content = (stage / (role + ".log")).read_text(encoding="utf-8", errors="replace")
+                marker = f"Hero movement applied for player {colors[remote]}"
+                start = content.index(f"Player {colors[role]} will be lead by human")
+                if not any(line.endswith(marker) for line in content[start:].splitlines()):
+                    raise ValueError(f"{role}: has not applied the other player's hero movement")
+            evidence["both_turns_and_remote_moves_verified"] = True
+            evidence["original_presets_unchanged"] = True
+            if phase == "first-result":
+                evidence["client_match_results"] = verify_client_match_pair(stage / "host.log", stage / "guest.log")
+        (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        stage.rename(target)
+        return evidence
+    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        (stage / "failure.json").write_text(json.dumps({"phase": phase, "status": "NOT_PASS",
+                                                        "reason": str(error)}, indent=2) + "\n", encoding="utf-8")
+        raise ValueError(f"{error}; direct-control diagnostics retained at {stage}") from error
 
 
 def android_native_archive_identity(archive: Path, expected_files: dict) -> tuple[str, int]:
@@ -2478,6 +2606,8 @@ def main() -> int:
                         help="generate Android overlays without ZIPs; bind the host-generated archive at baseline")
     parser.add_argument("--android-installed-only", action="store_true",
                         help="deploy/capture Android matches and recovery with both host roots installed but disabled on the guest")
+    parser.add_argument("--android-direct-control", action="store_true",
+                        help="deploy/capture a control match with matching active mods, no sync or relaunch")
     parser.add_argument("--deploy-android-fixture", type=Path,
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
@@ -2616,6 +2746,12 @@ def main() -> int:
         parser.error("--record-first requires desktop --manual-role guest --verify-only without host logs")
     if args.android_native_publication and not args.prepare_android_fixture:
         parser.error("--android-native-publication requires --prepare-android-fixture")
+    if args.android_direct_control and (args.android_installed_only
+            or not (args.deploy_android_fixture or args.capture_android in ("baseline", "first-turn", "first-result"))
+            or args.require_android_direct_turn or args.require_android_remote_movement
+            or args.require_android_second_turn or args.require_android_timed_turn
+            or args.require_android_waiting_guest_movement or args.require_android_receive_timeout):
+        parser.error("--android-direct-control is a separate baseline/first-turn/first-result scenario")
     if args.android_installed_only and not (args.deploy_android_fixture or args.capture_android):
         parser.error("--android-installed-only requires Android deployment or capture")
     if args.deploy_android_fixture:
@@ -2628,7 +2764,8 @@ def main() -> int:
         try:
             print(json.dumps(deploy_android_fixture(args.deploy_android_fixture,
                                                    args.host_serial, args.guest_serial,
-                                                   installed_only=args.android_installed_only), indent=2))
+                                                   installed_only=args.android_installed_only,
+                                                   direct_control=args.android_direct_control), indent=2))
             print("Fixture staged. Start the isolated apps and follow the baseline capture instructions.")
             return 0
         except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError,
@@ -2643,7 +2780,10 @@ def main() -> int:
                 args.first_host_log, args.repeat_host_log, args.prepare_android_fixture)):
             parser.error("--capture-android is a separate read-only device mode")
         try:
-            if args.interrupt_android_guest:
+            if args.android_direct_control:
+                evidence = capture_android_direct_control(args.capture_android, args.workspace,
+                                                          args.fixture_expected, args.host_serial, args.guest_serial)
+            elif args.interrupt_android_guest:
                 evidence = interrupt_android_guest(args.workspace, args.fixture_expected,
                                                    args.host_serial, args.guest_serial,
                                                    installed_only=args.android_installed_only)
@@ -2663,7 +2803,9 @@ def main() -> int:
                                                     require_timed_turn=args.require_android_timed_turn,
                                                     require_waiting_guest_movement=args.require_android_waiting_guest_movement)
             print(json.dumps(evidence, indent=2))
-            if args.interrupt_android_guest:
+            if args.android_direct_control:
+                print("Direct-control checkpoint verified; this does not establish LAN mod-sync acceptance.")
+            elif args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
             elif args.capture_android == "prepared-only":
                 print("Verified archive prepared with the personal preset still active. Join the same host without restarting it, then capture first-result.")

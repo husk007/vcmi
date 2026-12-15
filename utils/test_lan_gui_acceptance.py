@@ -27,6 +27,7 @@ from utils.lan_gui_acceptance import (acceptance_environment, generate_synthetic
                                       verify_manual_host_transfers, verify_manual_client_matches,
                                       verify_android_evidence,
                                       prepare_android_fixture, capture_android_evidence, deploy_android_fixture,
+                                      capture_android_direct_control,
                                       interrupt_android_host, interrupt_android_guest, ANDROID_ACCEPTANCE_DATA,
                                       run_manual, verify_installed_only_guest)
 
@@ -1358,7 +1359,10 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
     def test_android_deploy_installed_only_preserves_disabled_guest_preset(self):
         self.exercise_android_deployment(native=False, installed_only=True)
 
-    def exercise_android_deployment(self, *, native, installed_only=False):
+    def test_android_deploy_direct_control_activates_the_same_host_mods(self):
+        self.exercise_android_deployment(native=False, direct_control=True)
+
+    def exercise_android_deployment(self, *, native, installed_only=False, direct_control=False):
         fixture = self.base / "native-deployment"
         expected = prepare_android_fixture(fixture, native_publication=native)
         expected["apk_sha256"] = "a" * 64
@@ -1397,16 +1401,19 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb):
             dirty = True
             with self.assertRaisesRegex(ValueError, "already contains installed mods"):
-                deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only)
+                deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only,
+                                       direct_control=direct_control)
             self.assertEqual(writes, {})
             dirty = False
-            evidence = deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only)
+            evidence = deploy_android_fixture(fixture, "host", "guest", installed_only=installed_only,
+                                              direct_control=direct_control)
             self.assertTrue(evidence["fixture_files_verified"])
             self.assertEqual(evidence["native_publication"], native)
             self.assertEqual(evidence["installed_only"], installed_only)
+            self.assertEqual(evidence["direct_control"], direct_control)
             self.assertIn(("host", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/mod.json"), writes)
             self.assertIn(("guest", ANDROID_ACCEPTANCE_DATA + "/Mods/lan-guest-private/mod.json"), writes)
-            if installed_only:
+            if installed_only or direct_control:
                 for relative in ("mod.json", "assets/payload.bin", "Mods/units/mod.json"):
                     path = ANDROID_ACCEPTANCE_DATA + "/Mods/lan-ci-extra/" + relative
                     self.assertEqual(writes["guest", path], writes["host", path])
@@ -1415,7 +1422,66 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertEqual(any("lan-mod-shares" in path for _, path in writes), not native)
             for serial, role in (("host", "host"), ("guest", "guest")):
                 self.assertEqual(writes[serial, ANDROID_ACCEPTANCE_DATA + "/config/modSettings.json"],
-                                 (fixture / role / "config/modSettings.json").read_bytes())
+                                 (fixture / ("host" if direct_control else role) / "config/modSettings.json").read_bytes())
+
+    def test_android_direct_control_requires_actual_remote_turns_and_no_relaunch(self):
+        fixture = self.base / "direct-control"
+        fixture.mkdir()
+        expected = fixture / "expected.json"
+        digest = "a" * 64
+        expected.write_text(json.dumps({"root": "lan-ci-extra", "apk_sha256": digest}))
+        workspace = self.base / "direct-evidence"
+        settings = {"activePreset": "default", "presets": {"default": {
+            "mods": ["vcmi", "lan-ci-fixture", "lan-ci-extra"],
+            "settings": {"lan-ci-extra": {"units": True}}}}}
+        initial = ("Loading mod: OK (lan-ci-fixture)\nLoading mod: OK (lan-ci-extra)\n"
+                   "Loading mod: OK (lan-ci-extra.units)\nInitialization of VCMI (together):\n")
+        logs = {"host": initial, "guest": initial}
+        pids = {"host": "101", "guest": "202"}
+
+        def adb(serial, *args):
+            if args == ("get-state",):
+                return "device\n"
+            if args[:2] == ("shell", "pidof"):
+                return pids[serial]
+            if args[0] == "pull":
+                Path(args[2]).write_text(json.dumps(settings) if args[1].endswith("modSettings.json")
+                                         else logs[serial], encoding="utf-8")
+                return ""
+            if args[0] == "shell" and "lan-mod-archives" in args[1]:
+                return ""
+            self.fail(f"unexpected ADB call: {args}")
+
+        with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb), \
+                patch("utils.lan_gui_acceptance.android_installed_apk_digest", return_value=digest):
+            def capture(phase):
+                return capture_android_direct_control(phase, workspace, expected, "host", "guest")
+            capture("baseline")
+            for role, local in (("host", "red"), ("guest", "blue")):
+                if role == "guest":
+                    logs[role] += "LAN mod preview ready for direct join\n"
+                logs[role] += (f"Player {local} will be lead by human\nHuman turn received for player {local}\n"
+                               f"Human turn accepted for player {local}\n")
+            logs["host"] += "Hero movement applied for player blue\n"
+            with self.assertRaisesRegex(ValueError, "other player's hero movement"):
+                capture("first-turn")
+            self.assertFalse((workspace / "first-turn").exists())
+            logs["guest"] += "Hero movement applied for player red\n"
+            pids["guest"] = "303"
+            with self.assertRaisesRegex(ValueError, "relaunched"):
+                capture("first-turn")
+            pids["guest"] = "202"
+            logs["host"] += "LAN archive payload: unexpected\n"
+            with self.assertRaisesRegex(ValueError, "unexpected archive transfer"):
+                capture("first-turn")
+            logs["host"] = logs["host"].removesuffix("LAN archive payload: unexpected\n")
+            self.assertTrue(capture("first-turn")["both_turns_and_remote_moves_verified"])
+            logs["host"] += "Scenario result screen opened: victory\n"
+            logs["guest"] += "Scenario result screen opened: defeat\n"
+            result = capture("first-result")
+            self.assertTrue(result["original_presets_unchanged"])
+            self.assertEqual(result["archive_payload_bytes"], 0)
+            self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")
 
     def test_android_evidence_checks_both_restorations_and_actual_transfer(self):
         data = self.base / "android-data"
