@@ -273,7 +273,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         write_report(required - {"guiStaleArchiveConsentRefresh"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiStaleArchiveConsentRefresh"})
         for marker in ("guiFullRoomRejoinPersonalReload", "guiFullRoomInstalledOnlyPlanRefresh",
-                       "guiInstalledOnlyCapacityRaceExplicitJoin", "guiFullRoomRecoveredProfileExplicitJoin",
+                       "guiInstalledOnlyCapacityRaceExplicitJoin", "guiDirectCapacityRaceExplicitJoin",
+                       "guiFullRoomRecoveredProfileExplicitJoin",
                        "guiRefusedPreviewPersonalReload", "guiRefusedProfileExplicitJoin"):
             write_report(required - {marker})
             self.assertEqual(missing_gui_match_evidence(report), {marker})
@@ -293,6 +294,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                           "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
                           "guiFullRoomInstalledOnlyPlanRefresh", "guiInstalledOnlyCapacityRaceExplicitJoin",
+                          "guiDirectCapacityRaceExplicitJoin",
                           "guiFullRoomRecoveredProfileExplicitJoin",
                           "guiRefusedPreviewPersonalReload", "guiRefusedProfileExplicitJoin",
                           "guiRepeatSimultaneousTurns", "guiRepeatTimedWaitingGuests"})

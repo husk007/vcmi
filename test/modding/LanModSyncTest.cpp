@@ -9895,6 +9895,75 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			// The same unchanged personal profile then joins the real host.
 			ASSERT_TRUE(launchDirect(hostAddress, portText));
 			ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", 0));
+
+			// A compatible guest must not register against a stale open preview.
+			// After capacity returns, Refresh must not act as a second Join.
+			{
+				PreviewGuest openRoom(true);
+				network->getContext().restart();
+				network->connectToRemote(openRoom, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(3));
+				ASSERT_TRUE(openRoom.error.empty()) << openRoom.error;
+				const auto * open = dynamic_cast<LobbyModSyncPreview *>(openRoom.response.get());
+				ASSERT_NE(open, nullptr);
+				ASSERT_EQ(open->participantNames.size(), 1U);
+				ASSERT_TRUE(open->hasCapacityFor(1));
+				const auto capacity = open->humanPlayerSlots;
+				openRoom.connection->close();
+
+				JoinGuest holder;
+				holder.uuid = "00000000-0000-4000-8000-000000000204";
+				holder.playerName = "LAN direct join capacity holder";
+				for(std::size_t seat = 2; seat < capacity; ++seat)
+					holder.additionalPlayerNames.push_back("LAN direct join seat " + std::to_string(seat));
+				const auto releaseHolder = vstd::makeScopeGuard([&]()
+				{
+					if(holder.connection && !holder.disconnected)
+					{
+						holder.connection->close();
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::milliseconds(500));
+					}
+				});
+				network->getContext().restart();
+				network->connectToRemote(holder, hostAddress, static_cast<std::uint16_t>(port));
+				network->getContext().run_for(std::chrono::seconds(4));
+				ASSERT_TRUE(holder.joined) << holder.error;
+
+				const auto fullOffset = readDirectLog().size();
+				ASSERT_TRUE(sendEnter());
+				ASSERT_TRUE(waitForMarker("LAN fresh preview requires player review", fullOffset));
+				ASSERT_TRUE(waitForMarker("LAN direct auto-join paused by fresh lobby preview", fullOffset));
+				ASSERT_TRUE(waitForMarker("LAN mod preview awaiting refresh", fullOffset));
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+				ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+				ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(directSettings)));
+				holder.connection->close();
+
+				bool reopened = false;
+				const auto reopenDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while(!reopened && std::chrono::steady_clock::now() < reopenDeadline)
+				{
+					PreviewGuest preview(true);
+					network->getContext().restart();
+					network->connectToRemote(preview, hostAddress, static_cast<std::uint16_t>(port));
+					network->getContext().run_for(std::chrono::seconds(2));
+					ASSERT_TRUE(preview.error.empty()) << preview.error;
+					const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+					ASSERT_NE(room, nullptr);
+					reopened = room->participantNames.size() == 1 && room->hasCapacityFor(1);
+					preview.connection->close();
+				}
+				ASSERT_TRUE(reopened);
+				const auto reopenedOffset = readDirectLog().size();
+				ASSERT_TRUE(sendEnter());
+				ASSERT_TRUE(waitForMarker("LAN mod preview ready for direct join", reopenedOffset));
+				ASSERT_EQ(std::count(host.observedGuestNames.begin(), host.observedGuestNames.end(), directName), 0);
+				ASSERT_EQ(readDirectLog().find("LAN direct join confirmed by fresh lobby preview", reopenedOffset), std::string::npos);
+				ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+				ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(directSettings)));
+			}
+
 			fs::rename(liveShare, withdrawn);
 			ASSERT_TRUE(sendEnter());
 			ASSERT_TRUE(waitForMarker("LAN direct join confirmed by fresh lobby preview", 0));
@@ -9937,6 +10006,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			}
 			ASSERT_TRUE(seatReleased);
 			RecordProperty("guiDirectArchiveWithdrawalZeroPayload", "passed");
+			RecordProperty("guiDirectCapacityRaceExplicitJoin", "passed");
 		}
 
 		// The mixed GUI guest has an unrelated personal gameplay root and submod.
