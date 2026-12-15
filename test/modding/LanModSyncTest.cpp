@@ -10739,6 +10739,44 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						const auto beforeFullPrepareConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeFullPrepareConsent));
+
+						// Stop the archive-only connection while every playing seat is occupied.
+						// Retry directly from the retained preview, preserving Prepare only.
+						if(cancelHostForPreview)
+						{
+							const auto downloadHostPid = static_cast<pid_t>(std::stol(cancelHostForPreview));
+							ASSERT_GT(downloadHostPid, 1);
+							ASSERT_EQ(::kill(downloadHostPid, SIGSTOP), 0);
+							{
+								const auto resumeDownloadHost = vstd::makeScopeGuard([&]() { ::kill(downloadHostPid, SIGCONT); });
+								const auto beforeStop = readPreparationLog().size();
+								ASSERT_TRUE(sendEnter());
+								ASSERT_TRUE(waitForPreparationMarker("LAN archive stop control available", beforeStop));
+								ASSERT_TRUE(sendEnter("F7"));
+								ASSERT_TRUE(waitForPreparationMarker("LAN archive download stopped in preview; verified packages retained", beforeStop));
+								ASSERT_EQ(readPreparationLog().find("LAN archive preview refresh offered", beforeStop), std::string::npos);
+								ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+								ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+								ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+								ASSERT_FALSE(LanModArchiveCache::findVerifiedArchive(freshUserData, cachedRootId,
+									syncedMods->archives.at(cachedRootId).sha256));
+								ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+								std::ifstream stoppedInput(freshSettings, std::ios::binary);
+								const std::string stoppedBytes((std::istreambuf_iterator<char>(stoppedInput)), std::istreambuf_iterator<char>());
+								ASSERT_FALSE(stoppedBytes.empty());
+								const JsonNode stoppedState(stoppedBytes.data(), stoppedBytes.size(), "Stopped full-room prepare-only download");
+								ASSERT_TRUE(stoppedState["lanSession"].isNull());
+								ASSERT_EQ(stoppedState["activePreset"].String(), secondOriginal["activePreset"].String());
+								ASSERT_EQ(stoppedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
+							}
+							const auto beforeRetry = readPreparationLog().size();
+							ASSERT_TRUE(sendEnter()) << "Prepare only must remain the default action after stopping in a full room";
+							ASSERT_TRUE(waitForPreparationMarker("LAN archive consent requesting fresh lobby preview", beforeRetry));
+							ASSERT_TRUE(waitForPreparationMarker("LAN archive trust dialog opened: prepare-only", beforeRetry));
+							ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+							ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+							ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						}
 						const auto beforeConsent = readPreparationLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForPreparationMarker("LAN archives prepared without join approval; waiting for manual join", beforeConsent));
@@ -10791,6 +10829,8 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
 						ASSERT_EQ(hostPayloadBytes(), payloadBefore + expectedBytes);
 						RecordProperty("guiFullRoomPrepareOnlyRefresh", "passed");
+						if(cancelHostForPreview)
+							RecordProperty("guiFullRoomStoppedPrepareOnlyRetry", "passed");
 
 						// Joining still requires a second explicit action, without fetching or
 						// approving the cached ZIP again.

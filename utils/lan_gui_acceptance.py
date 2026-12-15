@@ -265,7 +265,7 @@ FRESH_GUI_MATCH_PROPERTIES = (REQUIRED_GUI_MATCH_PROPERTIES
                               | {"guiFreshArchivePayload", "guiFreshDownloadCompletedMatch",
                                  "guiFreshInstalledOnlyDirectJoin", "guiFreshArchiveCapacityPauseManualJoin",
                                  "guiFreshArchiveCapacityChangedBeforeConsent",
-                                 "guiFullRoomPrepareOnlyRefresh"})
+                                 "guiFullRoomPrepareOnlyRefresh", "guiFullRoomStoppedPrepareOnlyRetry"})
 
 
 def required_gui_match_properties(*, fresh_match=False, interruption=None):
