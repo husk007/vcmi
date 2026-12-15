@@ -110,6 +110,8 @@ public:
 	GlobalLobbyRoomWindow(GlobalLobbyWindow * window, const std::string & roomUUID);
 	/// Explain why a requested Join or Prepare stopped at the fresh preview.
 	void showLanPreviewReviewRequired();
+	/// A retried Prepare only action must not assign Enter to Prepare & join.
+	void keepLanPrepareOnlyExplicit();
 	/// Suspend manual Join, Prepare and Refresh while the approved rejoin is queued; Cancel stays available.
 	void lockLanAutomaticRejoin();
 	/// Complete an approved LAN join only if the fresh preview is compatible.

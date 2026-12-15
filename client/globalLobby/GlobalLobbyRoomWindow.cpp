@@ -549,8 +549,7 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 	if(!lanTransferInProgress || cachedLanHostFingerprint != hostFingerprint)
 		return;
 	lanTransferInProgress = false;
-	// After stopping Prepare only in an open room, Enter must not select Prepare & join.
-	const bool explicitPrepareOnlyRetry = stopped && !autoJoin && buttonPrepareOnly;
+	const bool explicitPrepareOnlyRetry = !autoJoin && buttonPrepareOnly;
 	if(buttonDownload)
 	{
 		buttonDownload->assignedKey = !explicitPrepareOnlyRetry && !directJoinAllowed && !installedOnlyLanJoinAllowed
@@ -569,8 +568,16 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 		labelJoinStatus->setText(LIBRARY->generaltexth->translate(explicitPrepareOnlyRetry
 			? "vcmi.lobby.preview.lanArchiveStoppedPrepareOnly" : "vcmi.lobby.preview.lanArchiveStopped"));
 	}
+	else if(explicitPrepareOnlyRetry)
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveFailedPrepareOnly"));
 	else
 		labelJoinStatus->setText(lanTransferOriginalStatus);
+}
+
+void GlobalLobbyRoomWindow::keepLanPrepareOnlyExplicit()
+{
+	if(buttonPrepareOnly && buttonDownload && !lanTransferInProgress && !cachedLanJoinPrepared)
+		buttonDownload->assignedKey = EShortcut::NONE;
 }
 
 void GlobalLobbyRoomWindow::joinApprovedLanSession(const std::string & hostFingerprint)

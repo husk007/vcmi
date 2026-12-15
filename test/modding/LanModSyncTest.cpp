@@ -11000,6 +11000,22 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 						ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
 						ASSERT_TRUE(sendEnter("Escape"));
 						ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", retryPrepareAt));
+						// Declining the renewed consent must leave Prepare only explicit.
+						const auto beforeManualRetry = trustLog().size();
+						ASSERT_TRUE(sendEnter());
+						ASSERT_TRUE(sendEnter("F6"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-only", beforeManualRetry));
+						ASSERT_EQ(trustLog().find("LAN archive trust dialog opened: prepare-and-join", beforeManualRetry), std::string::npos);
+						ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+						ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+						ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+						ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+						const auto beforeManualDecline = trustLog().size();
+						ASSERT_TRUE(sendEnter("Escape"));
+						ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", beforeManualDecline));
+						const auto beforeExplicitRefresh = trustLog().size();
+						ASSERT_TRUE(sendEnter("F5"));
+						ASSERT_TRUE(waitForTrustMarker("LAN mod preview awaiting explicit archive consent", beforeExplicitRefresh));
 						const auto beforeJoinFailure = trustLog().size();
 						ASSERT_TRUE(sendEnter());
 						ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-and-join", beforeJoinFailure));

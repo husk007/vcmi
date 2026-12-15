@@ -2266,6 +2266,8 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 	if(resumeArchiveConsent != LanArchiveConsentIntent::NONE)
 	{
 		auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+		if(room && resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_ONLY)
+			room->keepLanPrepareOnlyExplicit();
 		if(canPreviewLocalPreparation && !approvedHostModsSha256.empty()
 			&& selectedHost.approvedHostModsSha256 == approvedHostModsSha256
 			&& room && room->allowsLanArchiveConsent()
