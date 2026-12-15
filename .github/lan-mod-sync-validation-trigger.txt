@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: open-room Prepare-only stop/retry preserves explicit intent; compile updated production control and full-room GUI regression from 1da9b8d. Licensed GUI remains opt-in.
+Checkpoint: d9431c94df0ad24d968766452bc0069371889700. Fix stale resetLanArchiveProgress call in deferred lobby completion; revalidate open-room Prepare-only retry and full Linux LAN suite. Licensed GUI remains opt-in.
