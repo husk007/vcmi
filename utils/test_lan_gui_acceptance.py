@@ -1454,8 +1454,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
 
         with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb), \
                 patch("utils.lan_gui_acceptance.android_installed_apk_digest", return_value=digest):
-            def capture(phase):
-                return capture_android_direct_control(phase, workspace, expected, "host", "guest")
+            def capture(phase, **kwargs):
+                return capture_android_direct_control(phase, workspace, expected, "host", "guest", **kwargs)
             capture("baseline")
             for role, local in (("host", "red"), ("guest", "blue")):
                 if role == "guest":
@@ -1475,10 +1475,23 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected archive transfer"):
                 capture("first-turn")
             logs["host"] = logs["host"].removesuffix("LAN archive payload: unexpected\n")
-            self.assertTrue(capture("first-turn")["both_turns_and_remote_moves_verified"])
+            with self.assertRaisesRegex(ValueError, "second gameplay turn not accepted"):
+                capture("first-turn", require_second_turn=True)
+            for role, local, remote in (("host", "red", "blue"), ("guest", "blue", "red")):
+                logs[role] += (f"Server gives turn to {remote}\nServer gives turn to {remote}\n"
+                               f"Human turn received for player {local}\nHuman turn accepted for player {local}\n")
+            with self.assertRaisesRegex(ValueError, "other player's hero movement"):
+                capture("first-turn", require_second_turn=True)
+            self.assertFalse((workspace / "first-turn").exists())
+            logs["host"] += "Hero movement applied for player blue\n"
+            logs["guest"] += "Hero movement applied for player red\n"
+            turn = capture("first-turn", require_second_turn=True)
+            self.assertTrue(turn["both_turns_and_remote_moves_verified"])
+            self.assertTrue(turn["both_clients_accepted_second_turn_and_applied_remote_movement"])
             logs["host"] += "Scenario result screen opened: victory\n"
             logs["guest"] += "Scenario result screen opened: defeat\n"
             result = capture("first-result")
+            self.assertTrue(result["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(result["original_presets_unchanged"])
             self.assertEqual(result["archive_payload_bytes"], 0)
             self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")

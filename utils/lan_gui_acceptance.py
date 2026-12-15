@@ -1155,6 +1155,8 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "on deployment and baseline, first-turn and first-result captures in a new workspace.\n"
         "Both clients start with matching active host mods. Join normally, move a hero on each\n"
         "phone, capture first-turn after both accept, then first-result at both result screens.\n"
+        "To compare a second-day stall with the sync match, move both heroes again on day two\n"
+        "and add --require-android-second-turn to the first-turn capture in both scenarios.\n"
         "No mod transfer, temporary preset or process restart is expected. This isolates\n"
         "network turn stalls from the mod-sync/relaunch path; it is not sync acceptance.\n"
         "For a separate installed-only M2 match, use the prepared (not native) APK kit and\n"
@@ -1430,8 +1432,10 @@ def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
 
 
 def capture_android_direct_control(phase: str, workspace: Path, expected_file: Path,
-                                   host_serial: str, guest_serial: str) -> dict:
+                                   host_serial: str, guest_serial: str, *, require_second_turn=False) -> dict:
     """Compare ordinary LAN play with the same active mods and no sync or relaunch."""
+    if require_second_turn and phase != "first-turn":
+        raise ValueError("second-turn requirement must be selected at first-turn")
     if phase not in ("baseline", "first-turn", "first-result"):
         raise ValueError("direct control requires baseline, first-turn or first-result")
     if not host_serial or not guest_serial or host_serial == guest_serial:
@@ -1510,7 +1514,15 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                 received = content.find(f"Human turn received for player {humans[0]}", start)
                 accepted = content.find(f"Human turn accepted for player {humans[0]}", received) if received >= 0 else -1
                 if accepted < 0:
-                    raise ValueError(f"{role}: first gameplay turn not accepted")
+                    state = "not received" if received < 0 else "received but not accepted"
+                    raise ValueError(f"{role}: first gameplay turn not accepted ({state})")
+                if require_second_turn:
+                    second_received = content.find(f"Human turn received for player {humans[0]}", accepted)
+                    second_accepted = content.find(f"Human turn accepted for player {humans[0]}",
+                                                   second_received) if second_received >= 0 else -1
+                    if second_accepted < 0:
+                        state = "not received" if second_received < 0 else "received but not accepted"
+                        raise ValueError(f"{role}: second gameplay turn not accepted ({state})")
                 if role == "guest" and "LAN mod preview ready for direct join" not in content[:start]:
                     raise ValueError("guest did not use the direct LAN preview")
                 if phase == "first-turn" and "Scenario result screen opened:" in content:
@@ -1530,11 +1542,23 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                 content = (stage / (role + ".log")).read_text(encoding="utf-8", errors="replace")
                 marker = f"Hero movement applied for player {colors[remote]}"
                 start = content.index(f"Player {colors[role]} will be lead by human")
-                if not any(line.endswith(marker) for line in content[start:].splitlines()):
+                lines = content[start:].splitlines()
+                if require_second_turn:
+                    turn_marker = f"Server gives turn to {colors[remote]}"
+                    remote_turns = [index for index, line in enumerate(lines) if line.endswith(turn_marker)]
+                    if len(remote_turns) < 2:
+                        raise ValueError(f"{role}: has not received the other player's second turn")
+                    lines = lines[remote_turns[1] + 1:]
+                if not any(line.endswith(marker) for line in lines):
                     raise ValueError(f"{role}: has not applied the other player's hero movement")
             evidence["both_turns_and_remote_moves_verified"] = True
             evidence["original_presets_unchanged"] = True
+            if require_second_turn:
+                evidence["both_clients_accepted_second_turn_and_applied_remote_movement"] = True
             if phase == "first-result":
+                turn_evidence = json.loads((workspace / "first-turn/evidence.json").read_text(encoding="utf-8"))
+                if turn_evidence.get("both_clients_accepted_second_turn_and_applied_remote_movement") is True:
+                    evidence["both_clients_accepted_second_turn_and_applied_remote_movement"] = True
                 evidence["client_match_results"] = verify_client_match_pair(stage / "host.log", stage / "guest.log")
         (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         stage.rename(target)
@@ -2749,7 +2773,8 @@ def main() -> int:
     if args.android_direct_control and (args.android_installed_only
             or not (args.deploy_android_fixture or args.capture_android in ("baseline", "first-turn", "first-result"))
             or args.require_android_direct_turn or args.require_android_remote_movement
-            or args.require_android_second_turn or args.require_android_timed_turn
+            or (args.require_android_second_turn and args.capture_android != "first-turn")
+            or args.require_android_timed_turn
             or args.require_android_waiting_guest_movement or args.require_android_receive_timeout):
         parser.error("--android-direct-control is a separate baseline/first-turn/first-result scenario")
     if args.android_installed_only and not (args.deploy_android_fixture or args.capture_android):
@@ -2782,7 +2807,8 @@ def main() -> int:
         try:
             if args.android_direct_control:
                 evidence = capture_android_direct_control(args.capture_android, args.workspace,
-                                                          args.fixture_expected, args.host_serial, args.guest_serial)
+                                                          args.fixture_expected, args.host_serial, args.guest_serial,
+                                                          require_second_turn=args.require_android_second_turn)
             elif args.interrupt_android_guest:
                 evidence = interrupt_android_guest(args.workspace, args.fixture_expected,
                                                    args.host_serial, args.guest_serial,
