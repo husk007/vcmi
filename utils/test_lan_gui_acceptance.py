@@ -264,6 +264,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                          {"guiBothGuestsReloadedPersonalResourcesAfterMatch"})
         write_report(required - {"guiArchiveTrustDeclineThenRetry"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiArchiveTrustDeclineThenRetry"})
+        write_report(required - {"guiStoppedArchivePreviewRetry"})
+        self.assertEqual(missing_gui_match_evidence(report), {"guiStoppedArchivePreviewRetry"})
+        self.assertNotIn("guiStoppedArchivePreviewRetry", FRESH_GUI_MATCH_PROPERTIES)
         write_report(required - {"guiCancelledPreviewPersonalReload"})
         self.assertEqual(missing_gui_match_evidence(report), {"guiCancelledPreviewPersonalReload"})
         write_report(required - {"guiChangedGameplayContentPersonalReload"})
@@ -290,7 +293,8 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertEqual(missing_gui_match_evidence(report),
                          {"guiFirstAndRepeatArchivePayload", "guiApprovedCachedFreshPreview",
                           "guiInstalledOnlyArchiveWithdrawalZeroPayload", "guiRejectedOfferThenExplicitJoin",
-                          "guiArchiveTrustDeclineThenRetry", "guiCancelledPreviewPersonalReload",
+                          "guiArchiveTrustDeclineThenRetry", "guiStoppedArchivePreviewRetry",
+                           "guiCancelledPreviewPersonalReload",
                           "guiChangedGameplayContentPersonalReload", "guiStaleArchiveConsentRefresh",
                           "guiInactiveContentMismatchBeforeRelaunch", "guiFullRoomRejoinPersonalReload",
                           "guiFullRoomInstalledOnlyPlanRefresh", "guiInstalledOnlyCapacityRaceExplicitJoin",
