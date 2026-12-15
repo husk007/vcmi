@@ -316,7 +316,19 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		if(prepareIsDefault)
 			buttonJoin->assignedKey = EShortcut::NONE;
 		buttonDownload = std::make_shared<CButton>(Point(190, 360), AnimationPath::builtin("MuBchck"),
-			CButton::tooltip(), [this](){ onDownloadCallback(cachedLanJoinAllowed); },
+			CButton::tooltip(), [this]()
+			{
+				if(lanTransferInProgress)
+				{
+					if(!GAME->server().isLanArchiveDownloading())
+						return; // Completion is already queued on the GUI thread.
+					buttonDownload->block(true);
+					buttonClose->block(true); // Wait for pending TCP cancellation to complete.
+					GAME->server().cancelLanArchiveDownload(true);
+					return;
+				}
+				onDownloadCallback(cachedLanJoinAllowed);
+			},
 			prepareIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE);
 		labelDownload = std::make_shared<CLabel>(270, 377, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate(cachedLanJoinAllowed
@@ -482,6 +494,8 @@ bool GlobalLobbyRoomWindow::approvePreparedLanJoin(const std::string & hostFinge
 	{
 		buttonDownload->block(true);
 		buttonDownload->assignedKey = EShortcut::NONE;
+		labelDownload->setText(LIBRARY->generaltexth->translate(cachedLanJoinAllowed
+			? "vcmi.lobby.preview.lanArchivePrepareAndJoinButton" : "vcmi.lobby.preview.lanArchiveDownloadButton"));
 	}
 	if(buttonPrepareOnly)
 	{
@@ -509,8 +523,13 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 {
 	if(!cachedLanJoinCandidate || cachedLanHostFingerprint != hostFingerprint || !buttonDownload)
 		return;
-	lanTransferInProgress = true;
-	buttonDownload->block(true);
+	if(!lanTransferInProgress)
+	{
+		lanTransferInProgress = true;
+		buttonDownload->assignedKey = EShortcut::NONE; // Enter must not accidentally stop a download.
+		labelDownload->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveStopButton"));
+		buttonDownload->block(false);
+	}
 	if(buttonPrepareOnly)
 		buttonPrepareOnly->block(true);
 	if(buttonRefresh)
@@ -524,18 +543,30 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 			+ " (" + std::to_string(currentPercent) + "%)");
 }
 
-void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFingerprint)
+void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFingerprint, bool stopped)
 {
 	if(!lanTransferInProgress || cachedLanHostFingerprint != hostFingerprint)
 		return;
 	lanTransferInProgress = false;
 	if(buttonDownload)
+	{
+		buttonDownload->assignedKey = !directJoinAllowed && !installedOnlyLanJoinAllowed
+			? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE;
+		labelDownload->setText(LIBRARY->generaltexth->translate(cachedLanJoinAllowed
+			? "vcmi.lobby.preview.lanArchivePrepareAndJoinButton" : "vcmi.lobby.preview.lanArchiveDownloadButton"));
 		buttonDownload->block(false);
+	}
 	if(buttonPrepareOnly)
 		buttonPrepareOnly->block(false);
 	if(buttonRefresh)
 		buttonRefresh->block(false);
-	labelJoinStatus->setText(lanTransferOriginalStatus);
+	if(stopped)
+	{
+		buttonClose->block(false);
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveStopped"));
+	}
+	else
+		labelJoinStatus->setText(lanTransferOriginalStatus);
 }
 
 void GlobalLobbyRoomWindow::joinApprovedLanSession(const std::string & hostFingerprint)

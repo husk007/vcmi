@@ -1631,7 +1631,10 @@ void CServerHandler::finishCancelledRemoteJoin()
 {
 	if(lanArchiveDownloading)
 	{
+		const bool keepPreview = lanArchiveKeepPreviewOnCancel;
 		finishLanArchiveDownload(false, true);
+		if(keepPreview)
+			return; // Preserve the preview and its Join/Prepare callbacks.
 		if(ENGINE && ENGINE->windows().topWindow<GlobalLobbyRoomWindow>())
 			ENGINE->windows().popWindows(1);
 	}
@@ -1712,6 +1715,7 @@ bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMo
 	lanArchiveCachedCount = prepared;
 	lanArchiveLastProgressPercent = 101;
 	lanArchiveDownloading = true;
+	lanArchiveKeepPreviewOnCancel = false;
 	lanArchiveAutoJoinAfterDownload = autoJoin;
 	reportLanArchiveProgress();
 	// Register an archive-only socket; it never consumes a playing seat,
@@ -1856,10 +1860,11 @@ void CServerHandler::onLanArchiveChunk(LobbyLanModArchiveChunk & chunk)
 	requestNextLanArchiveChunk();
 }
 
-void CServerHandler::cancelLanArchiveDownload()
+void CServerHandler::cancelLanArchiveDownload(bool keepPreview)
 {
 	if(!lanArchiveDownloading)
 		return;
+	lanArchiveKeepPreviewOnCancel = keepPreview;
 	if(!networkConnection && (getState() == EClientState::CONNECTING || getState() == EClientState::CONNECTION_CANCELLED))
 	{
 		// Cancel the outstanding TCP attempt before permitting another join.
@@ -1877,6 +1882,8 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	const auto cachedCount = lanArchiveCachedCount;
 	const bool autoJoin = lanArchiveAutoJoinAfterDownload;
 	const auto requestedOffer = lanArchiveRequestedHostOffer;
+	const bool stoppedInPreview = cancelledByPlayer && lanArchiveKeepPreviewOnCancel;
+	lanArchiveKeepPreviewOnCancel = false;
 	if(success)
 	{
 		lanArchiveApprovedHostOffer = lanArchiveRequestedHostOffer;
@@ -1894,7 +1901,7 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	lanArchiveLastProgressPercent = 101;
 	if(!success && ENGINE)
 		for(const auto & room : ENGINE->windows().findWindows<GlobalLobbyRoomWindow>())
-			room->resetLanArchiveProgress(requestedOffer);
+			room->resetLanArchiveProgress(requestedOffer, stoppedInPreview);
 	std::error_code error;
 	if(!lanArchiveStaging.empty())
 		std::filesystem::remove(lanArchiveStaging, error);
@@ -1912,6 +1919,8 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 		oldConnection->close();
 	if(success)
 		showLanArchiveReadyForJoin(lanArchiveApprovedHostOffer, cachedCount, autoJoin);
+	else if(stoppedInPreview)
+		logNetwork->info("LAN archive download stopped in preview; verified packages retained");
 	else if(!cancelledByPlayer && ENGINE)
 	{
 		// The host can withdraw or replace an archive after the original preview.

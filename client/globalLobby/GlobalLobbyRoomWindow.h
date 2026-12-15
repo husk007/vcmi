@@ -132,5 +132,5 @@ public:
 	void showLanArchiveProgress(const std::string & hostFingerprint, std::size_t prepared,
 		std::size_t total, std::size_t currentPercent);
 	/// Restore the preview and enable retry after a failed or cancelled transfer.
-	void resetLanArchiveProgress(const std::string & hostFingerprint);
+	void resetLanArchiveProgress(const std::string & hostFingerprint, bool stopped = false);
 };

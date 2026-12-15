@@ -158,6 +158,7 @@ class CServerHandler final : public IServerAPI, public LobbyInfo, public INetwor
 	std::size_t lanArchiveLastProgressPercent = 101;
 	bool lanArchiveDownloading = false;
 	bool lanArchiveAutoJoinAfterDownload = false;
+	bool lanArchiveKeepPreviewOnCancel = false;
 	std::string lanArchiveRequestedHostOffer;
 	std::string lanArchiveApprovedHostOffer;
 	void refreshLanLobbyPreview(bool fromRoomPreview = true);
@@ -301,5 +302,6 @@ public:
 	bool isLanArchiveDownloading() const { return lanArchiveDownloading; }
 	void onLanArchiveGuestRegistered();
 	void onLanArchiveChunk(LobbyLanModArchiveChunk & chunk);
-	void cancelLanArchiveDownload();
+	/// Stop archive traffic; optionally retain the current preview for a fresh retry.
+	void cancelLanArchiveDownload(bool keepPreview = false);
 };
