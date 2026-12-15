@@ -7669,7 +7669,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					const auto receivedPath = isolated / "full-room.zip";
 					std::ofstream received(receivedPath, std::ios::binary);
 					ASSERT_TRUE(received.good());
-					const auto payloadBeforeFullRoomTransfer = hostPayloadBytes();
+					const auto payloadBeforeFullRoomTransfer = hostLog ? hostPayloadBytes() : 0;
 					ASSERT_GT(offer->second.bytes, 0);
 					while(intentionalArchivePayload < static_cast<std::uint64_t>(offer->second.bytes))
 					{
