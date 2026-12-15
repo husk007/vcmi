@@ -1465,6 +1465,7 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
     stage = Path(tempfile.mkdtemp(prefix=phase + "-pending-", dir=workspace))
     pids = {}
     colors = {}
+    cached_archives = {}
     try:
         for role, serial in (("host", host_serial), ("guest", guest_serial)):
             if android_adb(serial, "get-state").strip() != "device" or android_installed_apk_digest(serial) != digest:
@@ -1478,6 +1479,14 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
             for remote, local in (("config/modSettings.json", role + "-settings.json"),
                                   ("cache/VCMI_Client_log.txt", role + ".log")):
                 android_adb(serial, "pull", ANDROID_ACCEPTANCE_DATA + "/" + remote, str(stage / local))
+            cache = ANDROID_ACCEPTANCE_DATA + "/lan-mod-archives"
+            cached_archives[role] = android_adb(serial, "shell",
+                           f"if [ -d '{cache}' ]; then find '{cache}' -type f -name '*.zip' -print; fi").strip()
+            if game_pid() != pids[role]:
+                raise ValueError(f"{role}: game process changed during capture")
+
+        # Collect both clients before checking gameplay so a stalled host does not hide the guest log.
+        for role in ("host", "guest"):
             settings = json.loads((stage / (role + "-settings.json")).read_text(encoding="utf-8"))
             active = settings["presets"][settings["activePreset"]]
             if (settings.get("lanSession") is not None
@@ -1485,9 +1494,7 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                     or "lan-guest-private" in active["mods"]
                     or active.get("settings", {}).get("lan-ci-extra", {}).get("units") is not True):
                 raise ValueError(f"{role}: direct control requires matching active host mods, without a LAN preset")
-            cache = ANDROID_ACCEPTANCE_DATA + "/lan-mod-archives"
-            if android_adb(serial, "shell",
-                           f"if [ -d '{cache}' ]; then find '{cache}' -type f -name '*.zip' -print; fi").strip():
+            if cached_archives[role]:
                 raise ValueError(f"{role}: direct control must not have cached ZIPs")
             log = stage / (role + ".log")
             content = log.read_text(encoding="utf-8", errors="replace")
@@ -1530,9 +1537,6 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                 if phase == "first-result" and not content.startswith(
                         (workspace / "first-turn" / (role + ".log")).read_text(encoding="utf-8", errors="replace")):
                     raise ValueError(f"{role}: result is not from the recorded live turn")
-            if game_pid() != pids[role]:
-                raise ValueError(f"{role}: game process changed during capture")
-
         evidence = {**identity, "phase": phase, "game_pids": pids,
                     "archive_payload_bytes": 0, "temporary_preset": False}
         if phase != "baseline":
@@ -1564,8 +1568,28 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
         stage.rename(target)
         return evidence
     except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        (stage / "failure.json").write_text(json.dumps({"phase": phase, "status": "NOT_PASS",
-                                                        "reason": str(error)}, indent=2) + "\n", encoding="utf-8")
+        diagnostics = {}
+        for role, serial in (("host", host_serial), ("guest", guest_serial)):
+            detail = {}
+            diagnostics[role] = detail
+            try:
+                pid = str(pids[role]) if role in pids else android_adb(
+                    serial, "shell", "pidof", "is.xyz.vcmi.lanacceptance").strip()
+                if not re.fullmatch(r"[1-9][0-9]*", pid):
+                    raise ValueError("expected one running Android game process")
+                detail["pid"] = int(pid)
+                native_log = android_adb(serial, "logcat", "-d", "--pid=" + pid,
+                                         "-v", "threadtime", "-s",
+                                         "VCMILanActivity:I", "VCMI-network:W")
+                filename = role + "-native.log"
+                (stage / filename).write_text(native_log, encoding="utf-8")
+                detail["log"] = filename
+            except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as diagnostic_error:
+                detail["error"] = str(diagnostic_error)
+        (stage / "failure.json").write_text(json.dumps({
+            "phase": phase, "status": "NOT_PASS", "reason": str(error),
+            "native_diagnostics": diagnostics,
+        }, indent=2) + "\n", encoding="utf-8")
         raise ValueError(f"{error}; direct-control diagnostics retained at {stage}") from error
 
 

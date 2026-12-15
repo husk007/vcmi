@@ -1450,6 +1450,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 return ""
             if args[0] == "shell" and "lan-mod-archives" in args[1]:
                 return ""
+            if args[0] == "logcat":
+                self.assertEqual(args, ("logcat", "-d", "--pid=" + pids[serial],
+                                        "-v", "threadtime", "-s",
+                                        "VCMILanActivity:I", "VCMI-network:W"))
+                return "native diagnostics for " + serial
             self.fail(f"unexpected ADB call: {args}")
 
         with patch("utils.lan_gui_acceptance.android_adb", side_effect=adb), \
@@ -1475,8 +1480,19 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected archive transfer"):
                 capture("first-turn")
             logs["host"] = logs["host"].removesuffix("LAN archive payload: unexpected\n")
-            with self.assertRaisesRegex(ValueError, "second gameplay turn not accepted"):
+            before_failures = set(workspace.glob("first-turn-pending-*"))
+            with self.assertRaisesRegex(ValueError, "host: second gameplay turn not accepted"):
                 capture("first-turn", require_second_turn=True)
+            failed, = set(workspace.glob("first-turn-pending-*")) - before_failures
+            self.assertFalse((workspace / "first-turn").exists())
+            failure = json.loads((failed / "failure.json").read_text(encoding="utf-8"))
+            self.assertEqual(failure["status"], "NOT_PASS")
+            for role in ("host", "guest"):
+                self.assertEqual((failed / (role + ".log")).read_text(encoding="utf-8"), logs[role])
+                detail = failure["native_diagnostics"][role]
+                self.assertEqual(detail["pid"], int(pids[role]))
+                self.assertEqual((failed / detail["log"]).read_text(encoding="utf-8"),
+                                 "native diagnostics for " + role)
             for role, local, remote in (("host", "red", "blue"), ("guest", "blue", "red")):
                 logs[role] += (f"Server gives turn to {remote}\nServer gives turn to {remote}\n"
                                f"Human turn received for player {local}\nHuman turn accepted for player {local}\n")
