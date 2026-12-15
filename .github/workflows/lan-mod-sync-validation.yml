@@ -671,6 +671,11 @@ jobs:
           if returning is None or returning.get("value") != "passed":
               raise SystemExit("Missing returning native guest offer renegotiation evidence")
           print("Returning native guest offer renegotiation and cache reuse: passed")
+          for name in ("fullRoomDesktopMountRecovery", "fullRoomDesktopRepeatJoinZeroPayload"):
+              proof = case.find(f"./properties/property[@name='{name}']")
+              if proof is None or proof.get("value") != "passed":
+                  raise SystemExit(f"Missing full-room prepared cache desktop evidence: {name}")
+              print(f"Full-room prepared cache desktop evidence: {name} passed")
           for name in ("discoveredEndpointLobbyManifest", "subnetBroadcastLobbyManifest", "liveDiscoveryRetiresPlayingHost"):
               proof = case.find(f"./properties/property[@name='{name}']")
               if proof is None or proof.get("value") != "passed":

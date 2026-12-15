@@ -7815,16 +7815,63 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					{
 						const auto payloadBeforeMount = hostLog ? hostPayloadBytes() : 0;
 						const LanRejoinTarget fullRoomTarget{resumedTarget->hostname, resumedTarget->port, true,
-							{rejectedNegotiatedName}, false, reopenedFingerprint};
+							{"LAN full-room cache guest"}, false, reopenedFingerprint};
+						unsigned int fullRoomJoins = 0;
+						const auto registrationsBeforeMount = host.observedGuestNames.size();
+						const auto verifyFullRoomJoin = [&](const LanRejoinTarget & target)
+						{
+							PreviewGuest preview(target.previewCapability);
+							network->getContext().restart();
+							network->connectToRemote(preview, target.hostname, target.port);
+							network->getContext().run_for(std::chrono::seconds(4));
+							ASSERT_TRUE(preview.error.empty()) << preview.error;
+							const auto * room = dynamic_cast<LobbyModSyncPreview *>(preview.response.get());
+							ASSERT_NE(room, nullptr);
+							ASSERT_EQ(room->getJoinAvailability(1), JoinAvailability::OPEN);
+							ASSERT_EQ(ModVerificationInfo::fingerprintLanHostOffer(room->mods, room->archives),
+								target.approvedHostModsSha256);
+							ASSERT_TRUE(LanModArchiveCache::hasApprovedHostOffer(fullRoomCache, target.approvedHostModsSha256));
+							const auto cached = ModVerificationInfo::inspectHostArchiveAvailability(missing, room->archives, fullRoomCache);
+							ASSERT_EQ(cached.size(), fullRoomExpected.size());
+							for(const auto & [root, digest] : fullRoomExpected)
+							{
+								ASSERT_EQ(room->archives.at(root).sha256, digest);
+								ASSERT_EQ(cached.at(root), LanArchivePreviewState::VERIFIED_IN_CACHE);
+							}
+							ASSERT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(cached, room->archives), 0U);
+							ASSERT_TRUE(closeAndDrain(preview));
+
+							JoinGuest guest;
+							guest.playerName = target.playerNames.front();
+							guest.uuid = std::string(LobbyClientConnected::lanJoinUuidPrefix)
+								+ target.approvedHostModsSha256 + ":00000000-0000-4000-8000-000000000210";
+							network->getContext().restart();
+							network->connectToRemote(guest, target.hostname, target.port);
+							network->getContext().run_for(std::chrono::seconds(4));
+							ASSERT_TRUE(guest.joined) << guest.error;
+							ASSERT_EQ(guest.assignedHostId, originalHostId);
+							ASSERT_EQ(host.observedGuestNames.size(), registrationsBeforeMount + ++fullRoomJoins);
+							ASSERT_EQ(host.observedGuestNames.back(), guest.playerName);
+							ASSERT_EQ(guest.archiveChunk, nullptr);
+							ASSERT_TRUE(closeAndDrain(guest));
+							network->getContext().restart();
+							network->getContext().run_for(std::chrono::seconds(2));
+							if(hostLog)
+								ASSERT_EQ(hostPayloadBytes(), payloadBeforeMount);
+						};
 						ASSERT_NO_FATAL_FAILURE(verifyDesktopClientMountAndRecovery(requiredMod, fullRoomCache,
-							fullRoomExpected.at(requiredMod), {}, {{secondMod, fullRoomExpected.at(secondMod)}}, fullRoomTarget));
+							fullRoomExpected.at(requiredMod), verifyFullRoomJoin, {{secondMod, fullRoomExpected.at(secondMod)}}, fullRoomTarget));
+						ASSERT_EQ(fullRoomJoins, 2U);
 						for(const auto & [root, digest] : fullRoomExpected)
 						{
 							ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(fullRoomCache, root, digest));
 							ASSERT_FALSE(std::filesystem::exists(fullRoomCache / "Mods" / root));
 						}
 						if(hostLog)
+						{
 							ASSERT_EQ(hostPayloadBytes(), payloadBeforeMount);
+							RecordProperty("fullRoomDesktopRepeatJoinZeroPayload", "passed");
+						}
 						RecordProperty("fullRoomDesktopMountRecovery", "passed");
 					}
 #endif
