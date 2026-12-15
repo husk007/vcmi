@@ -1795,7 +1795,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                     raise ValueError("missing completed prepare-only preview marker")
                 if read_host_payload_bytes(stage / "host.log", digest, root) != size:
                     raise ValueError("prepare-only capture requires exactly one complete archive payload")
-                evidence = {"phase": phase, "prepared_without_join": True, "preset_restored": True,
+                evidence = {"phase": phase, "prepared_without_join": True, "preset_unchanged": True,
                             "installed_mods_unchanged": True, "guest_personal_mods_loaded": True,
                             "host_payload_bytes": size, **archive_evidence,
                             "stop_before_prepare_observed": "LAN archive download stopped in preview; verified packages retained" in content[:content.rfind(marker)]}

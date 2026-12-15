@@ -1629,6 +1629,7 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 guest_log.write_text(guest_personal_log + "LAN archive download stopped in preview; verified packages retained\n" + marker)
                 prepared = capture("prepared-only")
                 self.assertTrue(prepared["prepared_without_join"])
+                self.assertTrue(prepared["preset_unchanged"])
                 self.assertTrue(prepared["stop_before_prepare_observed"])
                 self.assertEqual(prepared["host_payload_bytes"], size)
                 self.assertEqual(prepared["sha256"], digest)
@@ -1637,6 +1638,9 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 host_log.write_text(first_payload + first_payload + host_result)
                 guest_log.write_text(guest_result)
                 with self.assertRaisesRegex(ValueError, "requires .* host payload bytes"):
+                    capture("first-result")
+                host_log.write_text("replacement host process\n" + first_payload + host_result)
+                with self.assertRaisesRegex(ValueError, "same host without extra payload"):
                     capture("first-result")
                 host_log.write_text(first_payload + host_result)
                 result = capture("first-result")
