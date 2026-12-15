@@ -1613,6 +1613,36 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertTrue(baseline["fresh_cache"])
             self.assertTrue(baseline["apk_matches_kit"])
             self.assertEqual(baseline["apk_sha256"], "a" * 64)
+            if not installed_only and not native:
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(host_archive, cached)
+                host_log.write_text(first_payload)
+                guest_log.write_text(guest_personal_log)
+                with self.assertRaisesRegex(ValueError, "missing completed prepare-only"):
+                    capture("prepared-only")
+                marker = "LAN archives prepared without join approval; waiting for manual join\n"
+                guest_log.write_text(guest_personal_log + marker)
+                host_log.write_text(first_payload + first_payload)
+                with self.assertRaisesRegex(ValueError, "exactly one complete archive payload"):
+                    capture("prepared-only")
+                host_log.write_text(first_payload)
+                guest_log.write_text(guest_personal_log + "LAN archive download stopped in preview; verified packages retained\n" + marker)
+                prepared = capture("prepared-only")
+                self.assertTrue(prepared["prepared_without_join"])
+                self.assertTrue(prepared["stop_before_prepare_observed"])
+                self.assertEqual(prepared["host_payload_bytes"], size)
+                self.assertEqual(prepared["sha256"], digest)
+                self.assertEqual((workspace / "prepared-only/guest/config/modSettings.json").read_bytes(),
+                                 (workspace / "baseline/guest/config/modSettings.json").read_bytes())
+                host_log.write_text(first_payload + first_payload + host_result)
+                guest_log.write_text(guest_result)
+                with self.assertRaisesRegex(ValueError, "requires .* host payload bytes"):
+                    capture("first-result")
+                host_log.write_text(first_payload + host_result)
+                result = capture("first-result")
+                self.assertEqual(result["payload_bytes_after_preparation"], 0)
+                shutil.rmtree(workspace / "first-result")  # Continue the independent live-turn fixture below.
+                shutil.rmtree(workspace / "prepared-only")
             # Capture the live first match without requiring victory or interrupting either phone.
             settings_path = guest / "config/modSettings.json"
             original_first = settings_path.read_text()

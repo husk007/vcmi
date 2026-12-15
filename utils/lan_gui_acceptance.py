@@ -1456,11 +1456,12 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     require_remote_movement = require_remote_movement or require_second_turn
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
-    if phase not in ("baseline", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
+    if phase not in ("baseline", "prepared-only", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
                      "loss-active", "loss-restored", "loss-rejoin-result", "loss-rejoin", "crash-active", "crash-restored",
                      "first-loss-active", "first-loss-restored",
                      "first-loss-rejoin-result", "first-loss-rejoin"):
         raise ValueError("invalid Android capture phase")
+    prepared_only = phase == "prepared-only"
     recovery_rejoin = phase in ("loss-rejoin-result", "loss-rejoin")
     initial_path = phase.startswith("first-loss-")
     initial_loss = phase in ("first-loss-active", "first-loss-restored")
@@ -1478,6 +1479,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
     native = expected.get("native_publication") is True
     if root != "lan-ci-extra":
         raise ValueError("capture requires the generated Android LAN fixture")
+    if installed_only and prepared_only:
+        raise ValueError("prepare-only archive capture requires a missing host mod")
     if installed_only and (native or initial_path):
         raise ValueError("installed-only acceptance requires a prepared kit and no first-download phases")
     workspace = workspace.expanduser().resolve()
@@ -1520,6 +1523,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 raise ValueError("capture the recovered guest's match result before restoration")
         elif (workspace / "first-loss-active").exists():
             raise ValueError("continue the first-download loss scenario or start a new baseline")
+        if prepared_only and any((workspace / name).exists() for name in ("first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat")):
+            raise ValueError("capture prepared-only before joining the first match")
         if first_turn and any((workspace / name).exists() for name in ("first-result", "first", "repeat-result", "repeat")):
             raise ValueError("capture the first turn before completing the first match")
         if repeat_turn:
@@ -1660,6 +1665,14 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
             evidence = {"phase": phase, "client_match_results": match,
                         "host_payload_bytes": transferred, "guest_host_mods_loaded": True}
+            prepared_capture = workspace / "prepared-only"
+            if phase == "first-result" and prepared_capture.is_dir():
+                prepared = json.loads((prepared_capture / "evidence.json").read_text(encoding="utf-8"))
+                before = (prepared_capture / "host.log").read_bytes()
+                if (not prepared.get("prepared_without_join") or transferred != prepared.get("host_payload_bytes")
+                        or not (stage / "host.log").read_bytes().startswith(before)):
+                    raise ValueError("first match must reuse the prepared archive on the same host without extra payload")
+                evidence["payload_bytes_after_preparation"] = 0
             if recovery_rejoin:
                 evidence["replacement_guest_game_pid"] = replacement_pid
             (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n",
@@ -1772,6 +1785,23 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                 if actual != digest or archive.stat().st_size != size:
                     raise ValueError("guest cache does not match the fixture SHA-256 and size")
                 archive_evidence = {"sha256": actual, "bytes": size}
+            if prepared_only:
+                pull(host_serial, "cache/VCMI_Client_log.txt", stage / "host.log")
+                pull(guest_serial, "cache/VCMI_Client_log.txt", stage / "guest.log")
+                content = (stage / "guest.log").read_text(encoding="utf-8", errors="replace")
+                verify_guest_runtime_mod_loads(stage / "guest.log", personal=True, content=content)
+                marker = "LAN archives prepared without join approval; waiting for manual join"
+                if marker not in content:
+                    raise ValueError("missing completed prepare-only preview marker")
+                if read_host_payload_bytes(stage / "host.log", digest, root) != size:
+                    raise ValueError("prepare-only capture requires exactly one complete archive payload")
+                evidence = {"phase": phase, "prepared_without_join": True, "preset_restored": True,
+                            "installed_mods_unchanged": True, "guest_personal_mods_loaded": True,
+                            "host_payload_bytes": size, **archive_evidence,
+                            "stop_before_prepare_observed": "LAN archive download stopped in preview; verified packages retained" in content[:content.rfind(marker)]}
+                (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+                stage.rename(target)
+                return evidence
             if active_phase:
                 colors = []
                 if turn_phase:
@@ -2451,7 +2481,7 @@ def main() -> int:
     parser.add_argument("--deploy-android-fixture", type=Path,
                         help="stage the APK-bound fixture on two fresh, stopped acceptance apps")
     parser.add_argument("--capture-android",
-                        choices=("baseline", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
+                        choices=("baseline", "prepared-only", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
                                  "loss-active", "loss-restored", "loss-rejoin-result", "loss-rejoin", "crash-active", "crash-restored",
                                  "first-loss-active", "first-loss-restored",
                                  "first-loss-rejoin-result", "first-loss-rejoin"),
@@ -2635,6 +2665,8 @@ def main() -> int:
             print(json.dumps(evidence, indent=2))
             if args.interrupt_android_guest:
                 print("Isolated guest stopped. Open the game normally, then capture crash-restored.")
+            elif args.capture_android == "prepared-only":
+                print("Verified archive prepared with the personal preset still active. Join the same host without restarting it, then capture first-result.")
             elif args.capture_android == "crash-restored":
                 print("Guest crash recovery and personal runtime mods verified." if args.android_installed_only
                       else "Guest crash recovery, personal runtime mods and persistent cache verified.")

@@ -236,7 +236,7 @@ jobs:
           Alternatively connect both phones over ADB, run adb devices, and collect
           full match evidence using this command at each of five checkpoints:
             python3 utils/lan_gui_acceptance.py --capture-android baseline --workspace evidence --fixture-expected fixture/expected.json --host-serial HOST_SERIAL --guest-serial GUEST_SERIAL
-          Use baseline before joining, first-result while both first result screens
+          Optional prepare-only check: after baseline, select Prepare only in the open\n          guest lobby; wait for verified packages without joining. Capture prepared-only\n          using the same arguments. If practical, stop before any payload and retry\n          first; the collector records a stop marker when present. Do not restart the\n          host between this capture and first-result: its log must show no new archive\n          payload when the guest joins and plays. This is not a substitute for gameplay.\n          Use baseline before joining, first-result while both first result screens
           are visible, first after restoring the guest, repeat-result while both
           second result screens are visible, and repeat after the second restore.
           Capture before restarting the host; restart the host between rounds
