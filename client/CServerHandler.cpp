@@ -121,7 +121,7 @@ void CServerHandler::showLanArchiveReadyForJoin(const std::string & fingerprint,
 				return;
 			if(getState() != EClientState::NONE || networkConnection)
 			{
-				openRoom->resetLanArchiveProgress(fingerprint);
+				openRoom->resetLanArchiveProgress(fingerprint, false, autoJoin);
 				return;
 			}
 			// Keep the verified offer ready for manual Join if a modal covers
