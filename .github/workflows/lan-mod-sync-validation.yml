@@ -719,11 +719,13 @@ jobs:
                     "negotiatedRegistrationRejectedThenZeroPayloadRetry",
                     "fullRoomNegotiatedArchiveCacheReady",
                      "linuxRecoveredCacheJoinZeroPayload",
-                    "bothLanGuestsMovedHeroes")
+                    "bothLanGuestsMovedHeroes", "realGameplayChatRoundTrip",
+                    "realGameplayChatDayTwoRoundTrip")
           for path, required in (
               (sys.argv[1], ("linuxRecoveredCacheCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult", "linuxCacheSimultaneousTurns",
-                             "linuxCacheTimedTurnConfirmations", "linuxCacheHostMovesAfterGuestTurns")),
+                             "linuxCacheTimedTurnConfirmations", "linuxCacheHostMovesAfterGuestTurns",
+                             "gameplayChatWhileTurnConfirmationPending")),
               (sys.argv[2], ("linuxMixedInstalledCachedJoinZeroPayload",
                              "linuxMixedInstalledCachedCompleteMatchZeroPayload",
                              "linuxCacheMatchHostLossAfterResult")),
