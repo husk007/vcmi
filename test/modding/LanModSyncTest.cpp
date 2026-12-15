@@ -8286,18 +8286,19 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				<< "The three LAN connections must own different player colors";
 
 			// Chat remains available independently of turn ownership and confirmation.
-			const auto verifyGameplayChat = [&]()
+			const auto verifyGameplayChat = [&](uint32_t day)
 			{
+				const std::string prefix = "LAN day " + std::to_string(day) + " ";
 				const std::array<std::pair<PlayerColor, std::string>, 3> messages{{
-					{*players[0].ownColor, "LAN prepared guest chat"},
-					{*players[1].ownColor, "LAN host chat"},
-					{*players[2].ownColor, "LAN second guest chat"}
+					{*players[0].ownColor, prefix + "prepared guest chat"},
+					{*players[1].ownColor, prefix + "host chat"},
+					{*players[2].ownColor, prefix + "second guest chat"}
 				}};
 				for(std::size_t i = 0; i < messages.size(); ++i)
 				{
 					PlayerMessage chat(messages[i].second, ObjectInstanceID(-1));
 					chat.player = messages[i].first;
-					chat.requestID = static_cast<uint32_t>(90 + i);
+					chat.requestID = static_cast<uint32_t>(90 + (day - 1) * messages.size() + i);
 					players[i].peer->sendPack(chat);
 				}
 				const auto allMessagesReceived = [&]()
@@ -8319,7 +8320,10 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					for(const auto & message : messages)
 						EXPECT_EQ(std::count(received->begin(), received->end(), message), 1)
 							<< "Missing or duplicate gameplay chat: " << message.second;
-				RecordProperty("realGameplayChatRoundTrip", "passed");
+				ASSERT_FALSE(host.disconnected);
+				ASSERT_FALSE(resumedConnection.disconnected);
+				ASSERT_FALSE(playingConcurrentPlayer.disconnected);
+				RecordProperty(day == 1 ? "realGameplayChatRoundTrip" : "realGameplayChatDayTwoRoundTrip", "passed");
 			};
 
 			if(simultaneousTimedMatch)
@@ -8386,7 +8390,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_TRUE(independentCountdown())
 					<< "All peers must see confirmed players' clocks count down while the unconfirmed clock stays paused";
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value());
-				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat());
+				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat(1));
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.pending.has_value())
 					<< "Chat must not accept the delayed guest's pending turn";
 				ASSERT_TRUE(playingConcurrentPlayer.turnConfirmation.accepted.empty());
@@ -8411,7 +8415,9 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				ASSERT_FALSE(playingConcurrentPlayer.turnConfirmation.rejected);
 			}
 			else
-				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat());
+			{
+				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat(1));
+			}
 
 			std::string mapFilename = std::filesystem::path(mapResource).filename().string();
 			std::transform(mapFilename.begin(), mapFilename.end(), mapFilename.begin(),
@@ -8732,10 +8738,18 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					RecordProperty(windowsTimedMatch ? "windowsTimedTurnConfirmations"
 						: "linuxCacheTimedTurnConfirmations", "passed");
 				}
+				ASSERT_TRUE(resumedConnection.observedGameplayDays.contains(2U));
+				ASSERT_TRUE(playingConcurrentPlayer.observedGameplayDays.contains(2U));
+				ASSERT_NO_FATAL_FAILURE(verifyGameplayChat(2));
+				if(windowsTimedMatch && interruptActiveMatch)
+				{
+					ASSERT_TRUE(resumedConnection.turnConfirmation.pending.has_value())
+						<< "Day-two chat must not confirm the prepared guest's pending turn";
+					ASSERT_EQ(resumedConnection.turnConfirmation.accepted.size(), 1U);
+					RecordProperty("gameplayChatWhileDayTwoConfirmationPending", "passed");
+				}
 				if(interruptActiveMatch)
 				{
-					ASSERT_TRUE(resumedConnection.observedGameplayDays.contains(2U));
-					ASSERT_TRUE(playingConcurrentPlayer.observedGameplayDays.contains(2U));
 					ASSERT_TRUE(resumedConnection.gameplayOutcomes.empty());
 					ASSERT_TRUE(playingConcurrentPlayer.gameplayOutcomes.empty());
 				}
