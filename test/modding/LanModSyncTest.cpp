@@ -717,10 +717,12 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 		bool waitingForRegistration = false;
 		bool registrationReceived = false;
 		std::vector<std::byte> received;
+		std::vector<std::vector<std::byte>> receivedPackets;
 		void onDisconnected(const NetworkConnectionPtr &, const std::string &) override { ++disconnects; }
 		void onPacketReceived(const NetworkConnectionPtr & connection, const std::vector<std::byte> & bytes) override
 		{
 			received = bytes;
+			receivedPackets.push_back(bytes);
 			if(waitingForRegistration)
 			{
 				waitingForRegistration = false;
@@ -795,16 +797,22 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	// Exchange gameplay-shaped payloads after the original heartbeat deadline.
 	// The host's own first heartbeat is not due until 17 seconds, so it cannot
 	// accidentally keep the guest alive before its first timeout check.
-	const std::vector<std::byte> guestPayload{std::byte{43}};
-	const std::vector<std::byte> hostPayload{std::byte{44}};
+	const std::vector<std::vector<std::byte>> guestPackets{
+		{std::byte{43}}, {std::byte{45}, std::byte{46}}, {std::byte{47}}};
+	const std::vector<std::vector<std::byte>> hostPackets{
+		{std::byte{44}}, std::vector<std::byte>(64 * 1024, std::byte{48}), {std::byte{49}}};
 	NetworkTimer gameplay(context);
 	gameplay.expires_after(std::chrono::milliseconds(10500));
 	gameplay.async_wait([&](const boost::system::error_code & ec)
 	{
 		if(ec || startingGuest.disconnects || startingHost.disconnects)
 			return;
-		starting->sendPacket(guestPayload);
-		startingHostConnection->sendPacket(hostPayload);
+		// A started match can send several gameplay updates before the peer reads again.
+		// Check ordering and framing of the whole burst, including a larger payload.
+		for(const auto & packet : guestPackets)
+			starting->sendPacket(packet);
+		for(const auto & packet : hostPackets)
+			startingHostConnection->sendPacket(packet);
 	});
 
 	context.run_for(std::chrono::seconds(11));
@@ -819,8 +827,8 @@ TEST(LanModSyncTest, SilentTcpHostTriggersOptInGuestDisconnectButHeartbeatKeepsG
 	EXPECT_EQ(legacyGuest.disconnects, 0) << "Default TCP behavior must remain unchanged";
 	EXPECT_EQ(startingGuest.disconnects, 0) << "Local initialization must not consume the renewed peer deadline";
 	EXPECT_EQ(startingHost.disconnects, 0);
-	EXPECT_EQ(startingGuest.received, hostPayload);
-	EXPECT_EQ(startingHost.received, guestPayload);
+	EXPECT_EQ(startingGuest.receivedPackets, hostPackets);
+	EXPECT_EQ(startingHost.receivedPackets, guestPackets);
 
 	silent->close();
 	active->close();
