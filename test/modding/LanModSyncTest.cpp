@@ -7540,6 +7540,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			network->getContext().run_for(std::chrono::milliseconds(500));
 			// Account separately for the intentional archive-only request below.
 			std::uint64_t intentionalArchivePayload = 0;
+			const auto fullRoomCache = isolated / "full-room-guest" / "vcmi";
 			// NetworkConnection::close cancels the outstanding read asynchronously.
 			// Keep each stack listener alive until its disconnect callback has run.
 			const auto closeAndDrain = [&](auto & listener)
@@ -7657,26 +7658,50 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 					const auto guestNotifications = resumedConnection.otherJoinNotifications;
 					JoinGuest fullLobbyTransfer;
 					fullLobbyTransfer.archiveOnly = true;
-					fullLobbyTransfer.uuid = "00000000-0000-4000-8000-000000000098";
+					fullLobbyTransfer.uuid = "offer:" + fullRoomFingerprint + ":" + rejectedNegotiatedUuid;
 					network->getContext().restart();
 					network->connectToRemote(fullLobbyTransfer, hostAddress, static_cast<std::uint16_t>(port));
 					network->getContext().run_for(std::chrono::seconds(4));
 					ASSERT_TRUE(fullLobbyTransfer.joined) << fullLobbyTransfer.error;
 					EXPECT_EQ(fullLobbyTransfer.assignedHostId, originalHostId);
 
-					LobbyQueryLanModArchiveChunk request;
-					request.rootId = requiredMod;
-					request.sha256 = offer->second.sha256;
-					request.offset = 0;
-					fullLobbyTransfer.peer->sendPack(request);
-					network->getContext().restart();
-					network->getContext().run_for(std::chrono::seconds(2));
-					ASSERT_NE(fullLobbyTransfer.archiveChunk, nullptr);
-					ASSERT_TRUE(fullLobbyTransfer.archiveChunk->granted);
-					EXPECT_EQ(fullLobbyTransfer.archiveChunk->sha256, offer->second.sha256);
-					EXPECT_EQ(fullLobbyTransfer.archiveChunk->offset, 0);
-					EXPECT_FALSE(fullLobbyTransfer.archiveChunk->data.empty());
-					intentionalArchivePayload = fullLobbyTransfer.archiveChunk->data.size();
+					ASSERT_FALSE(isolated.empty());
+					const auto receivedPath = isolated / "full-room.zip";
+					std::ofstream received(receivedPath, std::ios::binary);
+					ASSERT_TRUE(received.good());
+					const auto payloadBeforeFullRoomTransfer = hostPayloadBytes();
+					ASSERT_GT(offer->second.bytes, 0);
+					while(intentionalArchivePayload < static_cast<std::uint64_t>(offer->second.bytes))
+					{
+						LobbyQueryLanModArchiveChunk request;
+						request.rootId = requiredMod;
+						request.sha256 = offer->second.sha256;
+						request.offset = static_cast<std::int64_t>(intentionalArchivePayload);
+						fullLobbyTransfer.peer->sendPack(request);
+						network->getContext().restart();
+						network->getContext().run_for(std::chrono::seconds(2));
+						ASSERT_NE(fullLobbyTransfer.archiveChunk, nullptr);
+						const auto & chunk = *fullLobbyTransfer.archiveChunk;
+						ASSERT_TRUE(chunk.granted);
+						ASSERT_EQ(chunk.rootId, requiredMod);
+						ASSERT_EQ(chunk.sha256, offer->second.sha256);
+						ASSERT_EQ(chunk.totalBytes, offer->second.bytes);
+						ASSERT_EQ(chunk.offset, request.offset);
+						ASSERT_FALSE(chunk.data.empty());
+						ASSERT_LE(chunk.data.size(), 64U * 1024U);
+						ASSERT_LE(chunk.data.size(), static_cast<std::uint64_t>(offer->second.bytes) - intentionalArchivePayload);
+						received.write(chunk.data.data(), static_cast<std::streamsize>(chunk.data.size()));
+						ASSERT_TRUE(received.good());
+						intentionalArchivePayload += chunk.data.size();
+						fullLobbyTransfer.archiveChunk.reset();
+					}
+					received.close();
+					ASSERT_TRUE(received.good());
+					ASSERT_TRUE(LanModArchiveCache::publishVerifiedArchive(fullRoomCache, requiredMod, offer->second.sha256, receivedPath));
+					ASSERT_TRUE(LanModPackageStage::stageVerifiedArchive(fullRoomCache, requiredMod, offer->second.sha256));
+					ASSERT_FALSE(std::filesystem::exists(fullRoomCache / "Mods" / requiredMod));
+					if(hostLog)
+						EXPECT_EQ(hostPayloadBytes(), payloadBeforeFullRoomTransfer + intentionalArchivePayload);
 
 					PreviewGuest duringFullTransfer(true);
 					network->getContext().restart();
@@ -7746,6 +7771,17 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 				// offer or require another archive download.
 				const auto reopenedFingerprint = ModVerificationInfo::fingerprintLanHostOffer(reopened->mods, reopened->archives);
 				ASSERT_EQ(reopenedFingerprint, fullRoomFingerprint);
+				if(requiredMod)
+				{
+					const auto & offer = reopened->archives.at(requiredMod);
+					const ModListVerificationStatus missing = {{requiredMod, ModVerificationStatus::NOT_INSTALLED}};
+					const auto available = ModVerificationInfo::inspectHostArchiveAvailability(missing, reopened->archives, fullRoomCache);
+					ASSERT_EQ(available.at(requiredMod), LanArchivePreviewState::VERIFIED_IN_CACHE);
+					EXPECT_EQ(ModVerificationInfo::estimateUncachedArchiveBytes(available, reopened->archives), 0U);
+					ASSERT_TRUE(LanModArchiveCache::findVerifiedArchive(fullRoomCache, requiredMod, offer.sha256));
+					ASSERT_EQ(intentionalArchivePayload, static_cast<std::uint64_t>(offer.bytes));
+					RecordProperty("fullRoomNegotiatedArchiveCacheReady", "passed");
+				}
 				std::optional<std::uint64_t> beforeNegotiatedRetry;
 				if(hostLog)
 					beforeNegotiatedRetry = hostPayloadBytes();
