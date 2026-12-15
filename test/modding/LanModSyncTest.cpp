@@ -10919,6 +10919,34 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 								ASSERT_EQ(stoppedState["activePreset"].String(), secondOriginal["activePreset"].String());
 								ASSERT_EQ(stoppedState["presets"].toCompactString(), secondOriginal["presets"].toCompactString());
 							}
+
+							// A separate Prepare only action in an open room must remain explicit
+							// after stopping. Enter must not switch it to Prepare & join.
+							const auto beforePrepareOnly = trustLog().size();
+							ASSERT_TRUE(sendEnter("F6"));
+							ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-only", beforePrepareOnly));
+							ASSERT_EQ(::kill(downloadHostPid, SIGSTOP), 0);
+							{
+								const auto resumeDownloadHost = vstd::makeScopeGuard([&]() { ::kill(downloadHostPid, SIGCONT); });
+								const auto beforeStopPrepareOnly = trustLog().size();
+								ASSERT_TRUE(sendEnter());
+								ASSERT_TRUE(waitForTrustMarker("LAN archive stop control available", beforeStopPrepareOnly));
+								ASSERT_TRUE(sendEnter("F7"));
+								ASSERT_TRUE(waitForTrustMarker("LAN archive download stopped in preview; verified packages retained", beforeStopPrepareOnly));
+							}
+							const auto beforePrepareOnlyRetry = trustLog().size();
+							ASSERT_TRUE(sendEnter());
+							ASSERT_TRUE(sendEnter("F6"));
+							ASSERT_TRUE(waitForTrustMarker("LAN archive trust dialog opened: prepare-only", beforePrepareOnlyRetry));
+							ASSERT_EQ(trustLog().find("LAN archive trust dialog opened: prepare-and-join", beforePrepareOnlyRetry), std::string::npos);
+							ASSERT_EQ(hostPayloadBytes(), payloadBefore);
+							ASSERT_EQ(host.observedGuestNames.size(), previousRegistrations);
+							ASSERT_FALSE(LanModArchiveCache::hasApprovedHostOffer(freshUserData, fingerprint));
+							ASSERT_FALSE(fs::exists(LanModRecoveryJournal::pathForSettings(freshSettings)));
+							const auto beforePrepareOnlyDecline = trustLog().size();
+							ASSERT_TRUE(sendEnter("Escape"));
+							ASSERT_TRUE(waitForTrustMarker("LAN archive trust declined", beforePrepareOnlyDecline));
+
 							const auto beforeStopRefresh = trustLog().size();
 							ASSERT_TRUE(sendEnter("F5"));
 							ASSERT_TRUE(waitForTrustMarker("LAN mod preview awaiting explicit archive consent", beforeStopRefresh));

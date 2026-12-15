@@ -927,6 +927,7 @@
 	"vcmi.lobby.preview.lanArchiveDownloadButton": "Prepare host mods",
 	"vcmi.lobby.preview.lanArchiveStopButton": "Stop download",
 	"vcmi.lobby.preview.lanArchiveStopped": "Download stopped. Verified packages are kept. Refresh or prepare again.",
+	"vcmi.lobby.preview.lanArchiveStoppedPrepareOnly": "Download stopped. Verified packages are kept. Select Prepare only to retry without joining.",
 	"vcmi.lobby.preview.lanArchivePrepareAndJoinButton": "Prepare & join",
 	"vcmi.lobby.preview.lanArchivePrepareOnlyButton": "Prepare only",
 	"vcmi.lobby.preview.lanArchiveVerifying": "Verifying and unpacking host mods...",

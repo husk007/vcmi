@@ -544,14 +544,16 @@ void GlobalLobbyRoomWindow::showLanArchiveProgress(const std::string & hostFinge
 			+ " (" + std::to_string(currentPercent) + "%)");
 }
 
-void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFingerprint, bool stopped)
+void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFingerprint, bool stopped, bool autoJoin)
 {
 	if(!lanTransferInProgress || cachedLanHostFingerprint != hostFingerprint)
 		return;
 	lanTransferInProgress = false;
+	// After stopping Prepare only in an open room, Enter must not select Prepare & join.
+	const bool explicitPrepareOnlyRetry = stopped && !autoJoin && buttonPrepareOnly;
 	if(buttonDownload)
 	{
-		buttonDownload->assignedKey = !directJoinAllowed && !installedOnlyLanJoinAllowed
+		buttonDownload->assignedKey = !explicitPrepareOnlyRetry && !directJoinAllowed && !installedOnlyLanJoinAllowed
 			? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE;
 		labelDownload->setText(LIBRARY->generaltexth->translate(cachedLanJoinAllowed
 			? "vcmi.lobby.preview.lanArchivePrepareAndJoinButton" : "vcmi.lobby.preview.lanArchiveDownloadButton"));
@@ -564,7 +566,8 @@ void GlobalLobbyRoomWindow::resetLanArchiveProgress(const std::string & hostFing
 	if(stopped)
 	{
 		buttonClose->block(false);
-		labelJoinStatus->setText(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchiveStopped"));
+		labelJoinStatus->setText(LIBRARY->generaltexth->translate(explicitPrepareOnlyRetry
+			? "vcmi.lobby.preview.lanArchiveStoppedPrepareOnly" : "vcmi.lobby.preview.lanArchiveStopped"));
 	}
 	else
 		labelJoinStatus->setText(lanTransferOriginalStatus);

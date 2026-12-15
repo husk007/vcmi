@@ -1,2 +1,2 @@
 Full-CTest: no
-Checkpoint: fd3fd4738821369c5cfa7a0b77e339cb11a78095. Validate production F7 stop-download control and the corrected repeat GUI evidence fixture with the full Linux LAN suite. Licensed GUI remains opt-in.
+Checkpoint: open-room Prepare-only stop/retry preserves explicit intent; compile updated production control and full-room GUI regression from 1da9b8d. Licensed GUI remains opt-in.

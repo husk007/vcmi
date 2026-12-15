@@ -1901,7 +1901,7 @@ void CServerHandler::finishLanArchiveDownload(bool success, bool cancelledByPlay
 	lanArchiveLastProgressPercent = 101;
 	if(!success && ENGINE)
 		for(const auto & room : ENGINE->windows().findWindows<GlobalLobbyRoomWindow>())
-			room->resetLanArchiveProgress(requestedOffer, stoppedInPreview);
+			room->resetLanArchiveProgress(requestedOffer, stoppedInPreview, autoJoin);
 	std::error_code error;
 	if(!lanArchiveStaging.empty())
 		std::filesystem::remove(lanArchiveStaging, error);
