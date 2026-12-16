@@ -1,6 +1,6 @@
 # VCMI Hourly Runner — current state
 
-**Checkpoint:** 2026-12-16.
+**Checkpoint:** 2026-12-17.
 
 ## Configuration
 
@@ -27,7 +27,7 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 ## Next executable tasks
 
 1. M5: mixed installed/cached mid-match interruption passed #48434692297; GUI rounds with owned data remain open.
-2. M2: approved rejoin covered by a temporary modal now waits for preview activation; cancellation discards it. CODE_ONLY; Linux checkpoint requested, licensed GUI still required.
+2. M2/M4: preview activation now resumes direct/installed-only join, approved cached join and archive-consent continuations after a covering modal; manual actions supersede pending work. CODE_ONLY. Previous locked rejoin checkpoint Linux #49926758465 has compiled client/server/vcmitest; tests in progress. Do not cancel it; validate this follow-up afterward.
 3. M5: [Windows CI #48993781621](https://github.com/husk007/vcmi/actions/runs/48993781621) passed on `907b757`: full MSVC client/server/vcmitest, timed negotiated/legacy match and abrupt live host loss on day two while a guest awaits turn confirmation, with rollback and zero payload. [Windows kit](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16625752940), [map](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626505113), [reports](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626136036), expire 2026-12-19.
 4. M5: [Android CI #49747713784](https://github.com/husk007/vcmi/actions/runs/49747713784) on `baef9df`: signed ARM64 BUILD_PASS, [ready kit](https://github.com/husk007/vcmi/actions/runs/49811859814/artifacts/17006937011), expires Dec 23; tools CI #49811859814 passed 56 tests. Map-resume result capture binds the same live match and guest PID; [tools CI #49876967572](https://github.com/husk007/vcmi/actions/runs/49876967572) passed 56/56; [updated kit](https://github.com/husk007/vcmi/actions/runs/49876967572/artifacts/17036087364), expires Dec 23. Physical direct/synced tests pending.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.

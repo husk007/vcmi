@@ -2274,7 +2274,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			&& (resumeArchiveConsent == LanArchiveConsentIntent::PREPARE_ONLY || room->allowsLanArchiveJoinAfterPreparation()))
 		{
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, showArchiveConsent, resumeArchiveConsent]()
+			room->deferLanPreviewAction([this, weakRoom, approvedHostModsSha256, showArchiveConsent, resumeArchiveConsent]()
 			{
 				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
 					&& ENGINE->windows().isTopWindow(openRoom.get())
@@ -2310,7 +2310,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 			&& room && allowsLocalJoin(*room))
 		{
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, performJoin, preparation, allowsLocalJoin]()
+			room->deferLanPreviewAction([this, weakRoom, performJoin, preparation, allowsLocalJoin]()
 			{
 				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
 					&& ENGINE->windows().isTopWindow(openRoom.get())
@@ -2346,7 +2346,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		{
 			logNetwork->info("LAN prepared archives confirmed by fresh lobby preview");
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, approvedHostModsSha256, performJoin]()
+			room->deferLanPreviewAction([this, weakRoom, approvedHostModsSha256, performJoin]()
 			{
 				if(auto openRoom = weakRoom.lock(); openRoom && ENGINE
 					&& ENGINE->windows().isTopWindow(openRoom.get())

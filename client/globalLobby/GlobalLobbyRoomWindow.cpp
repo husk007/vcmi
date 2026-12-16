@@ -327,6 +327,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 					GAME->server().cancelLanArchiveDownload(true);
 					return;
 				}
+				pendingLanPreviewAction = {};
 				onDownloadCallback(cachedLanJoinAllowed);
 			},
 			prepareIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::NONE);
@@ -337,7 +338,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 		if(cachedLanJoinAllowed)
 		{
 			buttonPrepareOnly = std::make_shared<CButton>(Point(10, 400), AnimationPath::builtin("MuBchck"),
-				CButton::tooltip(), [this](){ onDownloadCallback(false); }, EShortcut::LOBBY_PREPARE_ONLY);
+				CButton::tooltip(), [this](){ pendingLanPreviewAction = {}; onDownloadCallback(false); }, EShortcut::LOBBY_PREPARE_ONLY);
 			labelPrepareOnly = std::make_shared<CLabel>(90, 417, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 				LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanArchivePrepareOnlyButton"), 95);
 		}
@@ -351,7 +352,11 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 			buttonJoin->assignedKey = EShortcut::NONE;
 		const int refreshY = buttonDownload ? 400 : 360;
 		buttonRefresh = std::make_shared<CButton>(Point(190, refreshY), AnimationPath::builtin("MuBchck"),
-			CButton::tooltip(), std::move(onRefresh),
+			CButton::tooltip(), [this, refresh = std::move(onRefresh)]()
+			{
+				pendingLanPreviewAction = {};
+				refresh();
+			},
 			refreshIsDefault ? EShortcut::GLOBAL_ACCEPT : EShortcut::LOBBY_REFRESH_PREVIEW);
 		labelRefresh = std::make_shared<CLabel>(270, refreshY + 17, FONT_SMALL, ETextAlignment::CENTERLEFT, Colors::YELLOW,
 			LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRefreshButton"), 120);
@@ -480,6 +485,7 @@ void GlobalLobbyRoomWindow::onJoin()
 {
 	if(!directJoinAllowed && !installedOnlyLanJoinAllowed && !allowsPreparedLanJoin())
 		return;
+	pendingLanPreviewAction = {};
 	if(onJoinCallback)
 		onJoinCallback();
 }
@@ -598,12 +604,12 @@ void GlobalLobbyRoomWindow::showLanPreviewReviewRequired()
 void GlobalLobbyRoomWindow::activate()
 {
 	CWindowObject::activate();
-	queueLanAutomaticRejoin();
+	queueLanPreviewAction();
 }
 
-void GlobalLobbyRoomWindow::queueLanAutomaticRejoin()
+void GlobalLobbyRoomWindow::queueLanPreviewAction()
 {
-	if(!pendingLanAutomaticRejoin || !ENGINE)
+	if(!pendingLanPreviewAction || !ENGINE)
 		return;
 	const auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
 	if(room.get() != this)
@@ -612,15 +618,15 @@ void GlobalLobbyRoomWindow::queueLanAutomaticRejoin()
 	ENGINE->dispatchMainThread([weakRoom]()
 	{
 		const auto current = weakRoom.lock();
-		if(!current || !ENGINE || !current->pendingLanAutomaticRejoin)
+		if(!current || !ENGINE || !current->pendingLanPreviewAction)
 			return;
 		if(!ENGINE->windows().isTopWindow(current.get()))
 		{
-			logGlobal->info("LAN automatic rejoin deferred until preview is visible");
+			logGlobal->info("LAN preview action deferred until preview is visible");
 			return; // activate() will queue it again when the covering window closes.
 		}
-		auto resume = std::move(current->pendingLanAutomaticRejoin);
-		current->pendingLanAutomaticRejoin = {};
+		auto resume = std::move(current->pendingLanPreviewAction);
+		current->pendingLanPreviewAction = {};
 		resume();
 	});
 }
@@ -635,8 +641,13 @@ void GlobalLobbyRoomWindow::lockLanAutomaticRejoin(std::function<void()> resume)
 		button->block(true);
 		button->assignedKey = EShortcut::NONE;
 	}
-	pendingLanAutomaticRejoin = std::move(resume);
-	queueLanAutomaticRejoin();
+	deferLanPreviewAction(std::move(resume));
+}
+
+void GlobalLobbyRoomWindow::deferLanPreviewAction(std::function<void()> resume)
+{
+	pendingLanPreviewAction = std::move(resume);
+	queueLanPreviewAction();
 }
 
 bool GlobalLobbyRoomWindow::joinIfCompatible()
@@ -649,7 +660,7 @@ bool GlobalLobbyRoomWindow::joinIfCompatible()
 
 void GlobalLobbyRoomWindow::onClose()
 {
-	pendingLanAutomaticRejoin = {};
+	pendingLanPreviewAction = {};
 	directJoinAllowed = false;
 	installedOnlyLanJoinAllowed = false;
 	cachedLanJoinCandidate = false;
