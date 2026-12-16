@@ -1188,6 +1188,15 @@ def prepare_android_fixture(workspace: Path, *, native_publication=False) -> dic
         "For a two-day match, end both first turns, move a hero on both phones in their\n"
         "second turns, and add --require-android-second-turn to the first-turn and repeat-turn\n"
         "captures. Movement before the second remote turn is not accepted as evidence.\n"
+        "For the hidden-map regression, use simultaneous turns in both direct-control\n"
+        "and synced matches. End the guest turn while the host remains active. Cover\n"
+        "the guest adventure map during host hero movement, then move the host hero\n"
+        "again, finish the host turn and accept the next guest turn. Move both heroes\n"
+        "again if using --require-android-second-turn. Capture the live turn with\n"
+        "--require-android-map-resume before victory; do not combine this with\n"
+        "--require-android-waiting-guest-movement (which expects the guest still waiting).\n"
+        "Finish the same match without restarting either app, then capture its result.\n"
+        "Repeat with the cached archive; each synced result must extend the live logs.\n"
         "For the timed simultaneous-turn scenario, enable a five-minute turn timer in the host\n"
         "lobby and keep both turns open for several seconds after both players accept. Add\n"
         "--require-android-timed-turn to both live captures. The client debug logs must show\n"
@@ -1882,6 +1891,20 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
             verify_guest_runtime_mod_loads(stage / "guest.log", personal=False)
             evidence = {"phase": phase, "client_match_results": match,
                         "host_payload_bytes": transferred, "guest_host_mods_loaded": True}
+            live_capture = workspace / (round_name + "-turn")
+            if live_capture.is_dir():
+                live = json.loads((live_capture / "evidence.json").read_text(encoding="utf-8"))
+                if live.get("guest_map_animation_completed_and_turn_resumed") is True:
+                    if guest_process() != live["guest_game_pid"]:
+                        raise ValueError("map-resume result must use the same guest game process")
+                    for role in ("host", "guest"):
+                        if not (stage / (role + ".log")).read_bytes().startswith(
+                                (live_capture / (role + ".log")).read_bytes()):
+                            raise ValueError(f"{role}: map-resume result is not from the recorded live match")
+                    verify_guest_map_resume(
+                        (stage / "guest.log").read_text(encoding="utf-8", errors="replace"),
+                        match["guest"]["color"], match["host"]["color"])
+                    evidence["guest_map_animation_completed_and_turn_resumed"] = True
             prepared_capture = workspace / "prepared-only"
             if phase == "first-result" and prepared_capture.is_dir():
                 prepared = json.loads((prepared_capture / "evidence.json").read_text(encoding="utf-8"))

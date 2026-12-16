@@ -2254,7 +2254,21 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 capture("repeat-result")
             self.assertFalse((workspace / "repeat-result").exists())
             host_log.write_text(offer + host_result)
-            self.assertEqual(capture("repeat-result")["host_payload_bytes"], 0)
+            with self.assertRaisesRegex(ValueError, "map-resume result is not from the recorded live match"):
+                capture("repeat-result")
+            self.assertFalse((workspace / "repeat-result").exists())
+            host_log.write_bytes((workspace / "repeat-turn/host.log").read_bytes()
+                                 + b"Scenario result screen opened: victory\n")
+            guest_log.write_bytes((workspace / "repeat-turn/guest.log").read_bytes()
+                                  + b"Scenario result screen opened: defeat\n")
+            original_pid = guest_pid
+            guest_pid = str(int(guest_pid) + 1)
+            with self.assertRaisesRegex(ValueError, "same guest game process"):
+                capture("repeat-result")
+            guest_pid = original_pid
+            result = capture("repeat-result")
+            self.assertEqual(result["host_payload_bytes"], 0)
+            self.assertTrue(result["guest_map_animation_completed_and_turn_resumed"])
             host_log.write_text("restarted host")
             guest_log.write_text(guest_personal_log)
             evidence = capture("repeat")
