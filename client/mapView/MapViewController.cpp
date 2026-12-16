@@ -241,6 +241,26 @@ void MapViewController::updateState()
 	}
 }
 
+void MapViewController::finishAnimation()
+{
+	if(!hasOngoingAnimations())
+		return;
+
+	// A covered adventure map no longer receives ticks or normal rendering.
+	// Complete the visual transition before the network thread waits for it.
+	if(movementContext)
+		movementContext->progress = 1.0;
+	if(teleportContext)
+		teleportContext->progress = 1.0;
+	if(fadingOutContext)
+		fadingOutContext->progress = 0.0;
+	if(fadingInContext)
+		fadingInContext->progress = 1.0;
+
+	logNetwork->info("Completing adventure map animation before hiding the map");
+	afterRender();
+}
+
 void MapViewController::afterRender()
 {
 	if(movementContext)

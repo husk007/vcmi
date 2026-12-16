@@ -156,6 +156,7 @@ void AdventureMapInterface::activate()
 
 void AdventureMapInterface::deactivate()
 {
+	widget->getMapView()->onViewHidden();
 	CIntObject::deactivate();
 	heldScrollShortcuts.clear();
 	ENGINE->cursor().set(Cursor::Map::POINTER);

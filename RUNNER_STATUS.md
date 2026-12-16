@@ -1,6 +1,6 @@
 # VCMI Hourly Runner — current state
 
-**Checkpoint:** 2026-12-15.
+**Checkpoint:** 2026-12-16.
 
 ## Configuration
 
@@ -29,9 +29,9 @@ Container checkout DNS failed; GitHub connector and Actions work. Do not repeat 
 1. M5: #48434692297 passed the independent-server mixed installed/cached interruption during day two before victory; both guests disconnected, restored presets, retained cache and sent no extra archive payload. Use current Linux kit for GUI rounds with owned data.
 2. M5: Android first/repeat GUI gameplay, installed-only and interruption recovery remain unverified; latest kit below.
 3. M5: [Windows CI #48993781621](https://github.com/husk007/vcmi/actions/runs/48993781621) passed on `907b757`: full MSVC client/server/vcmitest, timed negotiated/legacy match and abrupt live host loss on day two while a guest awaits turn confirmation, with rollback and zero payload. [Windows kit](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16625752940), [map](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626505113), [reports](https://github.com/husk007/vcmi/actions/runs/48993781621/artifacts/16626136036), expire 2026-12-19.
-4. M5: [Android CI #49594578755](https://github.com/husk007/vcmi/actions/runs/49594578755) on `f287a1f`: SUCCESS, [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49594578755/artifacts/16908741972), expires Dec 22. Compare direct control versus first-download match on two physical phones with owned game data; both paths now retain paired client/native diagnostics for turn stalls (new direct-control collector not yet validated).
+4. M5: [Android CI #49594578755](https://github.com/husk007/vcmi/actions/runs/49594578755) on `f287a1f`: SUCCESS, [signed ARM64 kit](https://github.com/husk007/vcmi/actions/runs/49594578755/artifacts/16908741972), expires Dec 22. Compare direct control versus first-download match on two physical phones with owned game data; both paths retain paired client/native diagnostics for turn stalls; acceptance tools #49606768613 passed 56 tests.
 5. M0: full CTest 1378/1378 passed; [report](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16663129243), [Linux kit](https://github.com/husk007/vcmi/actions/runs/49078730128/artifacts/16664041757), expire Dec 20.
-6. M2–M5: [Linux #49581529347](https://github.com/husk007/vcmi/actions/runs/49581529347) on `4441dec`: SUCCESS; full build, 123/123 LAN, 2/2 map, 4/4 additional scenarios. [Kit](https://github.com/husk007/vcmi/actions/runs/49581529347/artifacts/16908475718), [map](https://github.com/husk007/vcmi/actions/runs/49581529347/artifacts/16907197075), [evidence](https://github.com/husk007/vcmi/actions/runs/49581529347/artifacts/16906947361), expire Dec 22. Licensed GUI skipped; subsequent Android client changes compiled in #49594578755.
+6. M2–M5: [Linux #49655591633](https://github.com/husk007/vcmi/actions/runs/49655591633) on `40c1f73`: SUCCESS; full build, 123/123 LAN, 2/2 map, 4/4 additional scenarios; first/second-day gameplay chat evidence passed. [Kit](https://github.com/husk007/vcmi/actions/runs/49655591633/artifacts/16942760009), [map](https://github.com/husk007/vcmi/actions/runs/49655591633/artifacts/16941004887), [evidence](https://github.com/husk007/vcmi/actions/runs/49655591633/artifacts/16941099726), expire Dec 22. Licensed GUI skipped. Next GUI regression: cover the adventure map during a visible remote hero movement, keep the overlay open, confirm subsequent packets arrive and the next turn is accepted; compare direct and synchronized joins.
 
 ## Evidence/reporting discipline
 

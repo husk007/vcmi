@@ -98,6 +98,9 @@ public:
 	/// Switches view from View World mode back to standard view
 	void onViewMapActivated();
 
+	/// Completes a pending visual transition before another window covers the map.
+	void onViewHidden();
+
 	/// Saves every level of the whole map, fog included but without the hero path and debug overlays, and reports the files in chat
 	void exportScreenshot();
 };

@@ -269,6 +269,11 @@ void MapView::onMapZoomLevelChanged(int stepsChange, bool useDeadZone)
 	controller->modifyTileSize(stepsChange, useDeadZone);
 }
 
+void MapView::onViewHidden()
+{
+	controller->finishAnimation();
+}
+
 void MapView::onViewMapActivated()
 {
 	controller->activateAdventureContext();

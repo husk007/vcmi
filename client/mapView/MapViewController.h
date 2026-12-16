@@ -104,6 +104,7 @@ public:
 	void modifyTileSize(int stepsChange, bool useDeadZone);
 	void tick(uint32_t timePassed);
 	void afterRender();
+	void finishAnimation();
 
 	void activateAdventureContext(uint32_t animationTime);
 	void activateAdventureContext();
