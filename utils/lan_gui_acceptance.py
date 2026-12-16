@@ -1431,9 +1431,42 @@ def verify_guest_runtime_mod_loads(log: Path, *, personal: bool, content=None):
 
 
 
+def verify_guest_map_resume(content: str, guest_color: str, host_color: str):
+    """Require a hidden-map animation completion followed by live remote play and a new local turn."""
+    initialized = f"Player {guest_color} will be lead by human"
+    if initialized not in content:
+        raise ValueError("guest: missing gameplay initialization for map-resume check")
+    remote_active = guest_waiting = completed = moved = awaiting_acceptance = False
+    for raw in content[content.index(initialized):].splitlines():
+        line = raw.rstrip()
+        if line.endswith(f"Server gives turn to {host_color}"):
+            remote_active = True
+        elif line.endswith(f"Server ends turn of {host_color}"):
+            remote_active = False
+        elif line.endswith(f"Server ends turn of {guest_color}"):
+            guest_waiting = True
+            completed = moved = awaiting_acceptance = False
+        elif line.endswith("Completing adventure map animation before hiding the map"):
+            if guest_waiting and remote_active:
+                completed = True
+                moved = False
+        elif line.endswith(f"Hero movement applied for player {host_color}"):
+            if guest_waiting and remote_active and completed:
+                moved = True
+        elif line.endswith(f"Human turn received for player {guest_color}"):
+            awaiting_acceptance = guest_waiting and moved
+            guest_waiting = completed = moved = False
+        elif line.endswith(f"Human turn accepted for player {guest_color}") and awaiting_acceptance:
+            return
+    raise ValueError("guest: missing map-resume sequence (waiting, animation completion, subsequent host movement, next accepted turn)")
+
+
 def capture_android_direct_control(phase: str, workspace: Path, expected_file: Path,
-                                   host_serial: str, guest_serial: str, *, require_second_turn=False) -> dict:
+                                   host_serial: str, guest_serial: str, *, require_second_turn=False,
+                                   require_map_resume=False) -> dict:
     """Compare ordinary LAN play with the same active mods and no sync or relaunch."""
+    if require_map_resume and phase != "first-turn":
+        raise ValueError("map-resume requirement must be selected at first-turn")
     if require_second_turn and phase != "first-turn":
         raise ValueError("second-turn requirement must be selected at first-turn")
     if phase not in ("baseline", "first-turn", "first-result"):
@@ -1555,6 +1588,10 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                     lines = lines[remote_turns[1] + 1:]
                 if not any(line.endswith(marker) for line in lines):
                     raise ValueError(f"{role}: has not applied the other player's hero movement")
+            if require_map_resume:
+                verify_guest_map_resume((stage / "guest.log").read_text(encoding="utf-8", errors="replace"),
+                                        colors["guest"], colors["host"])
+                evidence["guest_map_animation_completed_and_turn_resumed"] = True
             evidence["both_turns_and_remote_moves_verified"] = True
             evidence["original_presets_unchanged"] = True
             if require_second_turn:
@@ -1563,6 +1600,8 @@ def capture_android_direct_control(phase: str, workspace: Path, expected_file: P
                 turn_evidence = json.loads((workspace / "first-turn/evidence.json").read_text(encoding="utf-8"))
                 if turn_evidence.get("both_clients_accepted_second_turn_and_applied_remote_movement") is True:
                     evidence["both_clients_accepted_second_turn_and_applied_remote_movement"] = True
+                if turn_evidence.get("guest_map_animation_completed_and_turn_resumed") is True:
+                    evidence["guest_map_animation_completed_and_turn_resumed"] = True
                 evidence["client_match_results"] = verify_client_match_pair(stage / "host.log", stage / "guest.log")
         (stage / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         stage.rename(target)
@@ -1617,7 +1656,7 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                              require_receive_timeout: bool = False, *, installed_only=False,
                              require_direct_turn=False, require_remote_movement=False,
                              require_second_turn=False, require_timed_turn=False,
-                             require_waiting_guest_movement=False) -> dict:
+                             require_waiting_guest_movement=False, require_map_resume=False) -> dict:
     """Collect only generated fixture evidence from two real ADB devices."""
     if require_direct_turn and phase not in ("first-turn", "repeat-turn"):
         raise ValueError("direct-turn requirement must be selected at first-turn or repeat-turn")
@@ -1629,7 +1668,9 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
         raise ValueError("timed-turn requirement must be selected at first-turn or repeat-turn")
     if require_waiting_guest_movement and phase not in ("first-turn", "repeat-turn"):
         raise ValueError("waiting-guest movement requirement must be selected at first-turn or repeat-turn")
-    require_remote_movement = require_remote_movement or require_second_turn
+    if require_map_resume and phase not in ("first-turn", "repeat-turn"):
+        raise ValueError("map-resume requirement must be selected at first-turn or repeat-turn")
+    require_remote_movement = require_remote_movement or require_second_turn or require_map_resume
     if require_receive_timeout and phase not in ("loss-active", "first-loss-active"):
         raise ValueError("receive-timeout requirement must be selected at loss-active or first-loss-active")
     if phase not in ("baseline", "prepared-only", "first-turn", "first-result", "first", "repeat-turn", "repeat-result", "repeat",
@@ -2075,6 +2116,12 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                                 fail_turn(f"{role} has not applied a remote hero movement in the second turn of {remote_color}")
                         elif not any(line.endswith(marker) for line in lines):
                             fail_turn(f"{role} has not applied a remote hero movement for player {remote_color}")
+                if require_map_resume:
+                    try:
+                        verify_guest_map_resume((stage / "guest.log").read_text(encoding="utf-8", errors="replace"),
+                                                colors[1], colors[0])
+                    except ValueError as error:
+                        fail_turn(str(error))
                 if require_waiting_guest_movement:
                     host_color, guest_color = colors
                     for role, local_color in zip(("host", "guest"), colors):
@@ -2143,6 +2190,8 @@ def capture_android_evidence(phase: str, workspace: Path, expected_file: Path,
                         evidence["both_clients_received_both_running_turn_clocks"] = True
                     if require_waiting_guest_movement:
                         evidence["both_clients_applied_two_host_moves_after_guest_end_turn"] = True
+                    if require_map_resume:
+                        evidence["guest_map_animation_completed_and_turn_resumed"] = True
                 if require_receive_timeout:
                     before_network = network_log(guest_pid)
                     (stage / "guest-network.log").write_text(before_network, encoding="utf-8")
@@ -2680,6 +2729,9 @@ def main() -> int:
                         help="with first-turn or repeat-turn, require both clients to receive both running turn clocks")
     parser.add_argument("--require-android-waiting-guest-movement", action="store_true",
                         help="with first-turn or repeat-turn, require two fresh host moves on both clients after guest ends its turn")
+    parser.add_argument("--require-android-map-resume", action="store_true",
+                        help="with first-turn or repeat-turn, require guest hidden-map animation completion "
+                             "while waiting, subsequent host movement, and next accepted guest turn")
     parser.add_argument("--host-serial", help="ADB serial of the acceptance host")
     parser.add_argument("--guest-serial", help="ADB serial of the acceptance guest")
     parser.add_argument("--fixture-expected", type=Path, help="generated fixture/expected.json")
@@ -2764,6 +2816,8 @@ def main() -> int:
         parser.error("--require-android-timed-turn requires first-turn or repeat-turn")
     if args.require_android_waiting_guest_movement and args.capture_android not in ("first-turn", "repeat-turn"):
         parser.error("--require-android-waiting-guest-movement requires first-turn or repeat-turn")
+    if args.require_android_map_resume and args.capture_android not in ("first-turn", "repeat-turn"):
+        parser.error("--require-android-map-resume requires first-turn or repeat-turn")
     if args.require_android_receive_timeout and (args.capture_android not in ("loss-active", "first-loss-active")
                                                  or args.interrupt_android_host):
         parser.error("--require-android-receive-timeout requires loss-active or first-loss-active without force-stop")
@@ -2832,7 +2886,8 @@ def main() -> int:
             if args.android_direct_control:
                 evidence = capture_android_direct_control(args.capture_android, args.workspace,
                                                           args.fixture_expected, args.host_serial, args.guest_serial,
-                                                          require_second_turn=args.require_android_second_turn)
+                                                          require_second_turn=args.require_android_second_turn,
+                                                          require_map_resume=args.require_android_map_resume)
             elif args.interrupt_android_guest:
                 evidence = interrupt_android_guest(args.workspace, args.fixture_expected,
                                                    args.host_serial, args.guest_serial,
@@ -2851,7 +2906,8 @@ def main() -> int:
                                                     require_remote_movement=args.require_android_remote_movement,
                                                     require_second_turn=args.require_android_second_turn,
                                                     require_timed_turn=args.require_android_timed_turn,
-                                                    require_waiting_guest_movement=args.require_android_waiting_guest_movement)
+                                                    require_waiting_guest_movement=args.require_android_waiting_guest_movement,
+                                                    require_map_resume=args.require_android_map_resume)
             print(json.dumps(evidence, indent=2))
             if args.android_direct_control:
                 print("Direct-control checkpoint verified; this does not establish LAN mod-sync acceptance.")

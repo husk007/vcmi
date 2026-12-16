@@ -1501,13 +1501,33 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
             self.assertFalse((workspace / "first-turn").exists())
             logs["host"] += "Hero movement applied for player blue\n"
             logs["guest"] += "Hero movement applied for player red\n"
-            turn = capture("first-turn", require_second_turn=True)
+            with self.assertRaisesRegex(ValueError, "missing map-resume sequence"):
+                capture("first-turn", require_second_turn=True, require_map_resume=True)
+            before_resume = logs["guest"]
+            logs["guest"] += ("Server gives turn to red\nServer ends turn of blue\n"
+                           "Completing adventure map animation before hiding the map\n"
+                           "Hero movement applied for player red\n"
+                           "Human turn received for player blue\n"
+                           "Human turn accepted for player blue\n")
+            # A movement logged before the map completion cannot prove continued packet processing.
+            logs["guest"] = logs["guest"].replace("Completing adventure map animation before hiding the map\nHero movement applied for player red\n",
+                                                  "Hero movement applied for player red\nCompleting adventure map animation before hiding the map\n")
+            with self.assertRaisesRegex(ValueError, "missing map-resume sequence"):
+                capture("first-turn", require_second_turn=True, require_map_resume=True)
+            logs["guest"] = before_resume + ("Server gives turn to red\nServer ends turn of blue\n"
+                           "Completing adventure map animation before hiding the map\n"
+                           "Hero movement applied for player red\n"
+                           "Human turn received for player blue\n"
+                           "Human turn accepted for player blue\n")
+            turn = capture("first-turn", require_second_turn=True, require_map_resume=True)
+            self.assertTrue(turn["guest_map_animation_completed_and_turn_resumed"])
             self.assertTrue(turn["both_turns_and_remote_moves_verified"])
             self.assertTrue(turn["both_clients_accepted_second_turn_and_applied_remote_movement"])
             logs["host"] += "Scenario result screen opened: victory\n"
             logs["guest"] += "Scenario result screen opened: defeat\n"
             result = capture("first-result")
             self.assertTrue(result["both_clients_accepted_second_turn_and_applied_remote_movement"])
+            self.assertTrue(result["guest_map_animation_completed_and_turn_resumed"])
             self.assertTrue(result["original_presets_unchanged"])
             self.assertEqual(result["archive_payload_bytes"], 0)
             self.assertEqual(result["client_match_results"]["guest"]["result"], "defeat")
@@ -2201,7 +2221,18 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
                 log.write("Hero movement applied for player blue\n")
             with guest_log.open("a") as log:
                 log.write("Hero movement applied for player red\n")
-            live_repeat = capture("repeat-turn", require_direct_turn=True, require_second_turn=True)
+            with self.assertRaisesRegex(ValueError, "missing map-resume sequence"):
+                capture("repeat-turn", require_direct_turn=True, require_second_turn=True, require_map_resume=True)
+            with guest_log.open("a") as log:
+                log.write("Server gives turn to red\nServer ends turn of blue\n"
+                          "Completing adventure map animation before hiding the map\n"
+                          "Hero movement applied for player red\n")
+            with self.assertRaisesRegex(ValueError, "missing map-resume sequence"):
+                capture("repeat-turn", require_direct_turn=True, require_second_turn=True, require_map_resume=True)
+            with guest_log.open("a") as log:
+                log.write("Human turn received for player blue\nHuman turn accepted for player blue\n")
+            live_repeat = capture("repeat-turn", require_direct_turn=True, require_second_turn=True, require_map_resume=True)
+            self.assertTrue(live_repeat["guest_map_animation_completed_and_turn_resumed"])
             self.assertTrue(live_repeat["both_clients_accepted_second_turn_and_applied_remote_movement"])
             self.assertTrue(live_repeat["both_clients_applied_remote_hero_movement"])
             self.assertTrue(live_repeat["both_clients_direct_turn_confirmation"])
