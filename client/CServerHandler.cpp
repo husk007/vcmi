@@ -2411,11 +2411,10 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				CInfoWindow::showInfoDialog(
 					LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanRejoinRejected"), {});
 			};
-			room->lockLanAutomaticRejoin();
-			// Registration and rejected-preset recovery both own the GUI transition.
-			// A cancelled or replaced preview must not affect a subsequent window.
+			// Keep the one-shot rejoin with its preview if another window temporarily covers it.
+			// Cancellation clears the pending action; registration remains bound to the approved offer.
 			std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
-			ENGINE->dispatchMainThread([this, weakRoom, performJoin, rejectJoin, canPreviewLocalPreparation, unchangedHostMods]()
+			room->lockLanAutomaticRejoin([this, weakRoom, performJoin, rejectJoin, canPreviewLocalPreparation, unchangedHostMods]()
 			{
 				auto openRoom = weakRoom.lock();
 				if(!openRoom || !ENGINE || !ENGINE->windows().isTopWindow(openRoom.get())

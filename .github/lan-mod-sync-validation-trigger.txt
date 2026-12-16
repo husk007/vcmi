@@ -1,2 +1,3 @@
-2026-12-16 9abce7716944904519baf5b89647b4deb0be8d78
-Validate production map animation completion on adventure-window deactivation; retain full LAN regression suite. Licensed GUI overlay/movement scenario still requires owned data.
+2026-12-16
+Base: c2d22788387e3640020b45bcbd0d811e32f80f32
+Validate deferred one-shot approved LAN rejoin on preview activation; keep full real vcmitest coverage. Licensed GUI modal/rejoin scenario still requires owned data.

@@ -595,7 +595,37 @@ void GlobalLobbyRoomWindow::showLanPreviewReviewRequired()
 	logGlobal->info("LAN fresh preview requires player review");
 }
 
-void GlobalLobbyRoomWindow::lockLanAutomaticRejoin()
+void GlobalLobbyRoomWindow::activate()
+{
+	CWindowObject::activate();
+	queueLanAutomaticRejoin();
+}
+
+void GlobalLobbyRoomWindow::queueLanAutomaticRejoin()
+{
+	if(!pendingLanAutomaticRejoin || !ENGINE)
+		return;
+	const auto room = ENGINE->windows().topWindow<GlobalLobbyRoomWindow>();
+	if(room.get() != this)
+		return;
+	std::weak_ptr<GlobalLobbyRoomWindow> weakRoom(room);
+	ENGINE->dispatchMainThread([weakRoom]()
+	{
+		const auto current = weakRoom.lock();
+		if(!current || !ENGINE || !current->pendingLanAutomaticRejoin)
+			return;
+		if(!ENGINE->windows().isTopWindow(current.get()))
+		{
+			logGlobal->info("LAN automatic rejoin deferred until preview is visible");
+			return; // activate() will queue it again when the covering window closes.
+		}
+		auto resume = std::move(current->pendingLanAutomaticRejoin);
+		current->pendingLanAutomaticRejoin = {};
+		resume();
+	});
+}
+
+void GlobalLobbyRoomWindow::lockLanAutomaticRejoin(std::function<void()> resume)
 {
 	// Refresh would replace the approved preview while temporary LAN resources are loaded.
 	for(const auto & button : {buttonJoin, buttonDownload, buttonPrepareOnly, buttonRefresh})
@@ -605,6 +635,8 @@ void GlobalLobbyRoomWindow::lockLanAutomaticRejoin()
 		button->block(true);
 		button->assignedKey = EShortcut::NONE;
 	}
+	pendingLanAutomaticRejoin = std::move(resume);
+	queueLanAutomaticRejoin();
 }
 
 bool GlobalLobbyRoomWindow::joinIfCompatible()
@@ -617,6 +649,7 @@ bool GlobalLobbyRoomWindow::joinIfCompatible()
 
 void GlobalLobbyRoomWindow::onClose()
 {
+	pendingLanAutomaticRejoin = {};
 	directJoinAllowed = false;
 	installedOnlyLanJoinAllowed = false;
 	cachedLanJoinCandidate = false;

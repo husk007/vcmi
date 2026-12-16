@@ -74,6 +74,7 @@ class GlobalLobbyRoomWindow : public CWindowObject
 	std::string cachedLanHostFingerprint;
 	std::string lanTransferOriginalStatus;
 	bool lanTransferInProgress = false;
+	std::function<void()> pendingLanAutomaticRejoin;
 
 	std::shared_ptr<FilledTexturePlayerColored> filledBackground;
 	std::shared_ptr<CLabel> labelTitle;
@@ -102,6 +103,8 @@ class GlobalLobbyRoomWindow : public CWindowObject
 
 	void onJoin();
 	void onClose();
+	void queueLanAutomaticRejoin();
+	void activate() override;
 
 public:
 	GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescription, std::function<void()> onJoin, std::function<void()> onCancel = nullptr,
@@ -112,8 +115,8 @@ public:
 	void showLanPreviewReviewRequired();
 	/// A retried Prepare only action must not assign Enter to Prepare & join.
 	void keepLanPrepareOnlyExplicit();
-	/// Suspend manual Join, Prepare and Refresh while the approved rejoin is queued; Cancel stays available.
-	void lockLanAutomaticRejoin();
+	/// Suspend manual actions and resume the approved rejoin when this preview is visible.
+	void lockLanAutomaticRejoin(std::function<void()> resume);
 	/// Complete an approved LAN join only if the fresh preview is compatible.
 	bool joinIfCompatible();
 	bool allowsDirectLanJoin() const { return directJoinAllowed; }
