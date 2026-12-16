@@ -2387,8 +2387,11 @@ class LanGuiAcceptanceSetupTest(unittest.TestCase):
         self.assertTrue(evidence["both_rounds_result_screens_verified"])
         self.assertEqual(evidence["client_match_results"]["repeat"]["host"]["result"], "victory")
         self.assertEqual((workspace / "first/host.log").read_text(), first_payload + host_result)
-        self.assertEqual((workspace / "repeat/host.log").read_text(), offer + host_result)
-        self.assertEqual((workspace / "repeat-result/guest.log").read_text(), guest_result)
+        expected_repeat_host = (workspace / "repeat-turn/host.log").read_bytes() + b"Scenario result screen opened: victory\n"
+        expected_repeat_guest = (workspace / "repeat-turn/guest.log").read_bytes() + b"Scenario result screen opened: defeat\n"
+        self.assertEqual((workspace / "repeat-result/host.log").read_bytes(), expected_repeat_host)
+        self.assertEqual((workspace / "repeat/host.log").read_bytes(), expected_repeat_host)
+        self.assertEqual((workspace / "repeat-result/guest.log").read_bytes(), expected_repeat_guest)
         self.assertFalse(any(p.suffix.lower() in {".lod", ".snd", ".vid", ".h3c"}
                              for p in workspace.rglob("*")))
 
