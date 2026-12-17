@@ -1,3 +1,3 @@
-2026-12-16
-Base: c2d22788387e3640020b45bcbd0d811e32f80f32
-Validate deferred one-shot approved LAN rejoin on preview activation; keep full real vcmitest coverage. Licensed GUI modal/rejoin scenario still requires owned data.
+2026-12-17
+Base: d4d96a1e595bc3b648af4ba005aa234910154259
+Validate fresh-preview direct/installed-only join, cached join and consent continuation after modal close; previous locked rejoin checkpoint passed 123 LAN tests. Licensed GUI remains separate.
