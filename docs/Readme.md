@@ -112,3 +112,12 @@ VCMI Project source code is licensed under GPL version 2 or later.
 VCMI Project assets are licensed under CC-BY-SA 4.0. Assets sources and information about contributors are available under following link: <https://github.com/vcmi/vcmi-assets>
 
 Copyright (C) 2007-2026  VCMI Team (check AUTHORS file for the contributors list)
+
+---
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../brand/husk/husk-lockup-light.svg">
+  <img src="../brand/husk/husk-lockup-dark.svg" alt="huSk" width="120">
+</picture>
+
+Zmiany w tym forku: **huSk** · projekt oryginalny: [vcmi/vcmi](https://github.com/vcmi/vcmi)
