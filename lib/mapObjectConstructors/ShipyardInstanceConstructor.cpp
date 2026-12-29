@@ -14,12 +14,18 @@
 #include "../mapObjects/MiscObjects.h"
 #include "../modding/IdentifierStorage.h"
 
-void ShipyardInstanceConstructor::initTypeData(const JsonNode & config)
+void ShipyardInstanceConstructor::initTypeData(LibraryLoadContext & context, const JsonNode & config)
 {
 	parameters = config;
+	kingdomOverviewImage = AnimationPath::fromJson(config["kingdomOverviewImage"]);
 }
 
 void ShipyardInstanceConstructor::initializeObject(CGShipyard * shipyard) const
 {
 	shipyard->createdBoat = BoatId(*LIBRARY->identifiers()->getIdentifier("core:boat", parameters["boat"]));
+}
+
+AnimationPath ShipyardInstanceConstructor::getKingdomOverviewImage() const
+{
+	return kingdomOverviewImage;
 }

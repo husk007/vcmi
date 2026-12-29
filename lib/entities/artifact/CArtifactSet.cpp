@@ -17,6 +17,7 @@
 #include "../../constants/StringConstants.h"
 #include "../../gameState/CGameState.h"
 #include "../../mapping/CMap.h"
+#include "../../modding/IdentifierStorage.h"
 #include "../../serializer/JsonSerializeFormat.h"
 
 	const CArtifactInstance * CArtifactSet::getArt(const ArtifactPosition & pos, bool excludeLocked) const
@@ -391,15 +392,13 @@ CArtifactInstance * CArtifactSet::deserializeJsonArtifact(const JsonNode & json,
 
 	if(!type.String().empty())
 	{
-		LIBRARY->identifiers()->requestIdentifier(ArtifactID::entityType(), type, [&artifactID](int32_t index){
-			artifactID = ArtifactID(index);
-		});
+		if(auto index = LIBRARY->identifiers()->getIdentifier(ArtifactID::entityType(), type))
+			artifactID = ArtifactID(*index);
 	}
 	if(json.isStruct() && !json["spell"].String().empty())
 	{
-		LIBRARY->identifiers()->requestIdentifier(SpellID::entityType(), json["spell"], [&spellID](int32_t index){
-			spellID = SpellID(index);
-		});
+		if(auto index = LIBRARY->identifiers()->getIdentifier(SpellID::entityType(), json["spell"]))
+			spellID = SpellID(*index);
 	}
 
 	if(artifactID == ArtifactID::NONE)
@@ -437,14 +436,17 @@ void CArtifactSet::serializeJsonSlot(JsonSerializeFormat & handler, const Artifa
 
 		if(auto * artifact = deserializeJsonArtifact(json, map))
 		{
-			if(artifact->getType()->canBePutAt(this, slot))
+			// e.g. a campaign hero carrying Armageddon's Blade into a scenario where only another hero may wear it
+			auto target = artifact->getType()->canBePutAt(this, slot) ? slot : ArtifactUtils::getArtBackpackPosition(this, artifact->getTypeId());
+
+			if(target != ArtifactPosition::PRE_FIRST)
 			{
-				auto artsMap = putArtifact(slot, artifact);
+				auto artsMap = putArtifact(target, artifact);
 				artifact->addPlacementMap(artsMap);
 			}
 			else
 			{
-				logGlobal->debug("Artifact can't be put at the specified location."); //TODO add more debugging information
+				logGlobal->warn("Artifact %s can't be put at slot %d nor into backpack, dropped", artifact->getType()->getJsonKey(), slot.num);
 			}
 		}
 	}

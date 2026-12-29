@@ -6,7 +6,7 @@ The rest of the engine is upstream VCMI. Report bugs that also occur in upstream
 
 ## Base and branches
 
-- Upstream base: `develop` at `610c3cbe` (2026-10-22, "Merge pull request #8029 from IvanSavenko/build_manifest").
+- Upstream base: `develop` at `ef9dd96f` (2026-12-25, "Merge pull request #8475 from Kris-Ja/fix-max-health-change"), which contains the 1.8.0 release. The fork started from `610c3cbe` (2026-10-22) and was updated by a merge.
 - `develop` of the fork: the upstream base plus the LAN work merged by PR #1.
 - `ccr-acf01786-wxedmj`: current work, PR #2 against the fork's `develop`.
 - `feature/lan-mod-sync-and-web-roadmap`: the original LAN branch, merged by PR #1.
@@ -47,7 +47,7 @@ Details: [docs/developers/Lan_Mod_Synchronization.md](docs/developers/Lan_Mod_Sy
 
 | Area | Effect |
 | --- | --- |
-| Network protocol | New lobby packets with IDs 273–276 (`LobbyQueryModSync`, `LobbyModSyncPreview`, `LobbyQueryLanModArchiveChunk`, `LobbyLanModArchiveChunk`). They are sent only after both sides advertised the capability over UDP. Existing packets are unchanged. |
+| Network protocol | New lobby packets with IDs 283–286 (`LobbyQueryModSync`, `LobbyModSyncPreview`, `LobbyQueryLanModArchiveChunk`, `LobbyLanModArchiveChunk`). They are sent only after both sides advertised the capability over UDP. Existing packets are unchanged. Builds made before the update to 1.8.0 used IDs 273–276 and cannot sync with current builds. |
 | Upstream clients and hosts | A fork guest and an upstream host, or the reverse, use the upstream preview and join. |
 | Saved games | No change to saved game data. |
 | Mods | No change to the mod format. |
@@ -82,7 +82,7 @@ Removing `lan-mod-shares`, `lan-mod-archives` and `lan-mod-staged` is safe when 
 
 New files:
 
-- `lib/modding/`: `LanHostModPublisher.h`, `LanHostArchiveTransfer.h`, `LanModArchiveCache.h`, `LanModPackageStage.h`, `ModArchiveDigest.h` (SHA-256), `AtomicModSettings.h`, `LanModRecoveryJournal.h`, `LanRejoinTarget.h`, `LanRelaunchToken.h`, `LanRelaunchTokenFormat.h`, `LanRelaunchSupport.h`.
+- `lib/modding/`: `LanModSession` (temporary preset and relaunch requests of the client process), `LanHostModPublisher.h`, `LanHostArchiveTransfer.h`, `LanModArchiveCache.h`, `LanModPackageStage.h`, `ModArchiveDigest.h` (SHA-256), `AtomicModSettings.h`, `LanModRecoveryJournal.h`, `LanRejoinTarget.h`, `LanRelaunchToken.h`, `LanRelaunchTokenFormat.h`, `LanRelaunchSupport.h`.
 - `lib/network/NetworkDiscoveryProtocol.h`: UDP capability probe and reply.
 - `clientapp/LanRelaunchProcess.h`: relaunch on desktop (process spawn, AppImage aware) and Android (JNI).
 - `android/.../ActivityLanRelaunch.java`: restarts the Android app after a preset change.
@@ -91,8 +91,9 @@ New files:
 
 Changed upstream files:
 
-- `lib/modding/ModManager`, `CModHandler`, `ModVerificationInfo`: temporary preset, recovery, sync plan, host manifest.
-- `lib/GameLibrary`, `lib/filesystem/Filesystem.cpp`, `lib/filesystem/CZipLoader`: mount staged mods on a controlled relaunch; bounded ZIP listing and extraction.
+- `lib/modding/ModManager`, `ModVerificationInfo`: temporary preset, recovery, sync plan, host manifest.
+- `lib/GameLibrary` (`initializeBaseFilesystem`), `lib/filesystem/CZipLoader`: mount staged mods on a controlled relaunch; bounded ZIP listing and extraction.
+- `client/ClientLibraries`: owns the `LanModSession` of the client process.
 - `lib/network/NetworkDiscovery`, `NetworkInterface.h`, `NetworkConnection.cpp`: capability in discovery; heartbeat trace.
 - `lib/networkPacks/PacksForLobby.h`, `lib/serializer/RegisterTypes.h`: new lobby packets.
 - `server/CVCMIServer`, `server/NetPacksLobbyServer.cpp`: opt-in preview, archive chunks for registered guests, player capacity check, host publishing thread.
@@ -112,9 +113,9 @@ Changed upstream files:
 ## Known issues
 
 - On two Android phones the guest stopped receiving packets after the game started, without a disconnection on either side. Under investigation; see `RUNNER_STATUS.md`.
-- A client can make the server terminate by sending identifiers of a mod that the host does not load, for example in `LobbySetMap`.
+- Before 1.8, a client could make the server terminate by sending identifiers of a mod that the host does not load in `LobbySetMap`. Since 1.8 the server loads the selected map itself; other lobby packets have not been rechecked.
 - iOS and macOS on Intel do not build.
-- Cancelling the join screen after a relaunch on Android shows a restart message instead of restarting (`CSimpleJoinScreen::leaveScreen`).
+- Upstream 1.8 can replace the game library in the running process (`ClientLibraries::reloadLibrary`, `LobbyReloadMods`). The fork still restarts the client to load the temporary preset; switching to the in-process reload would remove the relaunch and the Android helper activity.
 - Packing a large mod takes time on a phone; guests see it as "manual setup required" until its archive is ready.
 
 ## Fork-only files
@@ -133,7 +134,7 @@ git fetch upstream
 git merge upstream/develop
 ```
 
-Conflicts are most likely in `client/CServerHandler.cpp`, `lib/modding/ModManager.cpp`, `client/mainmenu/CMainMenu.cpp` and `clientapp/EntryPoint.cpp`. After a merge, run `LanModSyncTest.*` and the full `vcmitest`.
+Conflicts are most likely in `client/CServerHandler.cpp`, `lib/modding/ModManager.cpp`, `lib/GameLibrary.cpp`, `client/mainmenu/CMainMenu.cpp`, `clientapp/EntryPoint.cpp` and `lib/serializer/RegisterTypes.h` (new upstream packets take the next free IDs, so the fork's LAN packets must move after them). After a merge, run `LanModSyncTest.*` and the full `vcmitest`.
 
 ## License
 

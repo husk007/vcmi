@@ -62,6 +62,7 @@
 #include "../../lib/mapObjects/CGHeroInstance.h"
 #include "../../lib/mapObjects/CGTownInstance.h"
 #include "../../lib/mapObjects/TownBuildingInstance.h"
+#include "../../lib/modding/IdentifierResolver.h"
 #include "../../lib/spells/CSpell.h"
 #include "wiki/WikiWindow.h"
 
@@ -217,7 +218,7 @@ CBuildingRect::CBuildingRect(CCastleBuildings * Par, const CGTownInstance * Town
 
 	// special animation frame manipulation for castle shipyard with and without ship
 	// done due to .def used in special way, not to animate building - first image is for shipyard without citadel moat, 2nd image is for including moat
-	if(Town->getFactionID() == FactionID::CASTLE && Str->building && (Str->building->bid == BuildingID::SHIPYARD || Str->building->bid == BuildingID::SHIP))
+	if(Town->getFactionID() == FactionID::CASTLE && Str->getBuilding() && (Str->getBuilding()->bid == BuildingID::SHIPYARD || Str->getBuilding()->bid == BuildingID::SHIP))
 	{
 		if(Town->hasBuilt(BuildingID::CITADEL))
 		{
@@ -230,7 +231,7 @@ CBuildingRect::CBuildingRect(CCastleBuildings * Par, const CGTownInstance * Town
 
 	// special animation frame manipulation for dungeon Mana Vortex with and without Mage Guild 5
 	// done due to .def used in special way, not to animate building - first image is for shipyard without citadel moat, 2nd image is for including moat
-	if(Town->getFactionID() == FactionID::DUNGEON && Str->building && Str->building->bid == BuildingID::SPECIAL_2)
+	if(Town->getFactionID() == FactionID::DUNGEON && Str->getBuilding() && Str->getBuilding()->bid == BuildingID::SPECIAL_2)
 	{
 		if(Town->hasBuilt(BuildingID::MAGES_GUILD_5))
 		{
@@ -250,13 +251,13 @@ CBuildingRect::CBuildingRect(CCastleBuildings * Par, const CGTownInstance * Town
 
 const CBuilding * CBuildingRect::getBuilding()
 {
-	if (!str->building)
+	if (!str->getBuilding())
 		return nullptr;
 
 	if (str->hiddenUpgrade) // hidden upgrades, e.g. hordes - return base (dwelling for hordes)
-		return town->getTown()->buildings.at(str->building->getBase()).get();
+		return town->getTown()->buildings.at(str->getBuilding()->getBase()).get();
 
-	return str->building;
+	return str->getBuilding();
 }
 
 bool CBuildingRect::operator<(const CBuildingRect & p2) const
@@ -307,7 +308,7 @@ void CBuildingRect::showPopupWindow(const Point & cursorPosition)
 	if (!bid.isDwelling())
 	{
 		CRClickPopup::createAndPush(CInfoWindow::genText(bld->getNameTranslated(), bld->getDescriptionTranslated()),
-									std::make_shared<CComponent>(ComponentType::BUILDING, BuildingTypeUniqueID(bld->town->faction->getId(), bld->bid)));
+									std::make_shared<CComponent>(ComponentType::BUILDING, bld->getUniqueTypeID()));
 	}
 	else
 	{
@@ -392,7 +393,7 @@ std::string CBuildingRect::getSubtitle()//hover text for building
 		if(availableCreatures.size())
 		{
 			int creaID = availableCreatures.back();//taking last of available creatures
-			return LIBRARY->generaltexth->allTexts[16] + " " + LIBRARY->creh->objects.at(creaID)->getNamePluralTranslated();
+			return LIBRARY->generaltexth->allTexts[16] + " " + (*LIBRARY->creh)[creaID]->getNamePluralTranslated();
 		}
 		else
 		{
@@ -756,26 +757,27 @@ void CCastleBuildings::recreate()
 	if(town->hasBuilt(BuildingID::SHIPYARD))
 	{
 		auto bayPos = town->bestLocation();
-		if(!bayPos.isValid())
-			logGlobal->warn("Shipyard in non-coastal town!");
-		std::vector <const CGObjectInstance *> vobjs = GAME->interface()->cb->getVisitableObjs(bayPos);
-		//there is visitable obj at shipyard output tile and it's a boat or hero (on boat)
-		if(!vobjs.empty() && (vobjs.front()->ID == Obj::BOAT || vobjs.front()->ID == Obj::HERO))
+		if(bayPos.isValid())
 		{
-			buildingsCopy.insert(BuildingID::SHIP);
+			std::vector <const CGObjectInstance *> vobjs = GAME->interface()->cb->getVisitableObjs(bayPos);
+			//there is visitable obj at shipyard output tile and it's a boat or hero (on boat)
+			if(!vobjs.empty() && (vobjs.front()->ID == Obj::BOAT || vobjs.front()->ID == Obj::HERO))
+				buildingsCopy.insert(BuildingID::SHIP);
 		}
+		else
+			logGlobal->warn("Shipyard in non-coastal town!");
 	}
 
 	for(const auto & structure : town->getTown()->clientInfo.structures)
 	{
-		if(!structure->building)
+		if(!structure->getBuilding())
 		{
 			buildings.push_back(std::make_shared<CBuildingRect>(this, town, structure.get()));
 			continue;
 		}
-		if(vstd::contains(buildingsCopy, structure->building->bid))
+		if(vstd::contains(buildingsCopy, structure->getBuilding()->bid))
 		{
-			groups[structure->building->getBase()].push_back(structure.get());
+			groups[structure->getBuilding()->getBase()].push_back(structure.get());
 		}
 	}
 
@@ -785,7 +787,7 @@ void CCastleBuildings::recreate()
 
 		const CStructure * toAdd = *std::ranges::max_element(entry.second, [=](const CStructure * a, const CStructure * b)
 		{
-			return build->getDistance(a->building->bid) < build->getDistance(b->building->bid);
+			return build->getDistance(a->getBuilding()->bid) < build->getDistance(b->getBuilding()->bid);
 		});
 
 		buildings.push_back(std::make_shared<CBuildingRect>(this, town, toAdd));
@@ -1126,7 +1128,6 @@ void CCastleBuildings::enterCastleGate(BuildingID building)
 	{
 		const CGTownInstance *t = Town;
 		if (t->id != this->town->id && t->getVisitingHero() == nullptr && //another town, empty and this is
-			t->getFactionID() == town->getFactionID() && //the town of the same faction
 			t->hasBuilt(BuildingSubID::CASTLE_GATE)) //and the town has a castle gate
 		{
 			availableTowns.push_back(t->id.getNum());//add to the list
@@ -1172,7 +1173,7 @@ void CCastleBuildings::enterToTheQuickRecruitmentWindow()
 	const auto hasSomeoneToRecruit = std::any_of(beginIt, afterLastIt,
 		[](const auto & creatureInfo) { return creatureInfo.first > 0; });
 	if(hasSomeoneToRecruit)
-		ENGINE->windows().createAndPushWindow<QuickRecruitmentWindow>(town, pos);
+		ENGINE->windows().createAndPushWindow<QuickRecruitmentWindow>(town);
 	else
 		CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.townHall.noCreaturesToRecruit"), {});
 }
@@ -1254,9 +1255,9 @@ void CCastleBuildings::enterTownHall()
 		}
 		else
 		{
-			GAME->interface()->showInfoDialog(LIBRARY->generaltexth->allTexts[673]);
-			assert(ENGINE->windows().topWindow<CInfoWindow>() != nullptr);
-			ENGINE->windows().topWindow<CInfoWindow>()->buttons[0]->addCallback(std::bind(&CCastleBuildings::openTownHall, this));
+			auto infoWindow = CInfoWindow::create(LIBRARY->generaltexth->allTexts[673], GAME->interface()->playerID);
+			infoWindow->buttons[0]->addCallback(std::bind(&CCastleBuildings::openTownHall, this));
+			ENGINE->windows().pushWindow(infoWindow);
 		}
 	}
 	else
@@ -1281,7 +1282,7 @@ void CCastleBuildings::openTownHall()
 
 void CCastleBuildings::enterAnyThievesGuild()
 {
-	std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo(true);
+	std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo();
 	for(auto & ownedTown : towns)
 	{
 		if(ownedTown->hasBuilt(BuildingID::TAVERN))
@@ -1316,7 +1317,7 @@ void CCastleBuildings::enterAnyMarket()
 		return;
 	}
 
-	std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo(true);
+	std::vector<const CGTownInstance*> towns = GAME->interface()->cb->getTownsInfo();
 	for(auto & town : towns)
 	{
 		if(town->hasBuilt(BuildingID::MARKETPLACE))
@@ -1511,7 +1512,7 @@ void CTownInfo::showPopupWindow(const Point & cursorPosition)
 {
 	if(building)
 	{
-		auto c =  std::make_shared<CComponent>(ComponentType::BUILDING, BuildingTypeUniqueID(building->town->faction->getId(), building->bid));
+		auto c =  std::make_shared<CComponent>(ComponentType::BUILDING, building->getUniqueTypeID());
 		CRClickPopup::createAndPush(CInfoWindow::genText(building->getNameTranslated(), building->getDescriptionTranslated()), c);
 	}
 }
@@ -1578,13 +1579,14 @@ CCastleInterface::CCastleInterface(const CGTownInstance * Town, const CGTownInst
 
 CCastleInterface::~CCastleInterface()
 {
-	// resume map audio if:
-	// adventureInt exists (may happen on exiting client with open castle interface)
-	// castleInt has not been replaced (happens on switching between towns inside castle interface)
-	if (adventureInt && GAME->interface()->castleInt == this)
-		adventureInt->onAudioResumed();
 	if(GAME->interface()->castleInt == this)
 		GAME->interface()->castleInt = nullptr;
+
+	// resume map audio if:
+	// adventureInt exists (may happen on exiting client with open castle interface)
+	// no other castle interface has been opened (happens on switching between towns inside castle interface)
+	if (adventureInt && GAME->interface()->castleInt == nullptr)
+		adventureInt->onAudioResumed();
 }
 
 void CCastleInterface::updateArtifacts()
@@ -1618,6 +1620,9 @@ void CCastleInterface::close()
 		else
 			GAME->interface()->localState->setSelection(town);
 	}
+	// closed window is only destroyed at the end of the frame, so castleInt must stop pointing to it right away
+	if(GAME->interface()->castleInt == this)
+		GAME->interface()->castleInt = nullptr;
 	CWindowObject::close();
 }
 
@@ -1683,7 +1688,7 @@ public:
 		auto isMarketAvailable = [this](){
 			if(town->hasBuilt(BuildingID::MARKETPLACE))
 				return true;
-			for(const auto & t : GAME->interface()->cb->getTownsInfo(true))
+			for(const auto & t : GAME->interface()->cb->getTownsInfo())
 				if(t->hasBuilt(BuildingID::MARKETPLACE))
 					return true;
 			return false;
@@ -1734,7 +1739,7 @@ void CCastleInterface::recreateIcons()
 
 	fastMarket = std::make_shared<LRClickableArea>(Rect(163, 410, 64, 42), [this]() { builds->enterAnyMarket(); });
 	{
-		const std::string factionKey = town->getTown()->faction->getJsonKey();
+		const std::string factionKey = town->getTown()->getFaction()->getJsonKey();
 		fastWiki = std::make_shared<LRClickableArea>(Rect(15, 387, 58, 64), [factionKey]()
 		{
 			ENGINE->windows().createAndPushWindow<WikiWindow>(
@@ -1841,7 +1846,7 @@ void CCastleInterface::keyPressed(EShortcut key)
 	case EShortcut::ADVENTURE_OPEN_WIKI:
 		ENGINE->windows().createAndPushWindow<WikiWindow>(
 			WikiWindow::Style::BROWN,
-			WikiEntryKey{WikiCategory::TOWN, town->getTown()->faction->getJsonKey()});
+			WikiEntryKey{WikiCategory::TOWN, town->getTown()->getFaction()->getJsonKey()});
 		break;
 	default:
 		break;
@@ -2449,7 +2454,8 @@ void CMageGuildScreen::Scroll::clickPressed(const Point & cursorPosition)
 		}
 
 		ResourceSet costBase;
-		costBase.resolveFromJson(GAME->interface()->cb->getSettings().getValue(EGameSettings::TOWNS_SPELL_RESEARCH_COST).Vector()[level]);
+		InstantIdentifierResolver resolver(*LIBRARY->identifiers());
+		costBase.resolveFromJson(GAME->interface()->cb->getSettings().getValue(EGameSettings::TOWNS_SPELL_RESEARCH_COST).Vector()[level], resolver);
 		double pastResearchesCostMultiplier = GAME->interface()->cb->getSettings().getValue(EGameSettings::TOWNS_SPELL_RESEARCH_COST_MULTIPLIER_PER_RESEARCH).Vector()[level].Float();
 		double pastRerollsCostMultiplier = GAME->interface()->cb->getSettings().getValue(EGameSettings::TOWNS_SPELL_RESEARCH_COST_MULTIPLIER_PER_REROLL).Vector()[level].Float();
 		double pastResearchesCurrentMultiplier = std::pow(pastResearchesCostMultiplier, town->spellResearchAcceptedCounter);

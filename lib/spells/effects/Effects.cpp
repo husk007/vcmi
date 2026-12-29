@@ -16,7 +16,9 @@
 #include "../ISpellMechanics.h"
 
 #include "../../GameLibrary.h"
+#include "../../json/JsonBonus.h"
 #include "../../json/JsonNode.h"
+#include "../../modding/LibraryLoadContext.h"
 #include "../../modding/IdentifierStorage.h"
 #include "../../scripting/ScriptService.h"
 #include "../../texts/TextIdentifier.h"
@@ -124,13 +126,13 @@ Effects::EffectsToApply Effects::prepare(const Mechanics * m, const Target & aim
 	return effectsToApply;
 }
 
-Effects::EffectsMap Effects::loadJson(const JsonNode & effectMap, const std::string & spellScope, const std::string & spellIdentifier)
+Effects::EffectsMap Effects::loadJson(LibraryLoadContext & context, const JsonNode & effectMap, const std::string & spellScope, const std::string & spellIdentifier)
 {
 	EffectsMap result;
 
 	for(const auto & [name, raw] : effectMap.Struct())
 	{
-		auto identifier = LIBRARY->identifiers()->getIdentifier("script", raw["type"]);
+		auto identifier = context.lib.identifiers()->getIdentifier("script", raw["type"]);
 
 		if(!identifier.has_value())
 		{
@@ -140,16 +142,23 @@ Effects::EffectsMap Effects::loadJson(const JsonNode & effectMap, const std::str
 
 		ScriptID effectID(*identifier);
 
-		if(LIBRARY->scriptTypes()->getById(effectID).kind != ScriptKind::SPELL_EFFECT)
+		if(context.lib.scriptTypes()->getById(effectID).kind != ScriptKind::SPELL_EFFECT)
 		{
 			logMod->error("Spell '%s:%s' uses script '%s' as effect '%s', but that script is not a spell effect!", spellScope, spellIdentifier, raw["type"].String(), name);
 			continue;
 		}
 
 		JsonNode data = raw;
-		LIBRARY->scriptTypes()->prepareParameters(effectID, data, TextIdentifier("spell", spellScope, spellIdentifier, name));
+		context.lib.scriptTypes()->prepareParameters(effectID, data, context, TextIdentifier("spell", spellScope, spellIdentifier, name));
 
-		auto effect = LIBRARY->scriptTypes()->createSpellEffect(effectID);
+		// effects build their bonuses only when the spell is cast, so this is the only chance to report
+		// bonuses that are broken or outdated while the mod loads. Spell effects are loaded after all
+		// identifiers are registered, so the parsed bonus is complete before it is discarded
+		if(data["bonus"].isStruct())
+			for(const auto & bonusNode : data["bonus"].Struct())
+				JsonUtils::parseBonus(bonusNode.second, context);
+
+		auto effect = context.lib.scriptTypes()->createSpellEffect(effectID);
 
 		if(!effect)
 			continue; // reported by the handler

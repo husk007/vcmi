@@ -10,13 +10,10 @@
 #include "StdInc.h"
 #include "TextLocalizationContainer.h"
 
-#include "texts/CGeneralTextHandler.h"
 #include "Languages.h"
 #include "TextOperations.h"
 
-#include "../GameLibrary.h"
 #include "../json/JsonNode.h"
-#include "../modding/CModHandler.h"
 
 void TextLocalizationContainer::registerStringOverride(const std::string & modContext, const TextIdentifier & UID, const std::string & localized, const std::string & language)
 {
@@ -38,7 +35,7 @@ void TextLocalizationContainer::registerStringOverride(const std::string & modCo
 		}
 		else
 		{
-			if (language == LIBRARY->generaltexth->getPreferredLanguage())
+			if (language == Languages::getPreferredLanguage())
 				entry.overriden = true;
 		}
 	}
@@ -63,7 +60,6 @@ const std::string & TextLocalizationContainer::translateString(const TextIdentif
 void TextLocalizationContainer::registerString(const std::string & modContext, const TextIdentifier & inputUID, const JsonNode & localized)
 {
 	assert(localized.isNull() || !localized.getModScope().empty());
-	assert(localized.isNull() || !getModLanguage(localized.getModScope()).empty());
 
 	if (localized.isNull())
 		registerString(modContext, modContext, inputUID, localized.String());
@@ -106,12 +102,23 @@ void TextLocalizationContainer::registerString(const std::string & identifierMod
 void TextLocalizationContainer::loadTranslationOverrides(const std::string & modContext, const std::string & language, const JsonNode & config)
 {
 	for(const auto & node : config.Struct())
-		registerStringOverride(modContext, node.first, node.second.String(), language);
+		if(!node.second.String().empty()) // Weblate writes untranslated strings as empty
+			registerStringOverride(modContext, node.first, node.second.String(), language);
 }
 
 bool TextLocalizationContainer::identifierExists(const TextIdentifier & UID) const
 {
 	return stringsLocalizations.count(UID.get());
+}
+
+void TextLocalizationContainer::copyStrings(const TextLocalizationContainer & source, const std::set<std::string> & identifiers)
+{
+	for(const auto & identifier : identifiers)
+	{
+		auto it = source.stringsLocalizations.find(identifier);
+		if(it != source.stringsLocalizations.end())
+			stringsLocalizations[identifier] = it->second;
+	}
 }
 
 void TextLocalizationContainer::exportAllTexts(std::map<std::string, ExportedStrings> & storage, bool onlyMissing) const
@@ -142,13 +149,6 @@ void TextLocalizationContainer::exportAllTexts(std::map<std::string, ExportedStr
 		if (!textToWrite.empty())
 			storage[modName].strings[entry.first] = textToWrite;
 	}
-}
-
-std::string TextLocalizationContainer::getModLanguage(const std::string & modContext) const
-{
-	if (modContext == "core")
-		return CGeneralTextHandler::getInstalledLanguage();
-	return LIBRARY->modh->getModLanguage(modContext);
 }
 
 void TextLocalizationContainer::jsonSerialize(JsonNode & dest) const

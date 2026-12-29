@@ -150,7 +150,7 @@ GlobalLobbyRoomWindow::GlobalLobbyRoomWindow(const GlobalLobbyRoom & roomDescrip
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
 	if(lanPreview && onDownloadCallback)
 		completeHostOffer = ModVerificationInfo::canPrepareMissingHostArchives(
-			modStatuses, archiveAvailability, LIBRARY->modh->getAllMods());
+			modStatuses, archiveAvailability, LIBRARY->modh->getInstalledMods());
 #endif
 	// The mod list fills the right column down to the button row, so the download button gets a row below it.
 	if(completeHostOffer)

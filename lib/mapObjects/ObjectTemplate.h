@@ -18,6 +18,8 @@
 class CBinaryReader;
 class CLegacyConfigParser;
 class JsonNode;
+class IIdentifierResolver;
+class ISimpleResourceLoader;
 class int3;
 
 class DLL_LINKAGE ObjectTemplate : public Serializeable
@@ -31,8 +33,6 @@ class DLL_LINKAGE ObjectTemplate : public Serializeable
 
 	/// tiles that are covered by this object, uses EBlockMapBits enum as flags
 	std::vector<std::vector<ui8>> usedTiles;
-	/// directions from which object can be entered, format same as for moveDir in CGHeroInstance(but 0 - 7)
-	ui8 visitDir;
 	/// list of terrains on which this object can be placed
 	std::set<TerrainId> allowedTerrains;
 
@@ -100,17 +100,10 @@ public:
 		return topVisibleOffset;
 	}
 
-	// Checks if object is visitable from certain direction. X and Y must be between -1..+1
-	bool isVisitableFrom(si8 X, si8 Y) const;
 	inline int3 getVisitableOffset() const
 	{
 		//logGlobal->warn("Warning: getVisitableOffset called on non-visitable obj!");
 		return visitableOffset;
-	};
-
-	inline bool isVisitableFromTop() const
-	{
-		return visitDir & 2;
 	};
 
 	inline bool canBePlacedAtAnyTerrain() const
@@ -132,10 +125,10 @@ public:
 
 	ObjectTemplate();
 
-	void readTxt(CLegacyConfigParser & parser);
-	void readMsk();
+	void readTxt(CLegacyConfigParser & parser, const ISimpleResourceLoader & filesystem);
+	void readMsk(const ISimpleResourceLoader & filesystem);
 	void readMap(CBinaryReader & reader);
-	void readJson(const JsonNode & node, bool withTerrain = true);
+	void readJson(const JsonNode & node, IIdentifierResolver & resolver, bool withTerrain = true);
 	void writeJson(JsonNode & node, bool withTerrain = true) const;
 
 	bool operator==(const ObjectTemplate& ot) const { return (id == ot.id && subid == ot.subid); }
@@ -175,7 +168,11 @@ public:
 		h & id;
 		subid.serializeIdentifier(h, id);
 		h & printPriority;
-		h & visitDir;
+		if (!h.hasFeature(Handler::Version::VISITABLE_FROM_TOP_IN_OBJECT_TYPE))
+		{
+			ui8 visitDir = 0;
+			h & visitDir;
+		}
 		h & editorAnimationFile;
 
 		if (!h.saving)

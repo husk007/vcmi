@@ -78,15 +78,10 @@ public class VcmiSDLActivity extends SDLActivity
     }
 
     @Override
-    public void loadLibraries()
-    {
-        LibsLoader.loadClientLibs(this);
-    }
-
-    @Override
     protected String[] getLibraries() {
         // app main library and SDL are loaded when launcher starts, no extra work to do
         return new String[] {
+            LibsLoader.CLIENT_LIB,
         };
     }
 
@@ -98,11 +93,6 @@ public class VcmiSDLActivity extends SDLActivity
         if (token == null || token.isEmpty())
             return new String[0];
         return new String[] { "--lan-relaunch-token", token };
-    }
-
-    @Override
-    protected String getMainSharedObject() {
-        return String.format("%s/lib%s.so", getContext().getApplicationInfo().nativeLibraryDir, LibsLoader.CLIENT_LIB);
     }
 
     @Override

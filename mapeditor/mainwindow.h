@@ -8,13 +8,12 @@
 #include <QTranslator>
 #include "mapcontroller.h"
 #include "resourceExtractor/ResourceConverter.h"
+#include "editorstartup.h"
 
 class ObjectBrowser;
 class ObjectBrowserProxyModel;
 class MapSettings;
 
-class CConsoleHandler;
-class CBasicLogConfigurator;
 class CGObjectInstance;
 
 namespace Ui
@@ -31,14 +30,13 @@ class EditorMainWindow : public QMainWindow
 	const QString mainWindowPositionSetting = "MainWindow/Position";
 	const QString lastDirectorySetting = "MainWindow/Directory";
 	const QString recentlyOpenedFilesSetting = "MainWindow/RecentlyOpenedFiles";
+	const QString objectBrowserListSetting = "MainWindow/ObjectBrowserList";
+	const QString objectBrowserIconSizeSetting = "MainWindow/ObjectBrowserIconSize";
 
 #ifdef ENABLE_QT_TRANSLATIONS
 #endif
 
-#ifndef VCMI_MOBILE
-	std::unique_ptr<CConsoleHandler> console;
-#endif
-	std::unique_ptr<CBasicLogConfigurator> logConfig;
+	EditorStartup startup;
 
 public:
 	explicit EditorMainWindow(QWidget *parent = nullptr);
@@ -98,9 +96,13 @@ private slots:
 	void roadOrRiverButtonClicked(ui8 type, bool isRoad);
 	void currentCoordinatesChanged(int x, int y);
 
-	void on_terrainFilterCombo_currentIndexChanged(int index);
-
 	void on_filter_textChanged(const QString &arg1);
+
+	void on_viewModeButton_toggled(bool checked);
+
+	void on_zoomOutButton_clicked();
+
+	void on_zoomInButton_clicked();
 
 	void on_actionFill_triggered();
 
@@ -163,7 +165,7 @@ private slots:
 
 public slots:
 
-	void treeViewSelected(const QModelIndex &selected, const QModelIndex &deselected);
+	void objectBrowserSelected(const QModelIndex &selected);
 	void loadInspector(CGObjectInstance * obj, bool switchTab);
 	void mapChanged();
 	void enableUndo(bool enable);
@@ -177,6 +179,7 @@ private:
 	void preparePreview(const QModelIndex & index);
 	void addGroupIntoCatalog(const QString & groupName, bool staticOnly);
 	void addGroupIntoCatalog(const QString & groupName, bool useCustomName, bool staticOnly, int ID);
+	void addHandlerIntoCatalog(const QString & groupName, const std::string & handler);
 
 	void changeBrushState(int idx);
 	void setTitle();
