@@ -1,42 +1,51 @@
 {
 	"core:grandElf" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:silverPegasus" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:dendroidGuard" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:dendroidSoldier" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:unicorn" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:warUnicorn" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:greenDragon" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
 	},
 	"core:goldDragon" :
 	{
-		"special" : true,
+		"disabled" : true,
 		"graphics" : null
+	},
+	// upgrades below are disabled - neutral stacks or Hill Fort would bring them into battle without animation
+	"core:pegasus" :
+	{
+		"upgrades" : []
+	},
+	"core:woodElf" :
+	{
+		"upgrades" : []
 	}
 }

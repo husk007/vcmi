@@ -41,6 +41,7 @@
 #include "mapObjectConstructors/AObjectTypeHandler.h"
 #include "spells/CSpell.h"
 #include "spells/SpellSchoolHandler.h"
+#include "battle/actions/BattleActionTypeHandler.h"
 #include "texts/CGeneralTextHandler.h"
 #include "TerrainHandler.h"
 #include "RiverHandler.h"
@@ -48,6 +49,7 @@
 #include "BattleFieldHandler.h"
 #include "ObstacleHandler.h"
 #include "MapLayerHandler.h"
+#include "entities/RumorTypeHandler.h"
 #include "mapObjectConstructors/CObjectClassesHandler.h"
 
 const CampaignScenarioID CampaignScenarioID::NONE(-1);
@@ -123,6 +125,24 @@ const MapLayerId MapLayerId::NONE(-1);
 const MapLayerId MapLayerId::SURFACE(0);
 const MapLayerId MapLayerId::UNDERGROUND(1);
 const MapLayerId MapLayerId::UNKNOWN(2);
+const RumorId RumorId::NONE(-1);
+
+int8_t MasteryLevel::decode(const std::string & identifier)
+{
+	for (auto const & spellToName : masteryIdToName)
+	{
+		if (spellToName.second == identifier)
+			return spellToName.first;
+	}
+	return MasteryLevel::ANY;
+}
+
+std::string MasteryLevel::encode(const int8_t index)
+{
+	if (masteryIdToName.contains(index))
+		return masteryIdToName.at(index);
+	return "ANY";
+}
 
 BuildingTypeUniqueID::BuildingTypeUniqueID(FactionID factionID, BuildingID buildingID ):
 	BuildingTypeUniqueID(factionID.getNum() * 0x10000 + buildingID.getNum())
@@ -146,6 +166,49 @@ BuildingID BuildingTypeUniqueID::getBuilding() const
 FactionID BuildingTypeUniqueID::getFaction() const
 {
 	return FactionID(getNum() / 0x10000);
+}
+
+SpellWithMasteryID::SpellWithMasteryID(MasteryLevel::Type mastery, SpellID spell):
+	Identifier(spell.getNum() * 0x1000 + mastery)
+{
+	if(spell.getNum() < 0 || mastery < 0)
+	{
+		//in case SpellWithMasteryID is construed with a value below 0 it will return a different spellId and mastery that it was created with
+		logGlobal->error("A corrupted SpellWithMasteryId was created!");
+		assert(0);
+	}
+	assert(spell.getNum() < std::numeric_limits<int32_t>::max() - 0x1000);
+}
+
+si32 SpellWithMasteryID::decode(const std::string & identifier)
+{
+	return SpellID::decode(identifier);
+}
+
+std::string SpellWithMasteryID::encode(const si32 index)
+{
+	return SpellID::encode(SpellWithMasteryID(index).getSpellID().getNum());
+}
+
+
+MasteryLevel::Type SpellWithMasteryID::getMastery() const
+{
+	return static_cast<MasteryLevel::Type>(getNum() % 0x1000);
+}
+
+SpellID SpellWithMasteryID::getSpellID() const
+{
+	return SpellID(getNum() / 0x1000);
+}
+
+const CSpell * SpellWithMasteryID::toSpell() const
+{
+	return getSpellID().toSpell();
+}
+
+bool SpellWithMasteryID::compareOnlyBySpellID() const
+{
+	return getMastery() == MasteryLevel::ANY;
 }
 
 int32_t IdentifierBase::resolveIdentifier(const std::string & entityType, const std::string identifier)
@@ -240,7 +303,7 @@ std::string MapObjectSubID::encode(MapObjectID primaryID, int32_t index)
 	if (primaryID == Obj::SPELL_SCROLL)
 		return SpellID::encode(index);
 
-	return LIBRARY->objtypeh->getHandlerFor(primaryID, index)->getJsonKey();
+	return LIBRARY->objtypeh->getHandlerFor(primaryID, index).getJsonKey();
 }
 
 si32 MapObjectSubID::decode(MapObjectID primaryID, const std::string & identifier)
@@ -258,7 +321,7 @@ std::string BoatId::encode(int32_t index)
 {
 	if (index == -1)
 		return "";
-	return LIBRARY->objtypeh->getHandlerFor(MapObjectID::BOAT, index)->getJsonKey();
+	return LIBRARY->objtypeh->getHandlerFor(MapObjectID::BOAT, index).getJsonKey();
 }
 
 si32 BoatId::decode(const std::string & identifier)
@@ -425,6 +488,23 @@ std::string SpellID::encode(const si32 index)
 	if (index == SpellID::SPELLBOOK_PRESET)
 		return "spellbook_preset";
 	return LIBRARY->spells()->getByIndex(index)->getJsonKey();
+}
+
+si32 BattleActionID::decode(const std::string & identifier)
+{
+	return resolveIdentifier(entityType(), identifier);
+}
+
+std::string BattleActionID::encode(const si32 index)
+{
+	if (index == -1)
+		return "";
+	return LIBRARY->battleActionTypeHandler->getJsonKey(index);
+}
+
+std::string BattleActionID::entityType()
+{
+	return "battleAction";
 }
 
 si32 BattleField::decode(const std::string & identifier)
@@ -611,6 +691,31 @@ std::string MapLayerId::entityType()
 const MapLayerType * MapLayerId::toEntity(const Services * services) const
 {
 	return LIBRARY->mapLayerHandler->getByIndex(num);
+}
+
+si32 RumorId::decode(const std::string & identifier)
+{
+	if (identifier.empty())
+		return RumorId::NONE.getNum();
+
+	return resolveIdentifier(entityType(), identifier);
+}
+
+std::string RumorId::encode(const si32 index)
+{
+	if (index == RumorId::NONE.getNum())
+		return "";
+	return LIBRARY->rumorHandler->getByIndex(index)->getJsonKey();
+}
+
+std::string RumorId::entityType()
+{
+	return "rumor";
+}
+
+const RumorType * RumorId::toEntity(const Services * services) const
+{
+	return LIBRARY->rumorHandler->getByIndex(num);
 }
 
 const TerrainType * TerrainId::toEntity(const Services * service) const

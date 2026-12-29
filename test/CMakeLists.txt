@@ -23,13 +23,15 @@ set(test_SRCS
 		battle/CUnitStateMagicTest.cpp
 		battle/battle_UnitTest.cpp
 
+		bonus/BonusMigrationTest.cpp
 		bonus/BonusSystemTest.cpp
 
-		combatScripts/CombatScriptDescriptionTest.cpp
+		battleScripts/BattleEventDescriptionTest.cpp
 
 		entity/CArtifactTest.cpp
 		entity/CCreatureTest.cpp
 		entity/StackExperienceBonusesTest.cpp
+		entity/StackExperienceRanksTest.cpp
 		entity/CFactionTest.cpp
 		entity/CHeroClassTest.cpp
 		entity/CHeroTest.cpp
@@ -44,24 +46,45 @@ set(test_SRCS
 		modding/LanModSyncTest.cpp
 
 		game/BattleSpellCastTest.cpp
+		game/HeroLevelUpTest.cpp
+		game/OwnerTurnBonusTest.cpp
 		game/HeroRecruitmentTest.cpp
 		game/HeroMovementTest.cpp
+		game/SpecialTerrainTest.cpp
 		game/HeroSecondarySkillsTest.cpp
+		game/StartingHeroTest.cpp
+		game/AdventureSpellWithoutSpellbookTest.cpp
+		game/UniversityTest.cpp
 		game/MovementCostTest.cpp
 		game/SaveGameTest.cpp
 		game/VictoryLossTest.cpp
 
 		json/JsonTests.cpp
 
+		launcher/DataMigrationTest.cpp
+		../launcher/firstLaunch/datamigration.cpp
+
+		serializer/BattleActionSerializationTest.cpp
 		serializer/SaveFileTest.cpp
 
 		map/CMapEditManagerTest.cpp
 		map/CMapFormatTest.cpp
 		map/CGArtifactRegressionTest.cpp
+		map/HeroMissionCriticalTest.cpp
 		map/MapScriptTest.cpp
 		map/MapObjectDrawOrderTest.cpp
+		map/VisitableFromTopTest.cpp
 		map/PlayerFactionsTest.cpp
+		map/ScenarioMetadataTest.cpp
 		map/TinyH3MBuilderTest.cpp
+
+		rmg/RmgObjectTest.cpp
+		rmg/StandaloneObjectRulesTest.cpp
+
+		modding/LibraryReloadTest.cpp
+		modding/ModDescriptionTest.cpp
+		modding/ModManagerTest.cpp
+		modding/ModSnapshotTest.cpp
 
 		quest/QuestTest.cpp
 		quest/QuestAssertions.cpp
@@ -74,6 +97,19 @@ set(test_SRCS
 		quest/CQuestGuardTest.cpp
 		quest/CQuestBorderTest.cpp
 		quest/CQuestGateTest.cpp
+
+		rmg/CRmgTemplateTest.cpp
+		rmg/CRmgTemplatePackStorageTest.cpp
+		rmg/TemplatePackSelectionTest.cpp
+		rmg/MonsterJoiningOptionsTest.cpp
+		rmg/ObjectConfigTest.cpp
+		rmg/DwellingCandidatesTest.cpp
+		rmg/SeerHutTreasuresTest.cpp
+		rmg/QuestArtifactPlacerTest.cpp
+		rmg/ObjectDistributorTest.cpp
+		rmg/ModificatorSchedulerTest.cpp
+		rmg/TreasurePlacerTest.cpp
+		rmg/TreasureRewardsTest.cpp
 
 		netpacks/NetPackFixture.cpp
 
@@ -111,12 +147,14 @@ set(test_SRCS
  		spells/targetConditions/SpellEffectConditionTest.cpp
  		spells/targetConditions/TargetConditionItemFixture.cpp
 
+		server/lobby/ScenarioListBuilderTest.cpp
 		server/battles/AcidBreathTest.cpp
 		server/battles/ActionOptionsTest.cpp
 		server/battles/AttackSequenceTest.cpp
 		server/battles/BallistaDamageTest.cpp
+		server/battles/BattleDrawTest.cpp
 		server/battles/BattleTestFixture.cpp
-		server/battles/CombatEventTriggerTest.cpp
+		server/battles/BattleEventTriggerTest.cpp
 		server/battles/DamageCalculatorTest.cpp
 		server/battles/BindTest.cpp
 		server/battles/DeathStareTest.cpp
@@ -126,10 +164,12 @@ set(test_SRCS
 		server/battles/HotaAbilitiesTest.cpp
 		server/battles/HypnotizeTest.cpp
 		server/battles/LifeDrainTest.cpp
+		server/battles/MaxHealthChangeTest.cpp
 		server/battles/WarMachineResurrectionTest.cpp
 		server/battles/ResurrectionCasualtiesTest.cpp
 		server/battles/MeleeActionTest.cpp
 		server/battles/MoatActionTest.cpp
+		server/battles/MoveActionTest.cpp
 		server/battles/NoTargetActionTest.cpp
 		server/battles/RangedActionTest.cpp
 		server/battles/RebirthTest.cpp
@@ -139,11 +179,29 @@ set(test_SRCS
 		server/battles/SummonGuardiansTest.cpp
 		server/battles/TurnOrderTest.cpp
 		server/battles/TransmutationTest.cpp
-		server/battles/WalkActionTest.cpp
 		server/activities/ActivityProcessorTest.cpp
+		mapObjects/CGCreatureJoiningTest.cpp
 		server/ArmyManagementTest.cpp
+		server/NeutralTownEventsTest.cpp
+		server/TavernRumorsTest.cpp
 
 		texts/TextOperationsTest.cpp
+
+		rmg/WaterZoneLevelsTest.cpp
+		rmg/GuardFallbackTest.cpp
+		rmg/TownFactionFallbackTest.cpp
+		rmg/ZoneFactionOrderTest.cpp
+		rmg/TileDistanceIndexTest.cpp
+		rmg/RmgPathTest.cpp
+		rmg/RmgRoadCleanupTest.cpp
+		rmg/RmgMapDumperTest.cpp
+		rmg/PredictBoatTileTest.cpp
+		rmg/PlayerZoneArrangementTest.cpp
+		rmg/OneWayConnectionTest.cpp
+		rmg/CRoadRandomizerTest.cpp
+		rmg/PenroseTilingTest.cpp
+		rmg/CRmgTemplatePenroseScaleTest.cpp
+		rmg/GatePairingTest.cpp
 
 		mock/BattleFake.cpp
 		mock/GameHandlerTestClient.cpp
@@ -152,7 +210,6 @@ set(test_SRCS
  		mock/mock_MapService.cpp
  		mock/mock_MapServiceTinyH3M.cpp
  		mock/mock_BonusBearer.cpp
-		mock/mock_CPSICallback.cpp
 		mock/TinyMapGameTest.cpp
 		mock/TinyH3MWriter.cpp
 		mock/TinyH3MBuilder.cpp
@@ -211,6 +268,7 @@ if(ENABLE_NULLKILLER2_AI)
 		nullkiller2/Analyzers/ArmyManagerTest.cpp
 		nullkiller2/Analyzers/HeroManagerTest.cpp
 		nullkiller2/Analyzers/ObjectClusterizerTest.cpp
+		nullkiller2/Analyzers/TileOwnersTest.cpp
 		nullkiller2/Behaviors/DefenceBehaviorTest.cpp
 		nullkiller2/Behaviors/EscapeBehaviorTest.cpp
 		nullkiller2/Behaviors/GatherArmyBehaviorTest.cpp
@@ -228,8 +286,12 @@ if(ENABLE_NULLKILLER2_AI)
 		nullkiller2/Helpers/ExplorationHelperTest.cpp
 		nullkiller2/Helpers/TinyH3MDimensionDoorExplorationTest.cpp
 		nullkiller2/Pathfinding/AIPathNodePoolTest.cpp
+		nullkiller2/Pathfinding/AdventureCastActionTest.cpp
 		nullkiller2/Pathfinding/ArmyLossTest.cpp
 		nullkiller2/Pathfinding/DimensionDoorActionTest.cpp
+		nullkiller2/Pathfinding/GuardedObjectTest.cpp
+		nullkiller2/Pathfinding/DimensionDoorPathsTest.cpp
+		nullkiller2/Pathfinding/TileReachTest.cpp
 		nullkiller2/Pathfinding/QuestActionTest.cpp
 	)
 
@@ -255,7 +317,6 @@ set(mock_HEADERS
 		mock/mock_UnitEnvironment.h
 		mock/mock_UnitInfo.h
 		mock/mock_vstd_RNG.h
-		mock/mock_CPSICallback.h
 )
 
 if(MSVC)

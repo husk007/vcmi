@@ -12,6 +12,7 @@
 #include "IGameServer.h"
 
 #include "../lib/network/NetworkInterface.h"
+#include "../lib/networkPacks/PacksForLobby.h"
 #include "../lib/StartInfo.h"
 #include "../lib/modding/LanHostArchiveTransfer.h"
 
@@ -32,6 +33,7 @@ class CGameHandler;
 class CBaseForServerApply;
 class CBaseForGHApply;
 class GlobalLobbyProcessor;
+class IServerLibraryReloader;
 
 class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INetworkTimerListener, public IServerDiscoveryAnnouncer, public IGameServer
 {
@@ -44,6 +46,9 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 
 	/// Handles connection with global lobby. Must be constructed and destroyed after network handler
 	std::unique_ptr<GlobalLobbyProcessor> lobbyProcessor;
+
+	/// Null if game library of this server can not be reloaded
+	std::unique_ptr<IServerLibraryReloader> libraryReloader;
 
 	EServerState state = EServerState::LOBBY;
 
@@ -60,8 +65,13 @@ class CVCMIServer : public LobbyInfo, public INetworkServerListener, public INet
 	std::thread lanModPublisher;
 	std::atomic<bool> lanModPublisherCancel = false;
 	void startLanModPublisher();
+	/// Map info last sent to clients in LobbyUpdateMapInfo
+	std::shared_ptr<CMapInfo> announcedMapInfo;
 
 	bool loadSavedGame(CGameHandler & handler, const StartInfo & info);
+
+	/// Drops lobby state that refers to entities of the game library, keeps options that do not
+	void resetLobbyForReload();
 public:
 	uint16_t getPort() const override
 	{
@@ -78,12 +88,19 @@ public:
 	bool hasBothPlayersAtSameConnection(PlayerColor left, PlayerColor right) const override;
 	void applyPack(CPackForClient & pack) override;
 	void sendPack(CPackForClient & pack, GameConnectionID connectionID) override;
+	bool canSaveGame() const override;
+	void applyPackAfter(CPackForClient & pack, const std::function<void()> & taskBeforeApply) override;
 
 	/// List of all active connections
 	std::vector<std::shared_ptr<GameConnection>> activeConnections;
 
 	/// Pinned, verified host ZIP stream for each registered lobby guest (at most one per guest).
 	std::map<GameConnectionID, std::unique_ptr<LanHostArchiveTransfer>> lanHostArchiveTransfers;
+	/// Last list requested by the host, sent again after files are deleted
+	std::optional<LobbyRequestScenarioList> lastScenarioListRequest;
+
+	/// Heroes and battlefield of battle-only mode, last sent by a client
+	std::shared_ptr<BattleOnlyModeStartInfo> battleOnlyModeStartInfo;
 
 	uint16_t prepare(bool connectToLobby, bool listenForConnections);
 
@@ -95,7 +112,7 @@ public:
 
 	std::shared_ptr<CGameHandler> gh;
 
-	CVCMIServer(uint16_t port, bool runByClient);
+	CVCMIServer(uint16_t port, bool runByClient, std::unique_ptr<IServerLibraryReloader> libraryReloader);
 	~CVCMIServer();
 
 	void run();
@@ -109,13 +126,16 @@ public:
 	void threadHandleClient(std::shared_ptr<GameConnection> c);
 
 	void announcePack(CPackForLobby & pack);
-	bool passHost(GameConnectionID toConnectionId);
 
 	void announceTxt(const MetaString & txt, const std::string & playerName = "System");
 	void announceTxt(const std::string & txt, const std::string & playerName = "System");
 
 	void setPlayerConnectedId(PlayerSettings & pset, PlayerConnectionID player) const;
 	void updateStartInfoOnMapChange(std::shared_ptr<CMapInfo> mapInfo, std::shared_ptr<CMapGenOptions> mapGenOpt = {});
+
+	/// Replaces game library with a library of provided mods, as "mods" section of scenario metadata. Clients reload theirs on LobbyReloadMods.
+	/// Returns false if the library is unchanged, after the reason is shown to the host. Disconnects the host if it has reloaded its library while this server has not
+	bool reloadLibrary(const JsonNode & mods, bool exact, const std::string & selectedFile, const std::shared_ptr<GameConnection> & host);
 
 	void clientConnected(std::shared_ptr<GameConnection> c, const std::vector<std::string> & names, const std::string & uuid, EStartMode mode);
 	void clientDisconnected(std::shared_ptr<GameConnection> c);
@@ -145,6 +165,8 @@ public:
 	void optionSetCastle(PlayerColor player, FactionID id);
 
 	// Campaigns
+	/// Selects campaign and its first available scenario, or its current scenario if it can still be played
+	void setCampaign(std::shared_ptr<CampaignState> campaign);
 	void setCampaignMap(CampaignScenarioID mapId);
 	void setCampaignBonus(int bonusId);
 

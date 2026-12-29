@@ -12,12 +12,14 @@
 #include "GameLibrary.h"
 
 #include "CBonusTypeHandler.h"
+#include "battle/actions/BattleActionTypeHandler.h"
 #include "CCreatureHandler.h"
 #include "CConfigHandler.h"
 #include "RoadHandler.h"
 #include "RiverHandler.h"
 #include "TerrainHandler.h"
 #include "MapLayerHandler.h"
+#include "entities/RumorTypeHandler.h"
 #include "spells/SpellSchoolHandler.h"
 #include "CSkillHandler.h"
 #include "../luascript/LuaModule.h"
@@ -34,6 +36,7 @@
 #include "modding/LanModPackageStage.h"
 #include "modding/LanRelaunchTokenFormat.h"
 #include "modding/IdentifierStorage.h"
+#include "modding/LibraryLoadContext.h"
 #include "modding/CModVersion.h"
 #include "CStopWatch.h"
 #include "VCMIDirs.h"
@@ -41,6 +44,7 @@
 #include "filesystem/CFilesystemLoader.h"
 #include "filesystem/AdapterLoaders.h"
 #include "rmg/CRmgTemplateStorage.h"
+#include "rmg/CRmgTemplatePackStorage.h"
 #include "mapObjectConstructors/CObjectClassesHandler.h"
 #include "mapObjects/ObstacleSetHandler.h"
 #include "mapping/CMapEditManager.h"
@@ -52,7 +56,7 @@
 
 #include <vcmi/scripting/Service.h>
 
-GameLibrary * LIBRARY = nullptr;
+const GameLibrary * LIBRARY = nullptr;
 
 
 
@@ -141,7 +145,40 @@ const spells::SchoolService * GameLibrary::spellSchools() const
 	return spellSchoolHandler.get();
 }
 
-void GameLibrary::loadFilesystem(bool extractArchives)
+static void mountStagedLanMods(const std::string & lanRelaunchToken)
+{
+	try
+	{
+		const auto path = JsonPath::builtin("config/modSettings.json");
+		const auto * userConfigs = CResourceHandler::get("config");
+		if(!userConfigs->existsResource(ResourcePath(path)))
+			return;
+
+		auto file = userConfigs->load(ResourcePath(path))->readAll();
+		JsonParsingSettings parsing;
+		parsing.strict = true;
+		const JsonNode saved(reinterpret_cast<const std::byte *>(file.first.get()), file.second, parsing, path.getName());
+		const auto staged = LanModSessionState::stagedModsForControlledRelaunch(saved, lanRelaunchToken);
+		if(staged.empty())
+			return;
+
+		auto * initial = dynamic_cast<CFilesystemList *>(CResourceHandler::get("initial"));
+		const std::filesystem::path userData(VCMIDirs::get().userDataPath().native());
+		if(!initial || !LanModPackageStage::mountControlledStagedMods(*initial, userData, staged))
+		{
+			logGlobal->warn("Approved LAN staging could not be mounted; rejoin will require recovery");
+			return;
+		}
+		for(const auto & entry : staged)
+			logGlobal->info("Mounted verified LAN host mod: %s", entry.first);
+	}
+	catch(const std::exception & error)
+	{
+		logGlobal->warn("LAN staging unavailable; preserving normal mod startup: %s", error.what());
+	}
+}
+
+void initializeBaseFilesystem(bool extractArchives, bool useTestPreset, const std::string & lanRelaunchToken)
 {
 	CStopWatch loadTime;
 
@@ -150,11 +187,7 @@ void GameLibrary::loadFilesystem(bool extractArchives)
 
 	CResourceHandler::load("config/filesystem.json", extractArchives);
 	logGlobal->info("\tData loading: %d ms", loadTime.getDiff());
-}
 
-void GameLibrary::loadModFilesystem(bool useTestPreset, const std::string & lanRelaunchToken)
-{
-	CStopWatch loadTime;
 	// Test preset discovers the vcmi-test fixtures mod from test/testdata/ instead of the
 	// shipped Mods/ directory, so it is never scanned or shipped by the game itself.
 	if(useTestPreset)
@@ -167,68 +200,48 @@ void GameLibrary::loadModFilesystem(bool useTestPreset, const std::string & lanR
 	// Normal startup, crash recovery, other presets and the dedicated test
 	// preset continue to see the user's unmodified personal installations.
 	if(!useTestPreset && LanRelaunchTokenFormat::isValid(lanRelaunchToken))
-	{
-		try
-		{
-			const auto path = JsonPath::builtin("config/modSettings.json");
-			if(CResourceHandler::get("local")->existsResource(ResourcePath(path)))
-			{
-				JsonParsingSettings parsing;
-				parsing.strict = true;
-				const JsonNode saved(path, parsing);
-				const auto staged = LanModSessionState::stagedModsForControlledRelaunch(saved, lanRelaunchToken);
-				if(!staged.empty())
-				{
-					auto * initial = dynamic_cast<CFilesystemList *>(CResourceHandler::get("initial"));
-					auto * core = dynamic_cast<CFilesystemList *>(CResourceHandler::get("core"));
-					const std::filesystem::path userData(VCMIDirs::get().userDataPath().native());
-					if(!initial || !core || !LanModPackageStage::mountControlledStagedMods(*initial, *core, userData, staged))
-						logGlobal->warn("Approved LAN staging could not be mounted; rejoin will require recovery");
-					else
-					{
-						for(const auto & entry : staged)
-							logGlobal->info("Mounted verified LAN host mod: %s", entry.first);
-					}
-				}
-			}
-		}
-		catch(const std::exception & error)
-		{
-			logGlobal->warn("LAN staging unavailable; preserving normal mod startup: %s", error.what());
-		}
-	}
-	modh = std::make_unique<CModHandler>(useTestPreset, lanRelaunchToken);
-	identifiersHandler = std::make_unique<CIdentifierStorage>();
-	logGlobal->info("\tMod handler: %d ms", loadTime.getDiff());
+		mountStagedLanMods(lanRelaunchToken);
 
-	modh->loadModFilesystems();
-	logGlobal->info("\tMod filesystems: %d ms", loadTime.getDiff());
+	settings.init("config/settings.json", "vcmi:settings");
+	persistentStorage.init("config/persistentStorage.json", "");
+	keyBindingsConfig.init("config/keyBindingsConfig.json", "");
+	CGeneralTextHandler::detectInstallParameters();
+}
+
+std::unique_ptr<const GameLibrary> setGameLibrary(std::unique_ptr<const GameLibrary> library)
+{
+	std::unique_ptr<const GameLibrary> previous(LIBRARY);
+	CResourceHandler::setCurrent(library ? &library->modh->getFilesystem() : nullptr);
+	LIBRARY = library.release();
+	return previous;
 }
 
 template <class Handler>
-void createHandler(std::unique_ptr<Handler> & handler)
+void createHandler(LibraryHandlerPtr<Handler> & handler)
 {
 	handler = std::make_unique<Handler>();
 }
 
-void GameLibrary::initializeFilesystem(bool extractArchives, bool useTestPreset, const std::string & lanRelaunchToken)
+void GameLibrary::initializeFilesystem(const ModSnapshot & mods)
 {
-	loadFilesystem(extractArchives);
-	settings.init("config/settings.json", "vcmi:settings");
-	persistentStorage.init("config/persistentStorage.json", "");
-	keyBindingsConfig.init("config/keyBindingsConfig.json", "");
-	loadModFilesystem(useTestPreset, lanRelaunchToken);
+	CStopWatch loadTime;
+	modh = std::make_unique<CModHandler>(mods);
+	identifiersHandler = std::make_unique<CIdentifierStorage>(*modh);
+
+	modh->loadModFilesystems();
+	logGlobal->info("\tMod filesystems: %d ms", loadTime.getDiff());
 
 	// Detect game data mode after filesystem is loaded
+	const bool hasDemoMap = modh->getRootFilesystem().existsResource(ResourcePath("MAPS/H3DEMO.H3M"));
 	gameDataMode = GameDataMode::SOD;
 	if(CGeneralTextHandler::isRoEData())
 	{
-		if(CResourceHandler::get()->existsResource(ResourcePath("MAPS/H3DEMO.H3M")))
+		if(hasDemoMap)
 			gameDataMode = GameDataMode::DEMO_ROE;
 		else
 			gameDataMode = GameDataMode::ROE;
 	}
-	else if(CResourceHandler::get()->existsResource(ResourcePath("MAPS/H3DEMO.H3M")))
+	else if(hasDemoMap)
 		gameDataMode = GameDataMode::DEMO_SOD;
 
 	if(gameDataMode == GameDataMode::DEMO_ROE || gameDataMode == GameDataMode::DEMO_SOD)
@@ -254,42 +267,62 @@ bool GameLibrary::isDemoData() const
 
 void GameLibrary::initializeLibrary()
 {
-	createHandler(settingsHandler);
-	modh->initializeConfig();
+	LibraryLoadContext context(*this);
+	initializeLibrary(context);
+}
 
-	createHandler(generaltexth);
-	createHandler(bth);
+void GameLibrary::initializeLibrary(LibraryLoadContext & context)
+{
+	createHandler(settingsHandler);
+	modh->initializeConfig(context);
+
+	generaltexth = std::make_unique<CGeneralTextHandler>(*modh);
+	bth = std::make_unique<CBonusTypeHandler>(context);
+	battleActionTypeHandler = std::make_unique<BattleActionTypeHandler>(context);
 	createHandler(resourceTypeHandler);
-	createHandler(roadTypeHandler);
-	createHandler(riverTypeHandler);
+	roadTypeHandler = std::make_unique<RoadTypeHandler>(context);
+	riverTypeHandler = std::make_unique<RiverTypeHandler>(context);
 	createHandler(terrainTypeHandler);
 	createHandler(heroh);
 	createHandler(heroclassesh);
 	createHandler(arth);
-	createHandler(creh);
-	createHandler(townh);
+	creh = std::make_unique<CCreatureHandler>(context);
+	townh = std::make_unique<CTownHandler>(context);
 	createHandler(biomeHandler);
 	createHandler(objtypeh);
 	createHandler(spellSchoolHandler);
 	createHandler(spellh);
 	createHandler(scriptTypeHandler);
 	createHandler(skillh);
-	createHandler(terviewh);
+	terviewh = std::make_unique<CTerrainViewPatternConfig>(context.filesystem);
 	createHandler(campaignRegions);
 	createHandler(tplh); //templates need already resolved identifiers (refactor?)
+	createHandler(templatePackh);
 	createHandler(battlefieldsHandler);
 	createHandler(obstacleHandler);
 	createHandler(mapLayerHandler);
+	createHandler(rumorHandler);
 
 	scriptHandler = std::make_unique<scripting::LuaModule>();
 	scriptHandler->installScripting(*scriptTypeHandler);
-	modh->load();
-	modh->afterLoad();
+	modh->load(context);
 
-	createHandler(mapFormat);
+	mapFormat = std::make_unique<MapFormatSettings>(*this);
 
-	creh->buildCombatValues();
+	creh->buildCombatValues(*this);
 }
 
-GameLibrary::GameLibrary() = default;
+GameLibrary::GameLibrary()
+	: instanceID([]()
+	{
+		static std::atomic<uint64_t> counter = 0;
+		return ++counter;
+	}())
+{
+}
+
+uint64_t GameLibrary::getInstanceID() const
+{
+	return instanceID;
+}
 GameLibrary::~GameLibrary() = default;

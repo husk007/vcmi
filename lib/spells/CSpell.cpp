@@ -20,6 +20,7 @@
 #include "../bonuses/BonusSelector.h"
 #include "../GameLibrary.h"
 #include "../json/JsonBonus.h"
+#include "../modding/IdentifierResolver.h"
 #include "../texts/CGeneralTextHandler.h"
 
 #include <vcmi/spells/Caster.h>
@@ -141,6 +142,9 @@ std::string CSpell::getNameTranslated() const
 std::string CSpell::getDescriptionTextID(int32_t schoolLevel) const
 {
 	TextIdentifier textID("spell", modScope, identifier, "description", LEVEL_NAMES[schoolLevel]);
+	// spells that do not scale with mastery define only the description for no mastery
+	if(!LIBRARY->generaltexth->identifierExists(textID))
+		return TextIdentifier("spell", modScope, identifier, "description", LEVEL_NAMES[0]).get();
 	return textID.get();
 }
 
@@ -248,7 +252,11 @@ bool CSpell::hasEffects() const
 
 bool CSpell::hasBattleEffects() const
 {
-	return levels[0].battleEffects.getType() == JsonNode::JsonType::DATA_STRUCT && !levels[0].battleEffects.Struct().empty();
+	// spell may have effects only on higher masteries, e.g. mass spells available at expert level only
+	return std::ranges::any_of(levels, [](const LevelInfo & level)
+	{
+		return level.battleEffects.getType() == JsonNode::JsonType::DATA_STRUCT && !level.battleEffects.Struct().empty();
+	});
 }
 
 bool CSpell::canCastOnSelf() const
@@ -338,14 +346,12 @@ void CSpell::getEffects(std::vector<Bonus> & lst, const int schoolLevel, const b
 		return;
 	}
 
+	InstantIdentifierResolver resolver(*LIBRARY->identifiers());
 	for(const auto & [name, bonusNode] : effectsJson.Struct())
 	{
-		auto b = JsonUtils::parseBonus(bonusNode);
+		auto b = JsonUtils::parseBonus(bonusNode, resolver);
 		if(!b)
 			continue;
-		const bool usePowerAsValue = bonusNode["val"].isNull();
-		if(usePowerAsValue)
-			b->val = levelObject.power;
 		b->sid = BonusSourceID(id);
 		b->source = BonusSource::SPELL_EFFECT;
 
@@ -467,10 +473,10 @@ JsonNode CSpell::convertTargetCondition(const BTVector & immunity, const BTVecto
 	return res;
 }
 
-void CSpell::setupMechanics()
+void CSpell::setupMechanics(LibraryLoadContext & context)
 {
-	mechanics = spells::ISpellMechanicsFactory::get(this);
-	adventureMechanics = IAdventureSpellMechanics::createMechanics(this);
+	mechanics = spells::ISpellMechanicsFactory::get(context, this);
+	adventureMechanics = IAdventureSpellMechanics::createMechanics(context, this);
 }
 
 const IAdventureSpellMechanics & CSpell::getAdventureMechanics() const

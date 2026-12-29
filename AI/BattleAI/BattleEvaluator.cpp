@@ -26,6 +26,7 @@
 #include "../../lib/battle/BattleStateInfoForRetreat.h"
 #include "../../lib/battle/CObstacleInstance.h"
 #include "../../lib/battle/BattleAction.h"
+#include "../../lib/battle/actions/BattleActionType.h"
 #include "../../lib/CRandomGenerator.h"
 #include "../../lib/GameLibrary.h"
 
@@ -157,6 +158,17 @@ float BattleEvaluator::scoreBonusEffects(const battle::Units & units, const Dama
 	return result;
 }
 
+static constexpr int minTurnsToSkipRecast = 2;
+
+static bool hasLongerLastingEffect(const battle::Unit * unit, const CSpell * spell)
+{
+	const auto effects = unit->getBonuses(Selector::source(BonusSource::SPELL_EFFECT, BonusSourceID(spell->id)));
+	return std::any_of(effects->begin(), effects->end(), [](const auto & bonus)
+	{
+		return (bonus->duration & BonusDuration::N_TURNS) && bonus->turnsRemain >= minTurnsToSkipRecast;
+	});
+}
+
 std::optional<PossibleSpellcast> BattleEvaluator::findBestCreatureSpell(const CStack * stack)
 {
 	if(!stack->canCast())
@@ -187,6 +199,11 @@ std::optional<PossibleSpellcast> BattleEvaluator::findBestCreatureSpell(const CS
 		spells::BattleCast temp(cb->getBattle(battleID).get(), stack, spells::Mode::CREATURE_ACTIVE, spell);
 		for(const auto & target : SpellTargetEvaluator::getViableTargets(spell->battleMechanics(&temp).get()))
 		{
+			// refreshing a spell that still has turns left only wastes the action
+			const auto * targetUnit = !target.empty() ? cb->getBattle(battleID)->battleGetUnitByPos(target.front().hexValue, true) : nullptr;
+			if(targetUnit && hasLongerLastingEffect(targetUnit, spell))
+				continue;
+
 			PossibleSpellcast ps;
 			ps.dest = target;
 			ps.spell = spell;
@@ -228,10 +245,10 @@ BattleAction BattleEvaluator::selectStackAction(const CStack * stack)
 		&& hasWorkingTowers()
 		&& !enemyMellee.empty();
 
-	if(targets->possibleAttacks.empty() && bestSpellcast.has_value())
+	if(targets->possibleAttacks.empty() && bestSpellcast.has_value() && bestSpellcast->value > moveTarget.score)
 	{
 		activeActionMade = true;
-		return BattleAction::makeCreatureSpellcast(stack, bestSpellcast->dest, bestSpellcast->spell->id);
+		return BattleAction::makeUnitSpell(stack, bestSpellcast->dest, bestSpellcast->spell->id);
 	}
 
 	if(!targets->possibleAttacks.empty())
@@ -253,7 +270,7 @@ BattleAction BattleEvaluator::selectStackAction(const CStack * stack)
 		{
 			// return because spellcast value is damage dealt and score is dps reduce
 			activeActionMade = true;
-			return BattleAction::makeCreatureSpellcast(stack, bestSpellcast->dest, bestSpellcast->spell->id);
+			return BattleAction::makeUnitSpell(stack, bestSpellcast->dest, bestSpellcast->spell->id);
 		}
 
 		if(evaluationResult.score > score)
@@ -282,7 +299,7 @@ BattleAction BattleEvaluator::selectStackAction(const CStack * stack)
 				else if(bestAttack.attack.shooting)
 				{
 					activeActionMade = true;
-					return BattleAction::makeShotAttack(stack, bestAttack.attack.defender);
+					return BattleAction::makeRangedAttack(stack, bestAttack.attack.defender);
 				}
 				else
 				{
@@ -316,7 +333,7 @@ BattleAction BattleEvaluator::selectStackAction(const CStack * stack)
 					}
 					
 					activeActionMade = true;
-					return BattleAction::makeMeleeAttack(stack, bestAttack.attack.defenderPos, bestAttack.from);
+					return BattleActionType::makeAutomaticAttack(*cb->getBattle(battleID), *stack, bestAttack.attack.defenderPos, bestAttack.from);
 				}
 			}
 		}
@@ -415,7 +432,7 @@ BattleAction BattleEvaluator::moveOrAttack(
 	if(attackOnTheWay)
 	{
 		activeActionMade = true;
-		return BattleAction::makeMeleeAttack(stack, attackOnTheWay->attack.defender->getPosition(), attackOnTheWay->from);
+		return BattleActionType::makeAutomaticAttack(*cb->getBattle(battleID), *stack, attackOnTheWay->attack.defender->getPosition(), attackOnTheWay->from);
 	}
 	else
 	{
@@ -605,6 +622,49 @@ BattleAction BattleEvaluator::goTowardsNearest(
 	return BattleAction::makeDefend(stack);
 }
 
+static constexpr std::array<EWallPart, 5> passableWallParts = {
+	EWallPart::BOTTOM_WALL, EWallPart::BELOW_GATE, EWallPart::OVER_GATE, EWallPart::UPPER_WALL, EWallPart::GATE
+};
+
+/// Whether any of wall parts that block the way into town is in a different state in the two battles
+static bool wallsChanged(const CBattleInfoCallback & before, const CBattleInfoCallback & after)
+{
+	return std::ranges::any_of(passableWallParts, [&](EWallPart part){ return before.battleGetWallState(part) != after.battleGetWallState(part); });
+}
+
+bool BattleEvaluator::wallsBreached(const CBattleInfoCallback & battle)
+{
+	return std::ranges::any_of(passableWallParts, [&](EWallPart part){ return battle.battleGetWallState(part) == EWallState::DESTROYED; });
+}
+
+float BattleEvaluator::breachValue() const
+{
+	const auto battle = cb->getBattle(battleID);
+
+	if(side != BattleSide::ATTACKER || battle->getAttackableWallParts().empty() || wallsBreached(*battle))
+		return 0;
+
+	uint64_t ourArmy = 0;
+	uint64_t walkers = 0;
+	float enemyArmy = 0;
+
+	for(const auto * unit : battle->battleGetUnitsIf([](const battle::Unit * u){ return u->alive() && !u->hasBonusOfType(BonusType::SIEGE_WEAPON); }))
+	{
+		if(unit->unitSide() != side)
+		{
+			enemyArmy += AttackPossibility::calculateDamageReduce(unit, unit->getAvailableHealth(), damageCache);
+			continue;
+		}
+
+		const auto value = unit->estimateCombatValue();
+		ourArmy += value;
+		if(!unit->isShooter() && !unit->hasBonusOfType(BonusType::FLYING))
+			walkers += value;
+	}
+
+	return ourArmy == 0 ? 0 : enemyArmy * walkers / ourArmy;
+}
+
 bool BattleEvaluator::canCastSpell()
 {
 	auto hero = cb->getBattle(battleID)->battleGetMyHero();
@@ -624,9 +684,9 @@ bool BattleEvaluator::attemptCastingSpell(const CStack * activeStack)
 	//Get all spells we can cast
 	std::vector<const CSpell*> possibleSpells;
 
-	for (auto const & s : LIBRARY->spellh->objects)
+	for (auto const & s : LIBRARY->spellh->getObjects())
 		if (s->canBeCast(cb->getBattle(battleID).get(), spells::Mode::HERO, hero))
-			possibleSpells.push_back(s.get());
+			possibleSpells.push_back(s);
 
 	LOGFL("I can cast %d spells.", possibleSpells.size());
 
@@ -765,6 +825,7 @@ bool BattleEvaluator::attemptCastingSpell(const CStack * activeStack)
 	LOGFL("I have %d turns left in this round", ourRemainingTurns);
 
 	const bool castNow = ourRemainingTurns <= 1;
+	const float breachScore = breachValue();
 
 	if(castNow)
 		print("I should try to cast a spell now");
@@ -967,6 +1028,13 @@ bool BattleEvaluator::attemptCastingSpell(const CStack * activeStack)
 					ps.value = stackActionScore + damageToFriendliesScore + damageToHostilesScore + bonusEffectsScore;
 				}
 
+				// simulation is too short to see walking units getting through, so value the breach itself
+				if(breachScore > 0 && wallsChanged(*cb->getBattle(battleID), *state))
+				{
+					ps.value += breachScore;
+					breachCastFound = true;
+				}
+
 #if BATTLE_TRACE_LEVEL >= 1
 				logAi->trace("Total score for %s: %2f (action: %2f, friedly damage: %2f, hostile damage: %2f, bonuses: %2f)", ps.spell->getJsonKey(), ps.value, stackActionScore, damageToFriendliesScore, damageToHostilesScore, bonusEffectsScore);
 #endif
@@ -994,7 +1062,7 @@ bool BattleEvaluator::attemptCastingSpell(const CStack * activeStack)
 	{
 		// debug rather than trace, so that a cast the server refuses can be matched to the spell in reported logs
 		logAi->debug("%s will cast %s (value %f)", hero->getNameTextID(), castToPerform.spell->getJsonKey(), castToPerform.value);
-		cb->battleMakeSpellAction(battleID, BattleAction::makeHeroSpellcast(side, castToPerform.dest, castToPerform.spell->id));
+		cb->battleMakeSpellAction(battleID, BattleAction::makeHeroSpell(side, castToPerform.dest, castToPerform.spell->id));
 		activeActionMade = true;
 
 		return true;

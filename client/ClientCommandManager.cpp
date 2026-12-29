@@ -41,9 +41,6 @@
 #include "render/CAnimation.h"
 #include "../lib/texts/CGeneralTextHandler.h"
 #include "../lib/filesystem/Filesystem.h"
-#include "../lib/modding/CModHandler.h"
-#include "../lib/modding/ContentTypeHandler.h"
-#include "../lib/modding/ModUtility.h"
 #include "../lib/serializer/GameConnection.h"
 #include "../lib/VCMIDirs.h"
 #include "../lib/texts/TextOperations.h"
@@ -52,7 +49,11 @@
 
 void ClientCommandManager::handleQuitCommand()
 {
-		throw GameShutdownException();
+	// commands are executed on console threads, while shutdown request must be handled by main loop
+	if(ENGINE)
+		ENGINE->dispatchMainThread([](){ GAME->onShutdownRequested(false); });
+	else
+		GAME->onShutdownRequested(false);
 }
 
 void ClientCommandManager::handleSaveCommand(std::istringstream & singleWordBuffer)
@@ -193,7 +194,7 @@ void ClientCommandManager::handleTranslateMapsCommand()
 	});
 
 	std::vector<std::unique_ptr<CMap>> loadedMaps;
-	std::vector<std::shared_ptr<CampaignState>> loadedCampaigns;
+	std::vector<std::shared_ptr<Campaign>> loadedCampaigns;
 
 	printCommandMessage("Loading maps for export");
 	for (auto const & mapName : mapList)
@@ -225,7 +226,7 @@ void ClientCommandManager::handleTranslateMapsCommand()
 			for (auto const & part : loadedCampaigns.back()->allScenarios())
 			{
 				EditorCallback cb(nullptr);
-				loadedCampaigns.back()->getMap(part, &cb);
+				loadedMaps.push_back(loadedCampaigns.back()->getMap(part, &cb));
 			}
 		}
 		catch(std::exception & e)
@@ -242,11 +243,7 @@ void ClientCommandManager::handleTranslateMapsCommand()
 		map->texts->exportAllTexts(textsByMod, false);
 
 	for (auto const & campaign : loadedCampaigns)
-	{
 		campaign->getTexts()->exportAllTexts(textsByMod, false);
-		for (auto const & scenarioTexts : campaign->getScenarioTexts())
-			scenarioTexts.second->exportAllTexts(textsByMod, false);
-	}
 
 	const boost::filesystem::path outPath = VCMIDirs::get().userExtractedPath() / "translation";
 	boost::filesystem::create_directories(outPath);
@@ -275,70 +272,6 @@ void ClientCommandManager::handleTranslateMapsCommand()
 	printCommandMessage("Translation export complete");
 	printCommandMessage("Extracted files can be found in " + TextOperations::filesystemPathToUtf8(outPath) + " directory\n");
 
-}
-
-void ClientCommandManager::handleGetConfigCommand()
-{
-	printCommandMessage("Command accepted.\t");
-
-	const boost::filesystem::path outPath = VCMIDirs::get().userExtractedPath() / "configuration";
-
-	boost::filesystem::create_directories(outPath);
-
-	const std::vector<std::string> contentNames = { "heroClasses", "artifacts", "creatures", "factions", "objects", "heroes", "spells", "skills" };
-
-	for(auto contentName : contentNames)
-	{
-		auto const & handler = *LIBRARY->modh->content;
-		auto const & content = handler[contentName];
-
-		auto contentOutPath = outPath / contentName;
-		boost::filesystem::create_directories(contentOutPath);
-
-		for(auto& iter : content.modData)
-		{
-			const JsonNode& modData = iter.second.modData;
-
-			for(auto& nameAndObject : modData.Struct())
-			{
-				const JsonNode& object = nameAndObject.second;
-
-				std::string name = ModUtility::makeFullIdentifier(object.getModScope(), contentName, nameAndObject.first);
-
-				boost::algorithm::replace_all(name, ":", "_");
-
-				const boost::filesystem::path filePath = contentOutPath / (name + ".json");
-				std::ofstream file(filePath.c_str());
-				file << object.toString();
-			}
-		}
-	}
-
-	printCommandMessage("\rExtracting done :)\n");
-	printCommandMessage("Extracted files can be found in " + TextOperations::filesystemPathToUtf8(outPath) + " directory\n");
-}
-
-void ClientCommandManager::handleAntilagCommand(std::istringstream& singleWordBuffer)
-{
-	std::string commandName;
-	singleWordBuffer >> commandName;
-
-	if (commandName == "on")
-	{
-		GAME->server().enableLagCompensation(true);
-		printCommandMessage("Network lag compensation is now enabled.\n");
-	}
-	else if (commandName == "off")
-	{
-		GAME->server().enableLagCompensation(true);
-		printCommandMessage("Network lag compensation is now disabled.\n");
-	}
-	else
-	{
-		printCommandMessage("Unexpected syntax. Supported forms:\n");
-		printCommandMessage("'antilag on'\n");
-		printCommandMessage("'antilag off'\n");
-	}
 }
 
 void ClientCommandManager::handleGetTextCommand()
@@ -407,7 +340,7 @@ void ClientCommandManager::handleObstaclesDebugCommand()
 
 	auto & obstacleController = battleInt->obstacleController;
 
-	for (const auto & obstacle : LIBRARY->obstacleHandler->objects)
+	for (const auto & obstacle : LIBRARY->obstacleHandler->getObjects())
 	{
 		if (obstacle->isAbsoluteObstacle)
 		{
@@ -637,9 +570,6 @@ void ClientCommandManager::processCommand(const std::string & message, bool call
 	else if(commandName == "setBattleAI")
 		handleSetBattleAICommand(singleWordBuffer);
 
-	else if(commandName == "antilag")
-		handleAntilagCommand(singleWordBuffer);
-
 	else if(commandName == "redraw")
 		handleRedrawCommand();
 
@@ -651,9 +581,6 @@ void ClientCommandManager::processCommand(const std::string & message, bool call
 
 	else if(message=="translate maps")
 		handleTranslateMapsCommand();
-
-	else if(message=="get config")
-		handleGetConfigCommand();
 
 	else if(message=="get txt")
 		handleGetTextCommand();

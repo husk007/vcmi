@@ -1,10 +1,10 @@
 # VCMI Hourly Runner — current state
 
-**Last management review:** 2026-11-11, Europe/Warsaw. This is a compact checkpoint, not a per-hour transcript. Prior progress reports remain available in the Git history of this file.
+**Last management review:** 2026-12-29, Europe/Warsaw. This is a compact checkpoint, not a per-hour transcript. Prior progress reports remain available in the Git history of this file.
 
 ## Configuration
 
-- Repo: `husk007/vcmi`; feature branch: `feature/lan-mod-sync-and-web-roadmap` (merged into `develop` by #1); current work: `ccr-acf01786-wxedmj`, PR #2.
+- Repo: `husk007/vcmi`; feature branch: `feature/lan-mod-sync-and-web-roadmap` (merged into `develop` by #1); `ccr-acf01786-wxedmj` merged by PR #2; current work: `claude/vcmi-1.8-update-179853669710504` (update to upstream 1.8.0).
 - Rules: [ROADMAP.md](ROADMAP.md) M0–M5, [RUNNER.md](RUNNER.md), [AGENTS.md](AGENTS.md).
 - Scheduled task: VCMI ROADMAP Runner (hourly in ChatGPT Tasks).
 - 2026-10-29 baseline: **182 commits** ahead of `develop` at that point; commit count is not feature-completion evidence.
@@ -21,6 +21,7 @@
 | M3 repeated-session cache reuse | Host manifest SHA-256 binds cache approvals and controlled rejoin. CI #41344249608 passed 103/103 real vcmitest tests including live host refresh: unchanged archive stays a cache hit; changed SHA-256 transfers only the modified root. GUI reuse still untested. | TEST_PASS (headless) |
 | M4 host-to-guest transfer | Transfer, trust dialog and side-by-side staging: CI #41290727321, #41323542905. The host packs its active mods itself (`LanHostModPublisher`, `ed15552`). Android, two phones, `a59571f`: the guest downloaded 596 MB, cached and unpacked four roots, relaunched and rejoined; the game started with the host's mods. Unpacking no longer freezes the GUI (`3f70c14`). | TEST_PASS; Android download verified |
 | M5 two-client LAN acceptance | Licensed-data GUI acceptance passed 5/5 on `66b67d2` (loopback, one machine). Android, two phones: after the game start the guest neither received nor sent packets, while the server kept sending and neither side reported a disconnection. Heartbeats are traced since `d229432` to locate the stall. | LAN_PASS pending; guest stall open |
+| Upstream 1.8.0 update | Merged upstream `develop` `ef9dd96f` (contains 1.8.0). LAN session moved from `CModHandler` to `LanModSession` owned by `ClientLibraries`; staged mods mount in `initializeBaseFilesystem`; LAN packets moved to IDs 283–286. Local strict GCC 13 build: lib, client, server, `vcmitest`. CI-equivalent run with an independent `vcmiserver`: **105/105** `LanModSyncTest.*`, including real client relaunch and crash recovery; full `ctest --preset linux-gcc-test` **1796/1796**. `utils/lan_gui_acceptance.py` with the owner's licensed `.lod` files under Xvfb: 105/105, including both GUI lobby clients and mod loading with full data; no complete match automated. Android not rerun yet. | BUILD_PASS / TEST_PASS (headless) |
 | Browser W0–W4 | Feasibility documentation only, no compiled browser client. | NOT STARTED |
 
 ## Specific recurring blocker — resolved as an execution dead end
@@ -31,11 +32,13 @@ The previous `RUNNER_STATUS.md` had grown to roughly 90,000 characters with repe
 
 ## Next executable tasks
 
-1. Owner test on two phones with `d229432` or later: A) identical mods, no sync; B) with sync. Report whether the guest screen turned off, export logs from both phones. The heartbeat trace shows when the connection stopped.
-2. Fix the cause of the guest stall if it is in VCMI; otherwise document the phone setting.
-3. Port the LAN code from `std::filesystem` to `boost::filesystem` before an upstream PR; iOS and macOS on Intel do not build.
-4. A client can terminate the server by sending identifiers of a mod the host does not load (`HeroTypeID::decode` in `LobbySetMap`); handle it as a rejected request.
-5. Windows test; PS4 P0–P4 stays gated until M5 passes.
+1. Rebuild Android and Windows packages from the 1.8.0 merge; builds made before it cannot sync with it (packet IDs changed).
+2. Owner test on two phones with the 1.8.0 merge or later: A) identical mods, no sync; B) with sync. Report whether the guest screen turned off, export logs from both phones. The heartbeat trace shows when the connection stopped.
+3. Fix the cause of the guest stall if it is in VCMI; otherwise document the phone setting.
+4. Port the LAN code from `std::filesystem` to `boost::filesystem` before an upstream PR; iOS and macOS on Intel do not build.
+5. Recheck whether a lobby packet can still make the server terminate with identifiers of a mod the host does not load; since 1.8 `LobbySetMap` carries only the file URI.
+6. Consider replacing the relaunch with upstream in-process library reload (`ClientLibraries::reloadLibrary`).
+7. Windows test; PS4 P0–P4 stays gated until M5 passes.
 
 ## Evidence/reporting discipline
 

@@ -115,40 +115,16 @@ enum class ETeleportChannelType : int8_t
 
 namespace MasteryLevel
 {
-	enum Type
+	enum Type : int8_t
 	{
 		NONE,
 		BASIC,
 		ADVANCED,
 		EXPERT,
-		LEVELS_SIZE
+		LEVELS_SIZE,
+		ANY //used on rhs in equality operator of SpellWithMastery to make it ignore mastery
 	};
 }
-
-enum class EActionType : int8_t
-{
-	NO_ACTION,
-
-	END_TACTIC_PHASE,
-	RETREAT,
-	SURRENDER,
-
-	HERO_SPELL,
-
-	WALK,
-	WAIT,
-	DEFEND,
-	WALK_AND_ATTACK,
-	SHOOT,
-	CATAPULT,
-	MONSTER_SPELL,
-	BAD_MORALE,
-	STACK_HEAL,
-	WALK_AND_CAST,
-	WALK_AND_ATTACK_NO_RETURN, ///< WALK_AND_ATTACK of a unit that stays at the target instead of returning
-	LONG_WEAPON_ATTACK,
-	RANDOM_SPELL, ///< spell of a RANDOM_SPELLCASTER unit, rolled by the server
-};
 
 enum class EDiggingStatus : int8_t
 {
@@ -257,7 +233,7 @@ enum class ChangeValueMode : int8_t
 	ABSOLUTE
 };
 
-enum class CombatEventType : int8_t
+enum class BattleEventType : int8_t
 {
 	INVALID = 0,
 	BEFORE_ATTACK = 1,

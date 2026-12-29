@@ -42,17 +42,11 @@ class ClientCommandManager //take mantis #2292 issue about account if thinking a
 	// Redraw the current screen
 	void handleRedrawCommand();
 
-	// Enable or disable network lag compensation
-	void handleAntilagCommand(std::istringstream& singleWordBuffer);
-
 	// Extracts all translateable game texts into Translation directory, separating files on per-mod basis
 	void handleTranslateGameCommand(bool onlyMissing);
 
 	// Extracts all translateable texts from maps and campaigns into Translation directory, separating files on per-mod basis
 	void handleTranslateMapsCommand();
-
-	// Saves current game configuration into extracted/configuration folder
-	void handleGetConfigCommand();
 
 	// Dumps all .txt files from DATA into Extracted/DATA
 	void handleGetTextCommand();
