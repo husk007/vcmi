@@ -7,11 +7,12 @@ The rest of the engine is upstream VCMI. Report bugs that also occur in upstream
 ## Base and branches
 
 - Upstream base: `develop` at `ef9dd96f` (2026-12-25, "Merge pull request #8475 from Kris-Ja/fix-max-health-change"), which contains the 1.8.0 release. The fork started from `610c3cbe` (2026-10-22) and was updated by a merge.
-- `develop` of the fork: the upstream base plus the LAN work merged by PR #1.
-- `ccr-acf01786-wxedmj`: current work, PR #2 against the fork's `develop`.
+- `develop` of the fork: the LAN work merged by PR #1 and PR #2.
+- `claude/vcmi-1.8-update-179853669710504`: update to upstream 1.8.0, against the fork's `develop`.
+- `ccr-acf01786-wxedmj`: earlier work, merged by PR #2.
 - `feature/lan-mod-sync-and-web-roadmap`: the original LAN branch, merged by PR #1.
 
-The diff against the upstream base is about 71 files, 12,400 added lines, of which about 5,600 are the `LanModSyncTest` suite. The version string is unchanged (`1.8.0`), so a fork build reports the same version as an upstream daily build.
+The diff against the upstream base is about 75 files, 12,700 added lines, of which about 5,600 are the `LanModSyncTest` suite. The version string is unchanged (`1.8.0`), so a fork build reports the same version as an upstream daily build.
 
 ## Features
 

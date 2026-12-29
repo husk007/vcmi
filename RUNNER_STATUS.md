@@ -4,7 +4,7 @@
 
 ## Configuration
 
-- Repo: `husk007/vcmi`; feature branch: `feature/lan-mod-sync-and-web-roadmap` (merged into `develop` by #1); current work: `ccr-acf01786-wxedmj`, PR #2.
+- Repo: `husk007/vcmi`; feature branch: `feature/lan-mod-sync-and-web-roadmap` (merged into `develop` by #1); `ccr-acf01786-wxedmj` merged by PR #2; current work: `claude/vcmi-1.8-update-179853669710504` (update to upstream 1.8.0).
 - Rules: [ROADMAP.md](ROADMAP.md) M0–M5, [RUNNER.md](RUNNER.md), [AGENTS.md](AGENTS.md).
 - Scheduled task: VCMI ROADMAP Runner (hourly in ChatGPT Tasks).
 - 2026-10-29 baseline: **182 commits** ahead of `develop` at that point; commit count is not feature-completion evidence.
