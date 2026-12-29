@@ -12,6 +12,8 @@
 
 #include "AI/MMAI/common.h" // IWYU pragma: keep
 
+#include "AI/BattleAI/BattleEvaluator.h"
+
 #include "BAI/logger.h"
 #include "BAI/v15/state_v15.h"
 #include "TacticsHandler.h"
@@ -28,7 +30,9 @@ public:
 		int version,
 		const std::shared_ptr<Environment> & env,
 		const std::shared_ptr<CBattleCallback> & cb,
-		bool enableSpells,
+		double fallbackValueThreshold,
+		bool useCreatureSpells,
+		bool useHeroSpells,
 		bool enableTactics);
 
 	void activeStack(const BattleID & bid, const CStack * stack) override;
@@ -55,7 +59,7 @@ public:
 		bool replayAllowed
 	) override; //called by engine when battle starts; side=0 - left, side=1 - right
 
-	Schema::Action getNonRenderAction();
+	std::pair<int, double> getNonRenderActionAndValue();
 
 	// Subsequent versions may override this with subclasses of State
 	virtual std::unique_ptr<State> initState(const CPlayerBattleCallback * battle);
@@ -68,26 +72,35 @@ public:
 	const std::shared_ptr<Environment> env;
 	const std::shared_ptr<CBattleCallback> cb;
 
-	bool enableSpells = false;
-	bool enableTactics = false;
+	const double fallbackValueThreshold;
+	const bool useCreatureSpells;
+	const bool useHeroSpells;
+	const bool enableTactics;
 
 	// consecutive invalid actions counter
 	int errcounter = 0;
 	int roundcounter = 0;
 	bool inFallback = false;
+	bool inTemporaryFallback = false;
 
 	int getActionTotalMs = 0;
 	int getActionTotalCalls = 0;
 
 	bool resetting = false;
-	std::vector<Schema::Action> allactions; // DEBUG ONLY
 	std::shared_ptr<CPlayerBattleCallback> battle = nullptr;
 
 	std::shared_ptr<TacticsHandler> tacticsHandler;
 
+	std::unique_ptr<BattleEvaluator> battleAIEvaluator;
+	std::unique_ptr<BattleAction> battleAIAction;
+
 	std::string renderANSI() const;
 	std::shared_ptr<BattleAction> buildBattleAction(const ActionPtr & a, const CStack * acstack) const;
 	std::shared_ptr<BattleAction> maybeBuildAutoAction(const CStack * stack, const BattleID & bid) const;
+	float getBattleAIStrengthRatio() const;
+	BattleAction * getBattleAIAction(const CStack * stack, const BattleID & bid);
+	BattleEvaluator * getBattleAIEvaluator(const CStack * stack, const BattleID & bid);
+	bool maybeCastCreatureSpell(const CStack * stack, const BattleID & bid);
 	bool maybeCastSpell(const CStack * stack, const BattleID & bid);
 	void _activeStack(const BattleID & bid, const CStack * stack);
 	bool guardVip(const BattleID & bid, const CStack * guard, const CStack * vip);

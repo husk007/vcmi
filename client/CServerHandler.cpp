@@ -14,6 +14,8 @@
 #include "Client.h"
 #include "GameChatHandler.h"
 #include "GameEngine.h"
+#include "ClientLibraries.h"
+#include "../lib/modding/LanModSession.h"
 #include "GameInstance.h"
 #include "LobbyClientNetPackVisitors.h"
 #include "ServerRunner.h"
@@ -21,12 +23,15 @@
 
 #include "globalLobby/GlobalLobbyClient.h"
 #include "globalLobby/GlobalLobbyRoomWindow.h"
+#include "globalLobby/GlobalLobbyWindow.h"
 
 #include "gui/WindowHandler.h"
 
 #include "lobby/CSelectionBase.h"
 #include "lobby/CLobbyScreen.h"
 #include "lobby/CBonusSelection.h"
+
+#include "adventureMap/AdventureMapInterface.h"
 
 #include "netlag/NetworkLagCompensator.h"
 #include "replay/GameplayReplayer.h"
@@ -69,6 +74,8 @@
 #include "../lib/ScopeGuard.h"
 
 #include <fstream>
+#include "../lib/modding/ModSnapshot.h"
+#include "../lib/modding/ModManager.h"
 #include "../lib/rmg/CMapGenOptions.h"
 #include "../lib/serializer/GameConnection.h"
 #include "../lib/UnlockGuard.h"
@@ -83,10 +90,10 @@
 // through the GUI loop, then launch the normal client with no rejoin token.
 static void restartAfterRestoringLanMods()
 {
-	if(!ENGINE || !LIBRARY || !LIBRARY->modh)
+	if(!ENGINE || !LIBRARY)
 		return;
 #if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
-	LIBRARY->modh->requestLanRestoreRelaunch();
+	GAME->libraries().lanSession().requestLanRestoreRelaunch();
 	ENGINE->dispatchMainThread([]()
 	{
 		GAME->onShutdownRequested(false);
@@ -128,6 +135,7 @@ static void showLanArchiveReadyForJoin(const std::string & fingerprint, std::siz
 
 CServerHandler::~CServerHandler()
 {
+	libraryReloadWait.requestTermination();
 	if (serverRunner)
 		serverRunner->shutdown();
 	stopNetwork();
@@ -168,6 +176,8 @@ void CServerHandler::endNetwork()
 	if (client)
 		client->endNetwork();
 	stopNetwork();
+	// network thread may wait for a library reload that will never finish, since main loop is over
+	libraryReloadWait.requestTermination();
 	waitForNetworkThread();
 }
 
@@ -178,7 +188,6 @@ CServerHandler::CServerHandler()
 	, threadNetwork(&CServerHandler::threadRunNetwork, this)
 	, state(EClientState::NONE)
 	, serverPort(0)
-	, campaignStateToSend(nullptr)
 	, screenType(ESelectionScreen::unknown)
 	, serverMode(EServerMode::NONE)
 	, loadMode(ELoadMode::NONE)
@@ -187,6 +196,68 @@ CServerHandler::CServerHandler()
 	, client(nullptr)
 {
 	uuid = boost::uuids::to_string(boost::uuids::random_generator()());
+}
+
+void CServerHandler::onLibraryUnloading()
+{
+	assert(!client);
+	lobbyTextOverlays.clear();
+	si = std::make_shared<StartInfo>();
+	mi.reset();
+	if(lobbyClient)
+		lobbyClient->releaseLobbyWindow();
+}
+
+void CServerHandler::reloadLibrary(const LobbyReloadMods & pack)
+{
+	const ModSnapshot snapshot = GAME->libraries().mods().createSnapshot(pack.mods, pack.exact);
+	fileToSelectAfterReload = pack.selectedFile;
+	libraryReloadWait.setBusy();
+
+	const auto onFinished = [this](bool success)
+	{
+		if(serverRunner)
+			serverRunner->onLibraryReloaded(success);
+
+		// reload has closed all windows
+		showMainMenu();
+
+		if(success || (serverRunner && serverRunner->sharesLibrary()))
+		{
+			// new lobby screen loads its list on the first state, as for a client that has just connected
+			hostClientId = GameConnectionID::INVALID;
+			openLobbyScreen();
+		}
+		else
+			sendClientDisconnecting(); // server has its new library, so the lobby can not continue with the previous one
+		libraryReloadWait.setFree();
+	};
+
+	if(!ENGINE)
+	{
+		GAME->libraries().reloadLibrary(snapshot, onFinished);
+		return;
+	}
+
+	ENGINE->dispatchMainThread([snapshot, onFinished]()
+	{
+		GAME->libraries().reloadLibrary(snapshot, onFinished);
+	});
+
+	auto unlockInterface = vstd::makeUnlockGuard(ENGINE->interfaceMutex);
+	libraryReloadWait.waitWhileBusy();
+}
+
+void CServerHandler::openLobbyScreen()
+{
+	if(!ENGINE || settings["session"]["headless"].Bool())
+		return;
+
+	// if global lobby is open, pop all dialogs on top of it as well as lobby itself
+	while(!ENGINE->windows().findWindows<GlobalLobbyWindow>().empty())
+		ENGINE->windows().popWindows(1);
+
+	ENGINE->windows().createAndPushWindow<CLobbyScreen>(screenType, campaignToStart.has_value());
 }
 
 void CServerHandler::threadRunNetwork()
@@ -214,14 +285,17 @@ void CServerHandler::resetStateForLobby(EStartMode mode, ESelectionScreen screen
 	setState(EClientState::NONE);
 	serverMode = newServerMode;
 	loadMode = ELoadMode::NONE;
-	mapToStart = nullptr;
+	scenarioToStart.reset();
+	campaignToStart.reset();
 	// si is replaced below - texts of the previous lobby must not shadow those of the next one
 	lobbyTextOverlays.clear();
 	hotseatMode = false;
 	battleMode = false;
+	lobbyPreviewMode = false;
 	th = std::make_unique<CStopWatch>();
-	logicConnection.reset();
+	closeConnection();
 	si = std::make_shared<StartInfo>();
+	mi.reset();
 	localPlayerNames.clear();
 	si->difficulty = 1;
 	si->mode = mode;
@@ -277,7 +351,7 @@ void CServerHandler::startLocalServerAndConnect(bool connectToLobby)
 		si->difficulty = settings["general"]["lastDifficulty"].Integer();
 
 	logNetwork->trace("\tStarting local server");
-	serverRunner->start(loadMode == ELoadMode::MULTI, connectToLobby, si);
+	serverRunner->start(loadMode == ELoadMode::MULTI && !hotseatMode, connectToLobby, si);
 	logNetwork->trace("\tConnecting to local server");
 	connectToServer(getLocalHostname(), getLocalPort());
 	logNetwork->trace("\tWaiting for connection");
@@ -337,11 +411,11 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 			if(ENGINE && ENGINE->windows().topWindow<CSimpleJoinScreen>())
 				ENGINE->windows().popWindows(1);
 		}
-		if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+		if(loadMode == ELoadMode::MULTI && !hotseatMode)
 		{
 			try
 			{
-				if(LIBRARY->modh->restoreLanSession())
+				if(GAME->libraries().lanSession().restoreLanSession())
 					restartAfterRestoringLanMods();
 			}
 			catch(const std::exception & e)
@@ -349,6 +423,15 @@ void CServerHandler::onConnectionFailed(const std::string & errorMessage)
 				logNetwork->error("Unable to restore LAN mod preset after failed server connection: %s", e.what());
 			}
 		}
+
+		if(settings["session"]["headless"].Bool())
+		{
+			// headless client has no windows and only waits for the network thread, so ending the thread exits the client
+			logNetwork->error("Cannot connect to server: %s", errorMessage);
+			stopNetwork();
+			return;
+		}
+
 		CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.mainMenu.serverConnectionFailed"), {});
 	}
 }
@@ -364,11 +447,11 @@ void CServerHandler::onTimer()
 		logNetwork->info("Connection aborted by player!");
 		serverRunner->wait();
 		serverRunner.reset();
-		if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+		if(loadMode == ELoadMode::MULTI && !hotseatMode)
 		{
 			try
 			{
-				if(LIBRARY->modh->restoreLanSession())
+				if(GAME->libraries().lanSession().restoreLanSession())
 					restartAfterRestoringLanMods();
 			}
 			catch(const std::exception & e)
@@ -387,12 +470,19 @@ void CServerHandler::onTimer()
 
 void CServerHandler::onConnectionEstablished(const NetworkConnectionPtr & netConnection)
 {
-	assert(getState() == EClientState::CONNECTING);
-
 	std::unique_lock<std::mutex> interfaceLock;
 	if(ENGINE)
 		interfaceLock = std::unique_lock<std::mutex>(ENGINE->interfaceMutex);
 
+	if(getState() == EClientState::CONNECTION_CANCELLED)
+	{
+		logNetwork->info("Connection aborted by player!");
+		netConnection->close();
+		waitForServerShutdown();
+		return;
+	}
+
+	assert(getState() == EClientState::CONNECTING);
 	networkConnection = netConnection;
 
 	logNetwork->info("Connection established");
@@ -545,7 +635,7 @@ void CServerHandler::sendClientDisconnecting()
 	}
 
 	setState(EClientState::DISCONNECTING);
-	mapToStart = nullptr;
+	scenarioToStart.reset();
 	LobbyClientDisconnected lcd;
 	lcd.clientId = logicConnection->connectionID;
 	logNetwork->info("Connection has been requested to be closed.");
@@ -563,14 +653,15 @@ void CServerHandler::sendClientDisconnecting()
 	networkConnection.reset();
 	logicConnection.reset();
 	waitForServerShutdown();
+	GAME->libraries().requestReturnToHomeLibrary();
 
 	// Leaving the lobby does not call endGameplay(), so restore its LAN preset here.
 	// In gameplay, endGameplay() restores only after the client has released its resources.
-	if(!client && loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+	if(!client && loadMode == ELoadMode::MULTI && !hotseatMode)
 	{
 		try
 		{
-			if(LIBRARY->modh->restoreLanSession())
+			if(GAME->libraries().lanSession().restoreLanSession())
 				restartAfterRestoringLanMods();
 		}
 		catch(const std::exception & e)
@@ -580,11 +671,11 @@ void CServerHandler::sendClientDisconnecting()
 	}
 }
 
-void CServerHandler::setCampaignState(std::shared_ptr<CampaignState> newCampaign)
+void CServerHandler::startCampaign(const std::string & fileURI, const std::string & campaignSet) const
 {
-	setState(EClientState::LOBBY_CAMPAIGN);
 	LobbySetCampaign lsc;
-	lsc.ourCampaign = newCampaign;
+	lsc.fileURI = fileURI;
+	lsc.campaignSet = campaignSet;
 	sendLobbyPack(lsc);
 }
 
@@ -615,11 +706,12 @@ void CServerHandler::setBattleOnlyModeStartInfo(std::shared_ptr<BattleOnlyModeSt
 	sendLobbyPack(lsbomsui);
 }
 
-void CServerHandler::setMapInfo(std::shared_ptr<CMapInfo> to, std::shared_ptr<CMapGenOptions> mapGenOpts) const
+void CServerHandler::selectScenario(const ScenarioSelection & selection, std::shared_ptr<CMapGenOptions> mapGenOpts, bool reloadMods) const
 {
 	LobbySetMap lsm;
-	lsm.mapInfo = to;
+	lsm.selection = selection;
 	lsm.mapGenOpts = mapGenOpts;
+	lsm.reloadMods = reloadMods;
 	sendLobbyPack(lsm);
 }
 
@@ -689,18 +781,7 @@ void CServerHandler::sendMessage(const std::string & txt) const
 	readed.str(txt);
 	std::string command;
 	readed >> command;
-	if(command == "!passhost")
-	{
-		std::string id;
-		readed >> id;
-		if(id.length())
-		{
-			LobbyChangeHost lch;
-			lch.newHostConnectionId = static_cast<GameConnectionID>(std::stoi(id));
-			sendLobbyPack(lch);
-		}
-	}
-	else if(command == "!forcep")
+	if(command == "!forcep")
 	{
 		std::string connectedId;
 		std::string playerColorId;
@@ -734,8 +815,8 @@ void CServerHandler::sendGuiAction(ui8 action) const
 
 void CServerHandler::sendRestartGame() const
 {
-	if(si->campState && !si->campState->getLoadingBackground().empty())
-		ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getLoadingBackground());
+	if(si->campState && !si->campState->getCampaign().getLoadingBackground().empty())
+		ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getCampaign().getLoadingBackground());
 	else
 		ENGINE->windows().createAndPushWindow<CLoadingScreen>();
 	
@@ -785,16 +866,22 @@ void CServerHandler::sendStartGame(bool allowOnlyAI, bool verify) const
 
 	if(!settings["session"]["headless"].Bool())
 	{
-		if(si->campState && !si->campState->getLoadingBackground().empty())
-			ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getLoadingBackground());
+		if(si->campState && !si->campState->getCampaign().getLoadingBackground().empty())
+			ENGINE->windows().createAndPushWindow<CLoadingScreen>(si->campState->getCampaign().getLoadingBackground());
 		else
 			ENGINE->windows().createAndPushWindow<CLoadingScreen>();
 	}
 }
 
-void CServerHandler::startMapAfterConnection(std::shared_ptr<CMapInfo> to)
+std::string CServerHandler::takeFileToSelectAfterReload()
 {
-	mapToStart = to;
+	return std::exchange(fileToSelectAfterReload, {});
+}
+
+void CServerHandler::startScenarioAfterConnection(const ScenarioSelection & selection, bool reloadMods)
+{
+	scenarioToStart = selection;
+	reloadModsForScenarioToStart = reloadMods;
 }
 
 void CServerHandler::installLobbyTexts()
@@ -803,16 +890,10 @@ void CServerHandler::installLobbyTexts()
 
 	if(mi && mi->mapHeader)
 		lobbyTextOverlays.emplace_back(mi->mapHeader->texts);
+	if(mi && mi->campaign)
+		lobbyTextOverlays.emplace_back(mi->campaign->getTexts());
 	if(si && si->campState)
-		lobbyTextOverlays.emplace_back(si->campState->getTexts());
-}
-
-void CServerHandler::enableLagCompensation(bool on)
-{
-	if (on)
-		networkLagCompensator = std::make_unique<NetworkLagCompensator>(getNetworkHandler(),  client->gameStatePtr());
-	else
-		networkLagCompensator.reset();
+		lobbyTextOverlays.emplace_back(si->campState->getCampaign().getTexts());
 }
 
 void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
@@ -826,7 +907,7 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 	gameplayTextOverlays.emplace_back(gameState->getMap().texts);
 	if(si->campState)
 	{
-		gameplayTextOverlays.emplace_back(si->campState->getTexts());
+		gameplayTextOverlays.emplace_back(si->campState->getCampaign().getTexts());
 		for(const auto & scenarioTexts : si->campState->getScenarioTexts())
 			gameplayTextOverlays.emplace_back(scenarioTexts.second);
 	}
@@ -842,8 +923,6 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 		client->newGame(gameState);
 		break;
 	case EStartMode::CAMPAIGN:
-		if(si->campState->conqueredScenarios().empty())
-			si->campState->highscoreParameters.clear();
 		client->newGame(gameState);
 		break;
 	case EStartMode::LOAD_GAME:
@@ -858,20 +937,26 @@ void CServerHandler::startGameplay(std::shared_ptr<CGameState> gameState)
 
 	// After everything initialized we can accept CPackToClient netpacks
 	setState(EClientState::GAMEPLAY);
+
+	// lobby packs are not sent while starting
+	quickSaveAvailable = false;
+	if(isHost())
+	{
+		LobbyRequestQuickLoadInfo request;
+		sendLobbyPack(request);
+	}
 }
 
 void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victory, const StatisticDataSet & statistic)
 {
-	HighScoreParameter param = HighScore::prepareHighScores(&client->gameState(), player, victory);
-
 	if(victory && client->gameState().getStartInfo()->campState)
 	{
-		startCampaignScenario(param, client->gameState().getStartInfo()->campState, statistic);
+		startCampaignScenario(client->gameState().getStartInfo()->campState, statistic);
 	}
 	else
 	{
 		HighScoreCalculation scenarioHighScores;
-		scenarioHighScores.parameters.push_back(param);
+		scenarioHighScores.parameters.push_back(HighScore::prepareHighScores(&client->gameState(), player, victory));
 		scenarioHighScores.isCampaign = false;
 
 		const bool restoreAfterResults = endGameplay(EGameplayExitMode::DEFER_RESULTS_RESTART);
@@ -888,7 +973,7 @@ void CServerHandler::showHighScoresAndEndGameplay(PlayerColor player, bool victo
 	}
 }
 
-bool CServerHandler::endGameplay(EGameplayExitMode mode)
+void CServerHandler::stopGameplay()
 {
 	// a running replay holds the live session hostage - it has to be gone before anything is torn down.
 	// Every caller of this method owns the interface mutex, which the replay thread needs to finish.
@@ -914,28 +999,16 @@ bool CServerHandler::endGameplay(EGameplayExitMode mode)
 
 	client->endNetwork();
 	client->finishGameplay();
+}
 
-	// Game is ending
-	// Tell the network thread to reach a stable state
-	sendClientDisconnecting();
-	logNetwork->info("Closed connection.");
-
+void CServerHandler::destroyGameplay()
+{
 	client->endGame();
 	client.reset();
+}
 
-	bool restoredPersonalLanMods = false;
-	if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
-	{
-		try
-		{
-			restoredPersonalLanMods = LIBRARY->modh->restoreLanSession();
-		}
-		catch(const std::exception & e)
-		{
-			logNetwork->error("Unable to restore LAN mod preset after multiplayer game: %s", e.what());
-		}
-	}
-
+void CServerHandler::showMainMenu()
+{
 	if (GAME->mainmenu())
 	{
 		GAME->mainmenu()->enable();
@@ -945,6 +1018,33 @@ bool CServerHandler::endGameplay(EGameplayExitMode mode)
 
 	if(ENGINE)
 		ENGINE->discord().setStatus("", "", {0, 0});
+}
+
+bool CServerHandler::endGameplay(EGameplayExitMode mode)
+{
+	stopGameplay();
+
+	// Game is ending
+	// Tell the network thread to reach a stable state
+	sendClientDisconnecting();
+	logNetwork->info("Closed connection.");
+
+	destroyGameplay();
+
+	bool restoredPersonalLanMods = false;
+	if(loadMode == ELoadMode::MULTI && !hotseatMode)
+	{
+		try
+		{
+			restoredPersonalLanMods = GAME->libraries().lanSession().restoreLanSession();
+		}
+		catch(const std::exception & e)
+		{
+			logNetwork->error("Unable to restore LAN mod preset after multiplayer game: %s", e.what());
+		}
+	}
+
+	showMainMenu();
 
 	if(restoredPersonalLanMods)
 	{
@@ -958,51 +1058,30 @@ bool CServerHandler::endGameplay(EGameplayExitMode mode)
 	return restoredPersonalLanMods;
 }
 
-std::optional<std::string> CServerHandler::canQuickLoadGame(const std::string & path) const
+void CServerHandler::endCampaignScenario()
 {
-	auto mapInfo = std::make_shared<CMapInfo>();
-	try
-	{
-		mapInfo->saveInit(ResourcePath(path, EResType::SAVEGAME));
-	}
-	catch(const IdentifierResolutionException & e)
-	{
-		return "Identifier not found.";
-	}
-	catch(const std::exception & e)
-	{
-		return "Generic error loading save.";
-	}
-
-	// initial start info from quick load slot
-	const auto * startInfo1 = mapInfo->scenarioOptionsOfSave.get();
-	// initial start info from game state (not current start info)
-	const auto * startInfo2 = client->gameState().getInitialStartInfo();
-
-	if (!startInfo1)
-		return "Missing quick load start info.";
-	if (!startInfo2)
-		return "Missing server start info.";
-	if (startInfo1->startTime != startInfo2->startTime)
-		return "Different initial start time.";
-	if (startInfo1->mapname != startInfo2->mapname)
-		return "Different map name.";
-	if (startInfo1->difficulty != startInfo2->difficulty)
-		return "Different difficulty.";
-	const auto & playerInfos1 = startInfo1->playerInfos;
-	const auto & playerInfos2 = startInfo2->playerInfos;
-	if (playerInfos1.size() != playerInfos2.size())
-		return "Different number of players.";
-	if (!std::equal(playerInfos1.begin(), playerInfos1.end(), playerInfos2.begin(), playerInfos2.end(),
-		[](const auto& p1, const auto& p2) { return p1.first == p2.first && p1.second.connectedPlayerIDs == p2.second.connectedPlayerIDs; }))
-		return "Different players.";
-	return std::nullopt;
+	// the connection stays open for the lobby of the next scenario
+	setState(EClientState::CAMPAIGN_SCENARIO_WON);
+	stopGameplay();
+	destroyGameplay();
+	showMainMenu();
 }
 
-void CServerHandler::quickLoadGame(const std::string & path)
+bool CServerHandler::hasQuickSave() const
+{
+	return quickSaveAvailable;
+}
+
+void CServerHandler::onQuickSaveWritten()
+{
+	quickSaveAvailable = true;
+	if(adventureInt)
+		adventureInt->updateActiveState();
+}
+
+void CServerHandler::quickLoadGame() const
 {
 	LobbyQuickLoadGame pack;
-	pack.saveFilePath = path;
 	sendLobbyPack(pack);
 }
 
@@ -1010,60 +1089,83 @@ void CServerHandler::restartGameplay()
 {
 	// Before the windows are destroyed, so that they do not send actions for the game being discarded
 	setState(EClientState::LOBBY);
-	client->finishGameplay();
-	client->endGame();
-	client.reset();
+	stopGameplay();
+	destroyGameplay();
 
 	logicConnection->enterLobbyConnectionMode();
 }
 
-void CServerHandler::startCampaignScenario(HighScoreParameter param, std::shared_ptr<CampaignState> cs, const StatisticDataSet & statistic)
+void CServerHandler::sendNextCampaignScenario() const
 {
-	std::shared_ptr<CampaignState> ourCampaign = cs;
+	LobbyNextCampaignScenario pack;
+	sendLobbyPack(pack);
+}
 
-	if (!cs)
-		ourCampaign = si->campState;
+void CServerHandler::openNextCampaignScenarioLobby()
+{
+	logicConnection->enterLobbyConnectionMode();
 
-	param.campaignName = cs->getNameTranslated(&GAME->translator());
-	cs->highscoreParameters.push_back(param);
+	// the lobby of the next scenario is set up as for a client that has just connected
+	hostClientId = GameConnectionID::INVALID;
+	si = std::make_shared<StartInfo>();
+	mi.reset();
+	lobbyTextOverlays.clear();
+	setState(EClientState::LOBBY);
+
+	if(!settings["session"]["headless"].Bool())
+		ENGINE->windows().createAndPushWindow<CLobbyScreen>(ESelectionScreen::campaignList, true);
+}
+
+void CServerHandler::startCampaignScenario(std::shared_ptr<CampaignState> ourCampaign, const StatisticDataSet & statistic)
+{
 	auto campaignScoreCalculator = std::make_shared<HighScoreCalculation>();
 	campaignScoreCalculator->isCampaign = true;
-	campaignScoreCalculator->parameters = cs->highscoreParameters;
+	campaignScoreCalculator->parameters = ourCampaign->highscoreParameters;
+	for(auto & param : campaignScoreCalculator->parameters)
+		param.campaignName = ourCampaign->getCampaign().getNameTranslated(&GAME->translator());
 
-	// A completed LAN campaign must finish its epilogue, outro and score screens
-	// before reloading the player's restored mod preset. An ongoing campaign
-	// keeps its existing lobby transition and manual restart notice.
 	const bool finishedCampaign = ourCampaign->isCampaignFinished();
-	const bool restoredPersonalLanMods = endGameplay(finishedCampaign
-		? EGameplayExitMode::DEFER_RESULTS_RESTART : EGameplayExitMode::SHOW_RESULTS);
-	const std::function<void()> afterFinalResults = finishedCampaign && restoredPersonalLanMods
+	bool restoredPersonalLanMods = false;
+	if(finishedCampaign)
+	{
+		// A completed LAN campaign must finish its epilogue, outro and score screens
+		// before reloading the player's restored mod preset.
+		restoredPersonalLanMods = endGameplay(EGameplayExitMode::DEFER_RESULTS_RESTART);
+	}
+	else
+		endCampaignScenario();
+	const std::function<void()> afterFinalResults = restoredPersonalLanMods
 		? std::function<void()>([]() { restartAfterRestoringLanMods(); }) : std::function<void()>{};
 
 	// the game just took its campaign texts down with it, but the epilogue still has to render
 	// them - this keeps them up until the transition hands over to the next lobby
-	auto campaignTexts = std::make_shared<TranslatorOverlay>(ourCampaign->getTexts());
+	auto campaignTexts = std::make_shared<TranslatorOverlay>(ourCampaign->getCampaign().getTexts());
 
-	auto & epilogue = ourCampaign->scenario(*ourCampaign->lastScenario()).epilog;
+	auto & epilogue = ourCampaign->getCampaign().scenario(*ourCampaign->lastScenario()).epilog;
 	auto finisher = [ourCampaign, campaignScoreCalculator, statistic, campaignTexts, afterFinalResults]()
 	{
 		if(ourCampaign->campaignSet != "" && ourCampaign->isCampaignFinished())
 		{
-			Settings entry = persistentStorage.write["completedCampaigns"][ourCampaign->getFilename()];
+			Settings entry = persistentStorage.write["completedCampaigns"][ourCampaign->getCampaign().getFilename()];
 			entry->Bool() = true;
 		}
 
 		if(!ourCampaign->isCampaignFinished())
-			GAME->mainmenu()->openCampaignLobby(ourCampaign);
+		{
+			// otherwise connection was lost during the epilogue, and the error is already shown
+			if(GAME->server().getState() == EClientState::CAMPAIGN_SCENARIO_WON)
+				GAME->server().sendNextCampaignScenario();
+		}
 		else
 		{
 			GAME->mainmenu()->openCampaignScreen(ourCampaign->campaignSet);
-			if(!ourCampaign->getOutroVideo().empty() && ENGINE->video().open(ourCampaign->getOutroVideo(), 1))
+			if(!ourCampaign->getCampaign().getOutroVideo().empty() && ENGINE->video().open(ourCampaign->getCampaign().getOutroVideo(), 1))
 			{
 				ENGINE->music().stopMusic();
-				auto rim = ourCampaign->getVideoRim().empty() ? ImagePath::builtin("INTRORIM") : ourCampaign->getVideoRim();
-				if(ourCampaign->getVideoRim() == ImagePath::builtin("NONE"))
+				auto rim = ourCampaign->getCampaign().getVideoRim().empty() ? ImagePath::builtin("INTRORIM") : ourCampaign->getCampaign().getVideoRim();
+				if(ourCampaign->getCampaign().getVideoRim() == ImagePath::builtin("NONE"))
 					rim = ImagePath();
-				ENGINE->windows().createAndPushWindow<VideoWindow>(ourCampaign->getOutroVideo(), rim, false, 1, [campaignScoreCalculator, statistic, afterFinalResults](bool skipped){
+				ENGINE->windows().createAndPushWindow<VideoWindow>(ourCampaign->getCampaign().getOutroVideo(), rim, false, 1, [campaignScoreCalculator, statistic, afterFinalResults](bool skipped){
 					ENGINE->windows().createAndPushWindow<CHighScoreInputScreen>(true, *campaignScoreCalculator, statistic, afterFinalResults);
 				});
 			}
@@ -1124,50 +1226,24 @@ ELoadMode CServerHandler::getLoadMode()
 void CServerHandler::debugStartTest(std::string filename, bool save)
 {
 	logGlobal->info("Starting debug test with file: %s", filename);
-	auto mapInfo = std::make_shared<CMapInfo>();
+	ScenarioSelection selection;
+	selection.fileURI = filename;
 	if(save)
 	{
 		resetStateForLobby(EStartMode::LOAD_GAME, ESelectionScreen::loadGame, EServerMode::LOCAL, {});
-		mapInfo->saveInit(ResourcePath(filename, EResType::SAVEGAME));
+		selection.type = ScenarioSelection::EType::SAVE;
 	}
 	else
 	{
 		resetStateForLobby(EStartMode::NEW_GAME, ESelectionScreen::newGame, EServerMode::LOCAL, {});
-		mapInfo->mapInit(filename);
+		selection.type = ScenarioSelection::EType::MAP;
 	}
+	startScenarioAfterConnection(selection, true);
+
 	if(settings["session"]["donotstartserver"].Bool())
 		connectToServer(getLocalHostname(), getLocalPort());
 	else
 		startLocalServerAndConnect(false);
-
-	std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-	while(!settings["session"]["headless"].Bool() && !ENGINE->windows().topWindow<CLobbyScreen>())
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-	while(!mi || mapInfo->fileURI != mi->fileURI)
-	{
-		setMapInfo(mapInfo);
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	}
-	// "Click" on color to remove us from it
-	setPlayer(myFirstColor());
-	while(myFirstColor() != PlayerColor::CANNOT_DETERMINE)
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-	while(true)
-	{
-		try
-		{
-			sendStartGame();
-			break;
-		}
-		catch(...)
-		{
-
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	}
 }
 
 class ServerHandlerCPackVisitor : public ::ICPackVisitor
@@ -1249,11 +1325,11 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		logicConnection.reset();
 		networkConnection.reset();
 		setState(EClientState::NONE);
-		if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+		if(loadMode == ELoadMode::MULTI && !hotseatMode)
 		{
 			try
 			{
-				if(LIBRARY->modh->restoreLanSession())
+				if(GAME->libraries().lanSession().restoreLanSession())
 					restartAfterRestoringLanMods();
 			}
 			catch(const std::exception & e)
@@ -1268,8 +1344,15 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	}
 
 	logNetwork->error("Lost connection to server! Connection has been closed");
+	GAME->libraries().requestReturnToHomeLibrary();
 
-	if(client)
+	if(getState() == EClientState::CAMPAIGN_SCENARIO_WON)
+	{
+		// main menu is already shown under the epilogue
+		setState(EClientState::NONE);
+		showServerError(LIBRARY->generaltexth->translate("vcmi.server.errors.disconnected"));
+	}
+	else if(client)
 	{
 		endGameplay();
 		GAME->mainmenu()->menu->switchToTab("main");
@@ -1282,13 +1365,13 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 		applyPackOnLobbyScreen(lcd);
 	}
 
-	if(loadMode == ELoadMode::MULTI && !hotseatMode && LIBRARY && LIBRARY->modh)
+	if(loadMode == ELoadMode::MULTI && !hotseatMode)
 	{
 		try
 		{
 			// A lobby disconnect can restore the preset on disk while the loaded resources
 			// still belong to the LAN host. Make the required reload visible to the player.
-			if(LIBRARY->modh->restoreLanSession())
+			if(GAME->libraries().lanSession().restoreLanSession())
 				restartAfterRestoringLanMods();
 		}
 		catch(const std::exception & e)
@@ -1298,6 +1381,29 @@ void CServerHandler::onDisconnected(const std::shared_ptr<INetworkConnection> & 
 	}
 
 	networkConnection.reset();
+}
+
+void CServerHandler::closeConnection()
+{
+	if(networkConnection)
+	{
+		networkConnection->close();
+		networkConnection.reset();
+	}
+	logicConnection.reset();
+}
+
+void CServerHandler::cancelConnection()
+{
+	setState(EClientState::CONNECTION_CANCELLED);
+	lobbyPreviewMode = false;
+
+	const bool established = networkConnection != nullptr;
+	closeConnection();
+
+	// server of a pending local connection is shut down in onTimer or onConnectionEstablished instead
+	if(established)
+		waitForServerShutdown();
 }
 
 void CServerHandler::waitForServerShutdown()
@@ -1353,6 +1459,10 @@ void CServerHandler::visitForLobby(CPackForLobby & lobbyPack)
 
 void CServerHandler::visitForClient(CPackForClient & clientPack)
 {
+	// the server still announces the end of the game to other players of a won campaign scenario
+	if(getState() == EClientState::CAMPAIGN_SCENARIO_WON)
+		return;
+
 	if(gameplayReplayer && gameplayReplayer->isActive())
 	{
 		// a replay has taken the client over, so the live gamestate is not there to receive this pack.
@@ -1422,14 +1532,14 @@ void CServerHandler::startLobbyPreview(const std::string & addr, ui16 port, std:
 bool CServerHandler::beginLanArchiveDownload(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives)
 {
 	if(lanArchiveDownloading || getState() != EClientState::NONE || networkConnection
-		|| !LIBRARY || !LIBRARY->modh || serverHostname.empty() || serverPort == 0)
+		|| !LIBRARY || serverHostname.empty() || serverPort == 0)
 		return false;
 	const auto userData = std::filesystem::path(VCMIDirs::get().userDataPath().native());
 	const auto statuses = ModVerificationInfo::verifyListAgainstLocalMods(hostMods);
 	const auto available = ModVerificationInfo::inspectHostArchiveAvailability(statuses, archives, userData);
 	// Enforce the same complete-offer gate as the preview. Never download a
 	// subset of host mods when joining would still be impossible afterwards.
-	if(!ModVerificationInfo::canPrepareMissingHostArchives(statuses, available, LIBRARY->modh->getAllMods()))
+	if(!ModVerificationInfo::canPrepareMissingHostArchives(statuses, available, LIBRARY->modh->getInstalledMods()))
 		return false;
 	std::deque<PendingLanArchive> pending;
 	std::size_t prepared = 0;
@@ -1726,13 +1836,13 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				try
 				{
 					if(plan && plan->requiresChanges())
-						relaunchPrepared = LIBRARY->modh->prepareInstalledOnlyLanSession(hostMods, selectedHost);
+						relaunchPrepared = GAME->libraries().lanSession().prepareInstalledOnlyLanSession(hostMods, selectedHost);
 					else if(!plan)
 					{
 						// A cached ZIP is not an authorization to execute unknown scripts.
 						// "Prepare host mods" asks for explicit trust first.
 						if(lanArchiveApprovedHostOffer == selectedHost.approvedHostModsSha256)
-							relaunchPrepared = LIBRARY->modh->prepareCachedLanSession(hostMods, hostArchives, selectedHost);
+							relaunchPrepared = GAME->libraries().lanSession().prepareCachedLanSession(hostMods, hostArchives, selectedHost);
 						if(!relaunchPrepared)
 						{
 							CInfoWindow::showInfoDialog(LIBRARY->generaltexth->translate("vcmi.lobby.preview.lanPreparationFailed"), {});
@@ -1757,11 +1867,11 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 		{
 			cancelLanArchiveDownload();
 			// A cancelled post-relaunch preview must not leave the temporary LAN preset active.
-			if(LIBRARY && LIBRARY->modh)
+			if(GAME)
 			{
 				try
 				{
-					if(LIBRARY->modh->restoreLanSession())
+					if(GAME->libraries().lanSession().restoreLanSession())
 						restartAfterRestoringLanMods();
 				}
 				catch(const std::exception & e)
@@ -1810,7 +1920,7 @@ void CServerHandler::onLobbyPreviewResponse(LobbyModsCheck & pack)
 				// Do not leave the temporary LAN preset active after a rejected rejoin.
 				try
 				{
-					if(LIBRARY->modh->restoreLanSession())
+					if(GAME->libraries().lanSession().restoreLanSession())
 						restartAfterRestoringLanMods();
 				}
 				catch(const std::exception & e)

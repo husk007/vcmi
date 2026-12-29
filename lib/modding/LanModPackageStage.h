@@ -182,15 +182,13 @@ inline std::optional<std::filesystem::path> stageVerifiedArchive(
  * discovery on a controlled relaunch. Only a root that is completely absent
  * locally can be mounted: overlaying a private version would accidentally
  * mix files missing from the guest archive with the player's own mod.
- *
- * Discovery scans the initial loader, but runtime mod.json is read through the
- * already-created core filesystem. Both views must expose approved staged mods
- * before ModManager is constructed, without touching private Mods files.
+ * Must run before ModManager is constructed, since both mod discovery and mod
+ * filesystems read mod files through the initial loader.
  */
-inline bool mountControlledStagedMods(CFilesystemList & initial, CFilesystemList & core,
+inline bool mountControlledStagedMods(CFilesystemList & initial,
 	const std::filesystem::path & userData, const ModArchiveHashes & selected)
 {
-	std::vector<std::pair<std::unique_ptr<CFilesystemLoader>, std::unique_ptr<CFilesystemLoader>>> toMount;
+	std::vector<std::unique_ptr<CFilesystemLoader>> toMount;
 	for(const auto & [rootId, digest] : selected)
 	{
 		if(rootId.empty() || rootId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != rootId.npos
@@ -202,25 +200,20 @@ inline bool mountControlledStagedMods(CFilesystemList & initial, CFilesystemList
 			[](unsigned char c){ return static_cast<char>(std::toupper(c)); });
 		const std::string prefix = "MODS/" + upperId + "/";
 		const ResourcePath definition(prefix + "MOD", EResType::JSON);
-		if(initial.existsResource(definition) || core.existsResource(definition))
+		if(initial.existsResource(definition))
 			return false; // Never shadow an installed private root mod.
 
 		const auto staged = stageVerifiedArchive(userData, rootId, digest);
 		if(!staged)
 			return false;
-		const boost::filesystem::path stagedPath(staged->native());
-		auto discoveryLoader = std::make_unique<CFilesystemLoader>(prefix, stagedPath, 64, true);
-		auto contentLoader = std::make_unique<CFilesystemLoader>(prefix, stagedPath, 64, true);
-		if(!discoveryLoader->existsResource(definition) || !contentLoader->existsResource(definition))
+		auto loader = std::make_unique<CFilesystemLoader>(prefix, boost::filesystem::path(staged->native()), 64, true);
+		if(!loader->existsResource(definition))
 			return false;
-		toMount.emplace_back(std::move(discoveryLoader), std::move(contentLoader));
+		toMount.push_back(std::move(loader));
 	}
-	// Validate the entire selection before exposing any package to either view.
-	for(auto & [discoveryLoader, contentLoader] : toMount)
-	{
-		initial.addLoader(std::move(discoveryLoader), false);
-		core.addLoader(std::move(contentLoader), false);
-	}
+	// Validate the entire selection before exposing any package.
+	for(auto & loader : toMount)
+		initial.addLoader(std::move(loader), false);
 	return true;
 }
 

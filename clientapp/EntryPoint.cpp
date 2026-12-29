@@ -16,17 +16,15 @@
 
 #include "../client/ClientCommandManager.h"
 #include "../client/CMT.h"
+#include "../client/ClientLibraries.h"
 #include "../client/CPlayerInterface.h"
 #include "../client/CServerHandler.h"
 #include "../client/GameEngine.h"
 #include "../client/GameInstance.h"
-#include "../client/gui/CursorHandler.h"
 #include "../client/gui/WindowHandler.h"
 #include "../client/mainmenu/CMainMenu.h"
 #include "render/Graphics.h"
-#include "render/IRenderHandler.h"
 #include "../client/windows/CMessage.h"
-#include "../client/windows/InfoWindows.h"
 
 #include "../lib/AsyncRunner.h"
 #include "../lib/CConsoleHandler.h"
@@ -35,15 +33,14 @@
 #include "../lib/ExceptionsCommon.h"
 #include "../lib/filesystem/Filesystem.h"
 #include "../lib/logging/CBasicLogConfigurator.h"
-#include "../lib/modding/IdentifierStorage.h"
 #include "../lib/texts/TextOperations.h"
 #include "../lib/modding/CModHandler.h"
-#include "../lib/modding/ModDescription.h"
+#include "../lib/modding/ModManager.h"
 #include "../lib/texts/CGeneralTextHandler.h"
-#include "../lib/texts/MetaString.h"
 #include "../lib/GameLibrary.h"
 #include "../lib/ScopeGuard.h"
 #include "../lib/VCMIDirs.h"
+#include "../lib/modding/LanModSession.h"
 #include "LanRelaunchProcess.h"
 
 #include <boost/dll/runtime_symbol_info.hpp>
@@ -86,12 +83,12 @@ namespace po_style = boost::program_options::command_line_style;
 
 static std::optional<std::string> criticalInitializationError;
 
-static void init()
+static void init(GameLibrary & library)
 {
 	try
 	{
 		CStopWatch tmh;
-		LIBRARY->initializeLibrary();
+		library.initializeLibrary();
 		logGlobal->info("Initializing VCMI_Lib: %d ms", tmh.getDiff());
 	}
 	catch (const DataLoadingException & e)
@@ -103,23 +100,6 @@ static void init()
 	// Debug code to load all maps on start
 	//ClientCommandManager commandController;
 	//commandController.processCommand("translate maps", false);
-}
-
-static void checkForModLoadingFailure()
-{
-	const auto & brokenMods = LIBRARY->identifiersHandler->getModsWithFailedRequests();
-	if (!brokenMods.empty())
-	{
-		MetaString messageText;
-		messageText.appendTextID("vcmi.client.errors.modLoadingFailure");
-
-		for (const auto & modID : brokenMods)
-		{
-			messageText.appendRawString(LIBRARY->modh->getModInfo(modID).getName());
-			messageText.appendEOL();
-		}
-		CInfoWindow::showInfoDialog(messageText.toString(&GAME->translator()), {});
-	}
 }
 
 static void prog_version()
@@ -274,12 +254,20 @@ int main(int argc, char * argv[])
 	logGlobal->info("Starting client of '%s'", GameConstants::VCMI_PROJECT_NAME_VERSIONED);
 	logGlobal->info("Creating console and configuring logger: %d ms", pomtime.getDiff());
 	logGlobal->info("The log file will be saved to %s", TextOperations::filesystemPathToUtf8(logPath));
+#ifdef VCMI_SDL3
+	logGlobal->info("Media backend: SDL3");
+#else
+	logGlobal->warn("Media backend: SDL2 - deprecated, slower and does not support all features");
+#endif
 
 	// Init filesystem and settings
+	auto library = std::make_unique<GameLibrary>();
+	std::unique_ptr<ModManager> mods;
 	try
 	{
-		LIBRARY = new GameLibrary;
-		LIBRARY->initializeFilesystem(false, false, lanRelaunchToken);
+		initializeBaseFilesystem(false, false, lanRelaunchToken);
+		mods = std::make_unique<ModManager>(JsonNode(), false, TModList{}, lanRelaunchToken);
+		library->initializeFilesystem(mods->createSnapshot());
 	}
 	catch (const DataLoadingException & e)
 	{
@@ -334,9 +322,9 @@ int main(int argc, char * argv[])
 	try
 	{
 		// Some basic data validation to produce better error messages in cases of incorrect install
-		auto testFile = [](const std::string & filename, const std::string & message)
+		auto testFile = [&library](const std::string & filename, const std::string & message)
 		{
-			if (!CResourceHandler::get()->existsResource(ResourcePath(filename)))
+			if (!library->modh->getRootFilesystem().existsResource(ResourcePath(filename)))
 				handleFatalError(message, false);
 		};
 
@@ -348,26 +336,142 @@ int main(int argc, char * argv[])
 
 		if(!settings["session"]["headless"].Bool())
 		{
-			if(LIBRARY->getGameDataMode() == GameLibrary::GameDataMode::ROE)
+			if(library->getGameDataMode() == GameLibrary::GameDataMode::ROE)
 				handleFatalError("Heroes III: Restoration of Erathia (including HD Edition) data files are not supported!", false);
 
 			ENGINE = std::make_unique<GameEngine>();
 		}
 
-		GAME = std::make_unique<GameInstance>();
+		GAME = std::make_unique<GameInstance>(std::move(mods));
 
 		if (ENGINE)
 			ENGINE->setEngineUser(GAME.get());
+
+		// GAME already runs network thread - failed initialization must stop it too, not leave it to static destruction
+		const auto & cleanupEngine = [&]()
+		{
+			if(settings["session"]["headless"].Bool() && GAME->server().client)
+				GAME->server().endGameplay(CServerHandler::EGameplayExitMode::APPLICATION_EXIT);
+
+			if(ENGINE)
+			{
+				//aquire interfaceMutex to prevent undefined behavior on vstd::makeUnlockGuard(ENGINE->interfaceMutex)
+				std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
+				GAME->server().endNetwork();
+			}
+			else
+			{
+				GAME->server().endNetwork();
+			}
+
+			if(!settings["session"]["headless"].Bool())
+			{
+				if(GAME->server().client)
+					GAME->server().endGameplay(CServerHandler::EGameplayExitMode::APPLICATION_EXIT);
+
+				if (ENGINE)
+					ENGINE->windows().clear();
+			}
+
+#if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
+			// Mod manager is destroyed together with GAME, so the relaunch marker is written now and the process is started once resources are released.
+			std::optional<std::string> lanRelaunchMarker;
+			bool lanRestoreRelaunch = false;
+#endif
+			{
+				LanModSession & lanSession = GAME->libraries().lanSession();
+#if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
+				if(lanSession.consumeLanRelaunchRequest())
+				{
+					try
+					{
+						lanRelaunchMarker = lanSession.prepareControlledLanRelaunch();
+					}
+					catch(const std::exception & e)
+					{
+						logGlobal->error("Controlled LAN client relaunch failed: %s", e.what());
+					}
+				}
+				else if(lanSession.consumeLanRestoreRelaunchRequest())
+					lanRestoreRelaunch = true;
+#endif
+
+				// A pending controlled relaunch keeps the temporary preset for the next process.
+				try
+				{
+					lanSession.restoreLanSessionOnShutdown();
+				}
+				catch(const std::exception & e)
+				{
+					// The recovery journal stays on disk; the next startup will retry.
+					logGlobal->error("Unable to restore LAN mod preset on shutdown: %s", e.what());
+				}
+			}
+
+			GAME.reset();
+
+			if(!settings["session"]["headless"].Bool())
+			{
+				CMessage::dispose();
+				delete graphics;
+				graphics = nullptr;
+			}
+
+			if(ENGINE)
+			{
+				// must be executed before reset - since unique_ptr resets pointer to null before calling destructor
+				ENGINE->async().wait();
+
+				ENGINE.reset();
+			}
+
+#if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
+			if(lanRelaunchMarker)
+			{
+				try
+				{
+					// Mod manager of a process started without the marker restores the personal preset on construction.
+					const auto pid = LanRelaunchProcess::spawnWithRollback(lanRelaunchExecutable,
+						[&]() { return *lanRelaunchMarker; },
+						[]() { ModManager restoredPreset; });
+					logGlobal->info("Started controlled LAN client relaunch, process ID: %llu", static_cast<unsigned long long>(pid));
+				}
+				catch(const std::exception & e)
+				{
+					logGlobal->error("Controlled LAN client relaunch failed: %s", e.what());
+				}
+			}
+			else if(lanRestoreRelaunch)
+			{
+				try
+				{
+					const auto pid = LanRelaunchProcess::spawnRestoredPreset(lanRelaunchExecutable);
+					logGlobal->info("Restarted client with personal mods, process ID: %llu", static_cast<unsigned long long>(pid));
+				}
+				catch(const std::exception & error)
+				{
+					logGlobal->error("Unable to restart client with personal mods: %s", error.what());
+				}
+			}
+#endif
+
+			setGameLibrary(nullptr);
+			logConfigurator.deconfigure();
+
+			std::cout << "Ending...\n";
+		};
+
+		auto onExit = vstd::makeScopeGuard(cleanupEngine);
 	
 #ifndef VCMI_NO_THREADED_LOAD
 		//we can properly play intro only in the main thread, so we have to move loading to the separate thread
-		std::thread loading([]()
+		std::thread loading([&library]()
 		{
 			setThreadName("initialize");
-			init();
+			init(*library);
 		});
 #else
-		init();
+		init(*library);
 #endif
 
 #ifndef VCMI_NO_THREADED_LOAD
@@ -388,18 +492,10 @@ int main(int argc, char * argv[])
 			handleFatalError(criticalInitializationError.value(), false);
 		}
 
-		if (ENGINE)
-		{
-			pomtime.getDiff();
-			graphics = new Graphics(); // should be before curh
-			ENGINE->renderHandler().onLibraryLoadingFinished(LIBRARY);
+		GAME->libraries().mods().setValidatedChecksums(library->modh->getValidatedChecksums());
+		setGameLibrary(std::move(library));
 
-			CMessage::init();
-			logGlobal->info("Message handler: %d ms", pomtime.getDiff());
-
-			ENGINE->cursor().init();
-			ENGINE->cursor().show();
-		}
+		GAME->createLibraryClientState();
 
 		logGlobal->info("Initialization of VCMI (together): %d ms", total.getDiff());
 
@@ -428,7 +524,7 @@ int main(int argc, char * argv[])
 			// The endpoint is exposed only after the matching one-shot relaunch marker was accepted.
 			if(!lanRelaunchToken.empty())
 			{
-				if(const auto target = LIBRARY->modh->consumeLanRejoinTarget())
+				if(const auto target = GAME->libraries().lanSession().consumeLanRejoinTarget())
 				{
 					try
 					{
@@ -441,7 +537,7 @@ int main(int argc, char * argv[])
 					catch(const std::exception & error)
 					{
 						logGlobal->error("Unable to rejoin LAN host: %s", error.what());
-						LIBRARY->modh->restoreLanSession();
+						GAME->libraries().lanSession().restoreLanSession();
 					}
 				}
 			}
@@ -465,7 +561,7 @@ int main(int argc, char * argv[])
 			{
 				if (ENGINE)
 				{
-					checkForModLoadingFailure();
+					GAME->checkForModLoadingFailure();
 					ENGINE->mainLoop();
 				}
 				else
@@ -480,100 +576,6 @@ int main(int argc, char * argv[])
 			}
 		};
 
-		const auto & cleanupEngine = [&]()
-		{
-			if(settings["session"]["headless"].Bool() && GAME->server().client)
-				GAME->server().endGameplay(CServerHandler::EGameplayExitMode::APPLICATION_EXIT);
-
-			if(ENGINE)
-			{
-				//aquire interfaceMutex to prevent undefined behavior on vstd::makeUnlockGuard(ENGINE->interfaceMutex)
-				std::scoped_lock interfaceLock(ENGINE->interfaceMutex);
-				GAME->server().endNetwork();
-			}
-			else
-			{
-				GAME->server().endNetwork();
-			}
-
-			if(!settings["session"]["headless"].Bool())
-			{
-				if(GAME->server().client)
-					GAME->server().endGameplay(CServerHandler::EGameplayExitMode::APPLICATION_EXIT);
-
-				if (ENGINE)
-					ENGINE->windows().clear();
-			}
-
-			GAME.reset();
-
-			if(!settings["session"]["headless"].Bool())
-			{
-				CMessage::dispose();
-				delete graphics;
-				graphics = nullptr;
-			}
-
-			if(ENGINE)
-			{
-				// must be executed before reset - since unique_ptr resets pointer to null before calling destructor
-				ENGINE->async().wait();
-
-				ENGINE.reset();
-			}
-
-#if defined(VCMI_LAN_RELAUNCH_SUPPORTED)
-			if(LIBRARY && LIBRARY->modh && LIBRARY->modh->consumeLanRelaunchRequest())
-			{
-				try
-				{
-					const auto pid = LanRelaunchProcess::spawnWithRollback(lanRelaunchExecutable,
-						[&]() { return LIBRARY->modh->prepareControlledLanRelaunch(); },
-						[&]() { LIBRARY->modh->restoreLanSession(); });
-					logGlobal->info("Started controlled LAN client relaunch, process ID: %llu", static_cast<unsigned long long>(pid));
-				}
-				catch(const std::exception & e)
-				{
-					logGlobal->error("Controlled LAN client relaunch failed: %s", e.what());
-				}
-			}
-			else if(LIBRARY && LIBRARY->modh && LIBRARY->modh->consumeLanRestoreRelaunchRequest())
-			{
-				try
-				{
-					const auto pid = LanRelaunchProcess::spawnRestoredPreset(lanRelaunchExecutable);
-					logGlobal->info("Restarted client with personal mods, process ID: %llu", static_cast<unsigned long long>(pid));
-				}
-				catch(const std::exception & error)
-				{
-					logGlobal->error("Unable to restart client with personal mods: %s", error.what());
-				}
-			}
-#endif
-
-			// Restore personal mod settings only after the game has released its resources.
-			// A pending controlled relaunch keeps the temporary preset for the next process.
-			if(LIBRARY && LIBRARY->modh)
-			{
-				try
-				{
-					LIBRARY->modh->restoreLanSessionOnShutdown();
-				}
-				catch(const std::exception & e)
-				{
-					// The recovery journal stays on disk; the next startup will retry.
-					logGlobal->error("Unable to restore LAN mod preset on shutdown: %s", e.what());
-				}
-			}
-
-			delete LIBRARY;
-			LIBRARY = nullptr;
-			logConfigurator.deconfigure();
-
-			std::cout << "Ending...\n";
-		};
-
-		auto onExit = vstd::makeScopeGuard(cleanupEngine);
 		runMainLoop();
 	}
 	catch (const GameShutdownException &)

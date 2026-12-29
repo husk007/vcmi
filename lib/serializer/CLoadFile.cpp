@@ -14,9 +14,12 @@
 
 #include "../texts/TextOperations.h"
 
-#include <zlib.h>
-
 ESerializationVersion CLoadFile::readVersion(const boost::filesystem::path & fname)
+{
+	return readVersion(fname, false);
+}
+
+ESerializationVersion CLoadFile::readVersion(const boost::filesystem::path & fname, bool allowNewer)
 {
 	const std::string fileNameUtf8 = TextOperations::filesystemPathToUtf8(fname);
 
@@ -38,16 +41,27 @@ ESerializationVersion CLoadFile::readVersion(const boost::filesystem::path & fna
 	if(version < ESerializationVersion::MINIMAL)
 		throw SaveTooOldException("Error: too old file format detected in '" + fileNameUtf8 + "'!");
 
-	if(version > ESerializationVersion::CURRENT)
-		throw std::runtime_error("Error: too new file format detected in '" + fileNameUtf8 + "'!");
+	if(version > ESerializationVersion::CURRENT && !allowNewer)
+		throw SaveTooNewException("Error: too new file format detected in '" + fileNameUtf8 + "'!");
 
 	return version;
 }
 
+std::vector<std::byte> CLoadFile::readMetadata(const boost::filesystem::path & fname)
+{
+	CLoadFile loader(fname, true);
+	return loader.readChunk(SaveFileFormat::CHUNK_METADATA);
+}
+
 CLoadFile::CLoadFile(const boost::filesystem::path & fname)
+	: CLoadFile(fname, false)
+{
+}
+
+CLoadFile::CLoadFile(const boost::filesystem::path & fname, bool metadataOnly)
 	: fileName(fname)
 	, file(fname.c_str(), std::ios::in | std::ios::binary)
-	, version(readVersion(fname))
+	, version(readVersion(fname, metadataOnly))
 {
 	if(version < ESerializationVersion::SAVE_CHUNKS)
 		throwInvalidFile("file uses legacy save format");
@@ -58,7 +72,14 @@ CLoadFile::CLoadFile(const boost::filesystem::path & fname)
 	const uint64_t fileSize = boost::filesystem::file_size(fname);
 	uint64_t position = SaveFileFormat::FILE_HEADER_SIZE;
 
-	for(size_t i = 0; i < chunks.size(); ++i)
+	// only metadata chunk is guaranteed to have the same location in saves of newer versions
+	// replay chunk is missing in saves made before COMPACT_SAVES
+	constexpr size_t chunkCountWithoutReplay = 3;
+	size_t chunksToLocate = version < ESerializationVersion::COMPACT_SAVES ? chunkCountWithoutReplay : SaveFileFormat::CHUNK_ORDER.size();
+	if(metadataOnly)
+		chunksToLocate = 1;
+
+	for(size_t i = 0; i < chunksToLocate; ++i)
 	{
 		const std::string chunkName = SaveFileFormat::toString(SaveFileFormat::CHUNK_ORDER[i]);
 
@@ -87,7 +108,7 @@ CLoadFile::CLoadFile(const boost::filesystem::path & fname)
 		position += chunks[i].compressedSize;
 	}
 
-	if(position != fileSize)
+	if(!metadataOnly && position != fileSize)
 		throwInvalidFile("unexpected data after the last chunk");
 }
 
@@ -111,23 +132,21 @@ std::vector<std::byte> CLoadFile::readChunk(const SaveFileFormat::ChunkID & id)
 		throw std::logic_error("Save chunk " + chunkName + " does not exist!");
 
 	const ChunkLocation & chunk = chunks[chunkIt - SaveFileFormat::CHUNK_ORDER.begin()];
+	if(chunk.uncompressedSize == 0)
+		throwInvalidFile("chunk " + chunkName + " is not present");
 
 	std::vector<std::byte> compressed(chunk.compressedSize);
 	file.seekg(chunk.dataOffset);
 	readBytes(compressed.data(), compressed.size());
 
-	std::vector<std::byte> result(chunk.uncompressedSize);
-	uLongf resultSize = result.size();
-
-	// not uncompress2 - it is missing in zlib shipped with older Android NDK
-	int status = uncompress(reinterpret_cast<Bytef *>(result.data()), &resultSize, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size());
-	if(status != Z_OK)
-		throwInvalidFile("chunk " + chunkName + " is corrupted, zlib error " + std::to_string(status));
-
-	if(resultSize != result.size())
-		throwInvalidFile("chunk " + chunkName + " has unexpected size");
-
-	return result;
+	try
+	{
+		return SaveFileFormat::decompress(compressed, chunk.uncompressedSize);
+	}
+	catch(const std::runtime_error & e)
+	{
+		throwInvalidFile("chunk " + chunkName + ": " + e.what());
+	}
 }
 
 std::unique_ptr<CMemorySerializer> CLoadFile::openChunk(const SaveFileFormat::ChunkID & id, IGameInfoCallback * cb)

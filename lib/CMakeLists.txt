@@ -30,11 +30,13 @@ set(lib_SRCS
 	logging/VisualLogger.cpp
 
 	network/HttpDownloader.cpp
+	network/HttpServer.cpp
 	network/NetworkConnection.cpp
 	network/NetworkDiscovery.cpp
 	network/NetworkHandler.cpp
 	network/NetworkServer.cpp
 
+	texts/Languages.cpp
 	texts/TextOperations.cpp
 
 	vstd/DateUtils.cpp
@@ -72,14 +74,12 @@ set(lib_MAIN_SRCS
 	battle/SideInBattle.cpp
 	battle/SiegeInfo.cpp
 	battle/Unit.cpp
+	battle/actions/AutomaticActions.cpp
 	battle/actions/BattleActionType.cpp
-	battle/actions/CatapultAction.cpp
-	battle/actions/HealAction.cpp
-	battle/actions/MeleeAttackActions.cpp
+	battle/actions/BattleActionTypeHandler.cpp
 	battle/actions/NoTargetActions.cpp
-	battle/actions/ShootAction.cpp
+	battle/actions/ScriptedBattleActionType.cpp
 	battle/actions/SpellCastActions.cpp
-	battle/actions/WalkAction.cpp
 
 	bonuses/Bonus.cpp
 	bonuses/BonusCache.cpp
@@ -134,6 +134,7 @@ set(lib_MAIN_SRCS
 	entities/hero/CHeroClassHandler.cpp
 	entities/hero/CHeroHandler.cpp
 	entities/ResourceTypeHandler.cpp
+	entities/RumorTypeHandler.cpp
 
 	events/ApplyDamage.cpp
 	events/GameResumed.cpp
@@ -153,7 +154,6 @@ set(lib_MAIN_SRCS
 	gameState/InfoAboutArmy.cpp
 	gameState/QuestInfo.cpp
 	gameState/ReplayLog.cpp
-	gameState/RumorState.cpp
 	gameState/SaveMetadata.cpp
 	gameState/TavernHeroesPool.cpp
 	gameState/GameStatistics.cpp
@@ -201,6 +201,8 @@ set(lib_MAIN_SRCS
 	mapping/CMapInfo.cpp
 	mapping/CMapOperation.cpp
 	mapping/CMapService.cpp
+	mapping/ScenarioListEntry.cpp
+	mapping/ScenarioMetadata.cpp
 	mapping/HotaScriptConverter.cpp
 	mapping/MapEditUtils.cpp
 	mapping/MapIdentifiersH3M.cpp
@@ -213,12 +215,16 @@ set(lib_MAIN_SRCS
 
 	modding/ActiveModsInSaveList.cpp
 	modding/CModHandler.cpp
+	modding/LanModSession.cpp
 	modding/CModVersion.cpp
 	modding/ContentTypeHandler.cpp
+	modding/IdentifierResolver.cpp
+	modding/LibraryLoadContext.cpp
 	modding/IdentifierStorage.cpp
 	modding/ModDescription.cpp
 	modding/ModIncompatibility.cpp
 	modding/ModManager.cpp
+	modding/ModSnapshot.cpp
 	modding/ModUtility.cpp
 	modding/ModVerificationInfo.cpp
 
@@ -239,20 +245,31 @@ set(lib_MAIN_SRCS
 	rewardable/Reward.cpp
 
 	rmg/RmgArea.cpp
+	rmg/TileDistanceIndex.cpp
 	rmg/RmgObject.cpp
 	rmg/RmgPath.cpp
 	rmg/CMapGenerator.cpp
+	rmg/ModificatorScheduler.cpp
 	rmg/CMapGenOptions.cpp
 	rmg/CRmgTemplate.cpp
 	rmg/CRmgTemplateStorage.cpp
+	rmg/CRmgTemplatePackStorage.cpp
 	rmg/CZonePlacer.cpp
 	rmg/CZoneGridPlacer.cpp
+	rmg/PlayerZoneArrangement.cpp
+	rmg/ZonePlacementLog.cpp
+	rmg/RmgMapDumper.cpp
 	rmg/CRoadRandomizer.cpp
 	rmg/TileInfo.cpp
 	rmg/Zone.cpp
 	rmg/Functions.cpp
+	rmg/ZoneFactionResolver.cpp
 	rmg/ObjectInfo.cpp
 	rmg/ObjectConfig.cpp
+	rmg/PandoraBoxTreasures.cpp
+	rmg/SeerHutTreasures.cpp
+	rmg/TreasureRewards.cpp
+	rmg/MonsterJoiningOptions.cpp
 	rmg/RmgMap.cpp
 	rmg/PenroseTiling.cpp
 	rmg/modificators/Modificator.cpp
@@ -286,7 +303,6 @@ set(lib_MAIN_SRCS
 	serializer/JsonDeserializer.cpp
 	serializer/JsonSerializeFormat.cpp
 	serializer/JsonSerializer.cpp
-	serializer/JsonUpdater.cpp
 	serializer/SerializerReflection.cpp
 
 	scripting/ScriptVariablesStorage.cpp
@@ -404,6 +420,7 @@ set(lib_HEADERS
 	logging/VisualLogger.h
 
 	network/HttpDownloader.h
+	network/HttpServer.h
 	network/NetworkConnection.h
 	network/NetworkDefines.h
 	network/NetworkDiscovery.h
@@ -497,15 +514,13 @@ set(lib_MAIN_HEADERS
 	battle/SiegeInfo.h
 	battle/Unit.h
 	battle/actions/ActionOption.h
+	battle/actions/AutomaticActions.h
 	battle/actions/BattleActionType.h
-	battle/actions/CatapultAction.h
-	battle/actions/HealAction.h
+	battle/actions/BattleActionTypeHandler.h
 	battle/actions/IBattleActionEnvironment.h
-	battle/actions/MeleeAttackActions.h
 	battle/actions/NoTargetActions.h
-	battle/actions/ShootAction.h
+	battle/actions/ScriptedBattleActionType.h
 	battle/actions/SpellCastActions.h
-	battle/actions/WalkAction.h
 
 	bonuses/Bonus.h
 	bonuses/BonusCache.h
@@ -536,7 +551,7 @@ set(lib_MAIN_HEADERS
 	callback/CPlayerSpecificInfoCallback.h
 	callback/GameCallbackHolder.h
 	callback/IBattleCallback.h
-	callback/IBattleEventsReceiver.h
+	callback/IBattlePacksReceiver.h
 	callback/IClient.h
 	callback/IGameActionCallback.h
 	callback/CGameInfoCallback.h
@@ -583,6 +598,7 @@ set(lib_MAIN_HEADERS
 	entities/hero/CHeroHandler.h
 	entities/hero/EHeroGender.h
 	entities/ResourceTypeHandler.h
+	entities/RumorTypeHandler.h
 
 	events/ApplyDamage.h
 	events/GameResumed.h
@@ -664,6 +680,9 @@ set(lib_MAIN_HEADERS
 	mapping/CMapInfo.h
 	mapping/CMapOperation.h
 	mapping/CMapService.h
+	mapping/ScenarioList.h
+	mapping/ScenarioListEntry.h
+	mapping/ScenarioMetadata.h
 	mapping/MapDifficulty.h
 	mapping/HotaScriptConverter.h
 	mapping/MapEditUtils.h
@@ -680,12 +699,16 @@ set(lib_MAIN_HEADERS
 
 	modding/ActiveModsInSaveList.h
 	modding/CModHandler.h
+	modding/LanModSession.h
 	modding/CModVersion.h
 	modding/ContentTypeHandler.h
+	modding/IdentifierResolver.h
+	modding/LibraryLoadContext.h
 	modding/IdentifierStorage.h
 	modding/ModDescription.h
 	modding/ModIncompatibility.h
 	modding/ModManager.h
+	modding/ModSnapshot.h
 	modding/ModScope.h
 	modding/ModUtility.h
 	modding/ModVerificationInfo.h
@@ -727,14 +750,20 @@ set(lib_MAIN_HEADERS
 	rewardable/Reward.h
 
 	rmg/RmgArea.h
+	rmg/TileDistanceIndex.h
 	rmg/RmgObject.h
 	rmg/RmgPath.h
 	rmg/CMapGenerator.h
+	rmg/ModificatorScheduler.h
 	rmg/CMapGenOptions.h
 	rmg/CRmgTemplate.h
 	rmg/CRmgTemplateStorage.h
+	rmg/CRmgTemplatePackStorage.h
 	rmg/CZonePlacer.h
 	rmg/CZoneGridPlacer.h
+	rmg/PlayerZoneArrangement.h
+	rmg/ZonePlacementLog.h
+	rmg/RmgMapDumper.h
 	rmg/ZonePlacementConfig.h
 	rmg/CRoadRandomizer.h
 	rmg/TileInfo.h
@@ -742,8 +771,13 @@ set(lib_MAIN_HEADERS
 	rmg/RmgMap.h
 	rmg/float3.h
 	rmg/Functions.h
+	rmg/ZoneFactionResolver.h
 	rmg/ObjectInfo.h
 	rmg/ObjectConfig.h
+	rmg/PandoraBoxTreasures.h
+	rmg/SeerHutTreasures.h
+	rmg/TreasureRewards.h
+	rmg/MonsterJoiningOptions.h
 	rmg/PenroseTiling.h
 	rmg/modificators/Modificator.h
 	rmg/modificators/ObjectManager.h
@@ -782,7 +816,6 @@ set(lib_MAIN_HEADERS
 	serializer/JsonDeserializer.h
 	serializer/JsonSerializeFormat.h
 	serializer/JsonSerializer.h
-	serializer/JsonUpdater.h
 	serializer/ESerializationVersion.h
 	serializer/PlayerConnectionID.h
 	serializer/RegisterTypes.h
@@ -813,9 +846,9 @@ set(lib_MAIN_HEADERS
 	spells/adventure/TownPortalEffect.h
 	spells/adventure/ViewWorldEffect.h
 
-	combatScripts/CombatEventPayload.h
-	combatScripts/ICombatEventScript.h
-	combatScripts/IDamageCalculatorScript.h
+	battleScripts/BattleEventPayload.h
+	battleScripts/IBattleEventScript.h
+	battleScripts/IDamageCalculatorScript.h
 
 	scripting/ScriptHandler.h
 	scripting/ScriptService.h

@@ -29,6 +29,7 @@
 
 #include "../../lib/network/NetworkDiscoveryProtocol.h"
 #include "../../lib/network/NetworkDiscovery.h"
+#include "../../lib/network/NetworkHandler.h"
 #include "../../lib/modding/AtomicModSettings.h"
 #include "../../lib/modding/LanModRecoveryJournal.h"
 #include "../../lib/modding/LanRelaunchToken.h"
@@ -267,7 +268,7 @@ TEST(LanModSyncTest, LanTcpOptInPreviewRoundTripsHostModListWithoutAlteringLegac
 TEST(LanModSyncTest, RealTcpLobbyPreviewTransportsLegacyAndOptInPacketsOnLoopback)
 {
 	// Keep the io_context alive until both TCP peers and their sockets are destroyed.
-	auto network = INetworkHandler::createHandler();
+	auto network = std::make_unique<NetworkHandler>();
 	struct Host final : INetworkServerListener
 	{
 		std::map<NetworkConnectionPtr, std::unique_ptr<GameConnection>> connections;
@@ -481,25 +482,20 @@ TEST(LanModSyncTest, VerifiedCachedZipStagesSideBySideWithoutTouchingPrivateMod)
 
 	// A private version must never be shadowed, not even by a fully cached ZIP.
 	CFilesystemList privateView;
-	CFilesystemList privateContent;
 	privateView.addLoader(std::make_unique<CFilesystemLoader>("MODS/HOSTMOD/",
 		boost::filesystem::path(privateDefinition.parent_path().native()), 64, true), false);
-	EXPECT_FALSE(LanModPackageStage::mountControlledStagedMods(privateView, privateContent,
+	EXPECT_FALSE(LanModPackageStage::mountControlledStagedMods(privateView,
 		base / "guest", {{"hostmod", *digest}}));
 
 	// Without a private version the same staged package participates in actual
 	// VCMI mod discovery under its canonical MODS/<ROOT>/MOD resource name.
 	CFilesystemList guestView;
-	CFilesystemList guestContent;
-	ASSERT_TRUE(LanModPackageStage::mountControlledStagedMods(guestView, guestContent,
+	ASSERT_TRUE(LanModPackageStage::mountControlledStagedMods(guestView,
 		base / "guest", {{"hostmod", *digest}}));
 	const ResourcePath modDefinition("MODS/HOSTMOD/MOD", EResType::JSON);
 	const auto definition = guestView.getResourceName(modDefinition);
-	const auto contentDefinition = guestContent.getResourceName(modDefinition);
 	ASSERT_TRUE(definition);
-	ASSERT_TRUE(contentDefinition);
 	EXPECT_EQ(fs::path(definition->native()), *staged / "mod.json");
-	EXPECT_EQ(fs::path(contentDefinition->native()), *staged / "mod.json");
 	EXPECT_FALSE(guestView.existsResource(ResourcePath("MODS/UNRELATED/MOD", EResType::JSON)));
 
 	const auto malicious = base / "traversal.zip";
@@ -732,7 +728,7 @@ TEST(LanModSyncTest, RegisteredLobbyGuestFetchesAndMountsRealZipOnlyOnceOverTcp)
 	ASSERT_NE(dynamic_cast<LobbyQueryLanModArchiveChunk *>(roundTrip.get()), nullptr);
 	EXPECT_EQ(dynamic_cast<LobbyQueryLanModArchiveChunk *>(roundTrip.get())->sha256, digest);
 
-	auto network = INetworkHandler::createHandler();
+	auto network = std::make_unique<NetworkHandler>();
 	struct Host final : INetworkServerListener
 	{
 		std::map<NetworkConnectionPtr, std::unique_ptr<GameConnection>> peers;
@@ -820,18 +816,15 @@ TEST(LanModSyncTest, RegisteredLobbyGuestFetchesAndMountsRealZipOnlyOnceOverTcp)
 			const auto staged = LanModPackageStage::stageVerifiedArchive(
 				userData, "hostmod", hashes.at("hostmod"));
 			CFilesystemList discovery;
-			CFilesystemList content;
 			const ResourcePath definition("MODS/HOSTMOD/MOD", EResType::JSON);
-			if(!staged || !LanModPackageStage::mountControlledStagedMods(discovery, content, userData, hashes)
-				|| !discovery.existsResource(definition) || !content.existsResource(definition))
+			if(!staged || !LanModPackageStage::mountControlledStagedMods(discovery, userData, hashes)
+				|| !discovery.existsResource(definition))
 			{
 				failure = "Verified host archive is not visible to LAN mod discovery";
 				return false;
 			}
 			const auto path = discovery.getResourceName(definition);
-			const auto contentPath = content.getResourceName(definition);
-			if(!path || !contentPath || fs::path(path->native()) != *staged / "mod.json"
-				|| fs::path(contentPath->native()) != *staged / "mod.json")
+			if(!path || fs::path(path->native()) != *staged / "mod.json")
 			{
 				failure = "Staged host mod resolves to an unexpected path";
 				return false;
@@ -1335,7 +1328,7 @@ TEST(LanModSyncTest, LanDiscoveryRejectsMalformedPortWithoutDroppingLegacyCapabi
 TEST(LanModSyncTest, InactiveInstalledModWithDifferentVersionRequiresUpdate)
 {
 	const auto & active = LIBRARY->modh->getActiveMods();
-	for(const auto & modId : LIBRARY->modh->getAllMods())
+	for(const auto & modId : LIBRARY->modh->getInstalledMods())
 	{
 		if(modId == ModScope::scopeBuiltin() || std::find(active.begin(), active.end(), modId) != active.end())
 			continue;
@@ -3730,7 +3723,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 	ASSERT_GT(port, 0);
 	ASSERT_LE(port, 65535);
 
-	auto network = INetworkHandler::createHandler();
+	auto network = std::make_unique<NetworkHandler>();
 	struct HostClient final : INetworkClientListener
 	{
 		NetworkConnectionPtr connection;
@@ -4524,7 +4517,7 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		// A real guest may have a private gameplay mod that the host does not use.
 		// The LAN preset must disable it, then restore it after the guest leaves.
 		ASSERT_EQ(syncedMods->mods.count(guestOnlyMod), 0);
-		const auto & installed = LIBRARY->modh->getAllMods();
+		const auto & installed = LIBRARY->modh->getInstalledMods();
 		ASSERT_NE(std::find(installed.begin(), installed.end(), guestOnlyMod), installed.end());
 		beforeRelaunch.setModActive(guestOnlyMod, true);
 		beforeRelaunch.saveConfigurationState();
@@ -4680,10 +4673,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 		{
 			auto chosenMap = std::make_shared<CMapInfo>();
 			ASSERT_NO_THROW(chosenMap->mapInit(mapResource));
-			ASSERT_GE(chosenMap->amountOfHumanControllablePlayers, 3)
+			const auto humanSlots = static_cast<int>(std::count_if(chosenMap->mapHeader->players.begin(), chosenMap->mapHeader->players.end(),
+				[](const auto & player) { return player.canHumanPlay; }));
+			ASSERT_GE(humanSlots, 3)
 				<< "Select a map with three human-controllable player slots";
 			LobbySetMap selectMap;
-			selectMap.mapInfo = chosenMap;
+			selectMap.selection = {ScenarioSelection::EType::MAP, chosenMap->fileURI};
 			host.peer->sendPack(selectMap);
 			network->getContext().restart();
 			network->getContext().run_for(std::chrono::milliseconds(500));
@@ -4702,13 +4697,13 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			const auto * occupied = dynamic_cast<LobbyModSyncPreview *>(optInAtCapacity.response.get());
 			ASSERT_NE(occupied, nullptr);
 			EXPECT_EQ(occupied->humanPlayerSlots,
-				static_cast<std::uint32_t>(chosenMap->amountOfHumanControllablePlayers))
+				static_cast<std::uint32_t>(humanSlots))
 				<< "LAN preview must advertise the selected map capacity, not eight default slots";
-			EXPECT_EQ(occupied->acceptingPlayers, chosenMap->amountOfHumanControllablePlayers > 3)
+			EXPECT_EQ(occupied->acceptingPlayers, humanSlots > 3)
 				<< "LAN preview must reflect human player slots in the selected map";
 			legacyAtCapacity.connection->close();
 			optInAtCapacity.connection->close();
-			if(chosenMap->amountOfHumanControllablePlayers == 3)
+			if(humanSlots == 3)
 			{
 				// The preview is not the admission gate: race an ordinary, legacy-
 				// protocol fourth player against an already full selected map.
@@ -5295,10 +5290,12 @@ TEST(LanModSyncTest, RealIndependentVCMIServerProvidesLegacyAndOptInLobbyPreview
 			{
 				auto chosenMap = std::make_shared<CMapInfo>();
 				ASSERT_NO_THROW(chosenMap->mapInit(mapResource));
-				ASSERT_GE(chosenMap->amountOfHumanControllablePlayers, 3)
+				const auto humanSlots = static_cast<int>(std::count_if(chosenMap->mapHeader->players.begin(), chosenMap->mapHeader->players.end(),
+					[](const auto & player) { return player.canHumanPlay; }));
+				ASSERT_GE(humanSlots, 3)
 					<< "Select an owned map with three human-controllable player slots";
 				LobbySetMap selectMap;
-				selectMap.mapInfo = chosenMap;
+				selectMap.selection = {ScenarioSelection::EType::MAP, chosenMap->fileURI};
 				host.peer->sendPack(selectMap);
 				LobbyPrepareStartGame prepare;
 				host.peer->sendPack(prepare);

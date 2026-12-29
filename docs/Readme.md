@@ -1,12 +1,12 @@
 # VCMI - Open Heroes 3
 
 [![VCMI](https://github.com/vcmi/vcmi/actions/workflows/github.yml/badge.svg?branch=develop&event=push)](https://github.com/vcmi/vcmi/actions/workflows/github.yml?query=branch%3Adevelop+event%3Apush)
-[![Github Downloads](https://img.shields.io/github/downloads/vcmi/vcmi/1.7.3/total)](https://github.com/vcmi/vcmi/releases/tag/1.7.3)
-[![Github Downloads](https://img.shields.io/github/downloads/vcmi/vcmi/1.7.4/total)](https://github.com/vcmi/vcmi/releases/tag/1.7.4)
-[![Github Downloads](https://img.shields.io/github/downloads/vcmi/vcmi/1.7.5/total)](https://github.com/vcmi/vcmi/releases/tag/1.7.5)
+[![Github Downloads](https://img.shields.io/github/downloads/vcmi/vcmi/1.8.0/total)](https://github.com/vcmi/vcmi/releases/tag/1.8.0)
 [![Github Downloads](https://img.shields.io/github/downloads/vcmi/vcmi/total)](https://github.com/vcmi/vcmi/releases)
 
 VCMI is an open-source recreation of Heroes of Might & Magic III engine, giving it new and extended possibilities.
+
+> **Fork:** this is husk007/vcmi, which adds LAN mod synchronization to VCMI. See [FORK.md](../FORK.md) for what differs from upstream.
 
 <p>
   <img src="https://github.com/vcmi/VCMI.eu/blob/master/static/img/screenshots/1.3.0/Castle%20Siege.jpg?raw=true" alt="Vanilla town siege in extended window" style="height:120px;"/>
@@ -21,7 +21,7 @@ VCMI is an open-source recreation of Heroes of Might & Magic III engine, giving 
 * Forums:     <https://forum.vcmi.eu/>
 * Bugtracker: <https://github.com/vcmi/vcmi/issues>
 * Discord:    <https://discord.gg/chBT42V>
-* GPT Store:  <https://chat.openai.com/g/g-1kNhX0mlO-vcmi-assistant>
+* Knowledge Base Chatbot: <https://chatbot.vcmi.eu>
 
 VCMI translations are powered by Weblate
 

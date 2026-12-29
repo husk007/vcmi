@@ -9,50 +9,54 @@
  */
 #pragma once
 
-#include "../json/JsonNode.h"
-#include "ModVerificationInfo.h"
-#include "LanRejoinTarget.h"
+#include "ModSnapshot.h"
 
-#include <atomic>
+#include "../json/JsonNode.h"
 
 class CModHandler;
 class ModDescription;
-class CContentHandler;
 class ResourcePath;
-class ModManager;
 class ISimpleResourceLoader;
+class CResourceHandler;
+class LibraryLoadContext;
+struct JsonValidator;
 
 using TModID = std::string;
+using TModFilesystems = std::vector<std::pair<TModID, std::shared_ptr<ISimpleResourceLoader>>>;
 
 class DLL_LINKAGE CModHandler final : boost::noncopyable
 {
-	std::unique_ptr<ModManager> modManager;
-	std::atomic_bool lanRelaunchRequested{false};
-	std::atomic_bool lanRestoreRelaunchRequested{false};
-	std::map<std::string, uint32_t> modChecksums;
-	std::set<std::string> validationPassed;
+	/// Installed and active mods of the library this handler belongs to
+	const ModSnapshot mods;
 
-	/// Contents of all files that mods list in their mod.json, in the same layout as mod.json itself
-	std::map<TModID, JsonNode> modContent;
+	/// Filesystem with active mods mounted, created by loadModFilesystems
+	std::unique_ptr<CResourceHandler> filesystem;
 
-	/// Mods that list a file that does not exist in their filesystem
-	std::set<TModID> modsWithMissingFiles;
+	/// Mods from which at least one identifier request has failed to resolve while loading library content
+	std::vector<TModID> modsWithFailedRequests;
+
+	/// Checksums of active mods that have no issues found while loading their content, empty for mods with issues. Filled by load
+	std::map<TModID, std::optional<uint32_t>> validatedChecksums;
 
 	/// Reads files of all active mods and computes their checksums
-	void loadModContent();
+	void loadModContent(LibraryLoadContext & context) const;
 	JsonNode loadModContent(const TModID & modName, const std::vector<std::string> & contentTypes, const std::string & preferredLanguage, uint32_t & checksum, bool & isValid) const;
 
-	void loadTranslation(const TModID & modName);
-	void checkModFilesystemsConflicts(const std::map<TModID, std::unique_ptr<ISimpleResourceLoader>> & modFilesystems);
+	void loadTranslation(LibraryLoadContext & context, const TModID & modName);
+	void checkModFilesystemsConflicts(const TModFilesystems & modFilesystems);
 
-	bool isModValidationNeeded(const ModDescription & mod) const;
+	bool isModValidationNeeded(const LibraryLoadContext & context, const ModDescription & mod) const;
 
 public:
-	std::shared_ptr<CContentHandler> content;
-
 	/// receives list of available mods and trying to load mod.json from all of them
-	void initializeConfig();
+	void initializeConfig(LibraryLoadContext & context);
 	void loadModFilesystems();
+
+	/// Filesystem with all active mods mounted
+	const CResourceHandler & getFilesystem() const;
+
+	/// Root loader of the filesystem with all active mods mounted
+	const ISimpleResourceLoader & getRootFilesystem() const;
 
 	/// returns ID of mod that provides selected file resource
 	TModID findResourceOrigin(const ResourcePath & name) const;
@@ -73,40 +77,29 @@ public:
 	std::set<TModID> getModSoftDependencies(const TModID & modId) const;
 	std::set<TModID> getModEnabledSoftDependencies(const TModID & modId) const;
 
-	/// returns list of all (active) mods
-	std::vector<std::string> getAllMods() const;
+	/// Adds checks of formats that name files, which look the file up in filesystems of the mod and of its dependencies
+	void addFileFormats(JsonValidator & validator) const;
+
+	/// Returns installed and active mods of this library
+	const ModSnapshot & getModList() const;
+
+	/// Returns all installed mods, active or not
+	std::vector<std::string> getInstalledMods() const;
+
+	/// Returns active mods in their load order
 	const std::vector<std::string> & getActiveMods() const;
 
 	const ModDescription & getModInfo(const TModID & modId) const;
 
 	/// load content from all available mods
-	void load();
-	void afterLoad();
+	void load(LibraryLoadContext & context);
 
-	/// Read-only guest preflight using verified archives in the persistent user-data directory.
-	ModSyncPlan planLanModSync(const ModListVerificationStatus & statuses, const ModArchiveHashes & expectedSha256) const;
-	/// Start a recoverable temporary mod preset before applying LAN gameplay changes.
-	void beginLanSession();
-	/// Persist an installed-only LAN preset and signal a controlled client restart.
-	bool prepareInstalledOnlyLanSession(const ModCompatibilityInfo & hostMods, const LanRejoinTarget & target);
-	/// Use previously approved, verified ZIP roots not yet installed; relaunch to mount them.
-	/// Does not replace an existing private mod version.
-	bool prepareCachedLanSession(const ModCompatibilityInfo & hostMods, const ModArchiveManifest & archives, const LanRejoinTarget & target);
-	/// Available exactly once after a matching one-shot relaunch token was consumed.
-	std::optional<LanRejoinTarget> consumeLanRejoinTarget();
-	/// Restore the saved personal preset when a LAN join or session is cancelled.
-	/// True only when an active temporary LAN preset was restored; loaded assets need a restart.
-	bool restoreLanSession();
-	/// Request a one-shot relaunch after gameplay resources are released.
-	void requestLanRelaunch();
-	bool consumeLanRelaunchRequest();
-	/// Restart a desktop client with its restored personal preset, without rejoining the LAN host.
-	void requestLanRestoreRelaunch();
-	bool consumeLanRestoreRelaunchRequest();
-	std::string prepareControlledLanRelaunch();
-	/// Restore the player's original preset on a clean shutdown, unless relaunch is pending.
-	void restoreLanSessionOnShutdown();
+	/// Returns result of validation of active mods, to store in mod manager: checksum of a mod without issues, or nothing for a mod with issues
+	const std::map<TModID, std::optional<uint32_t>> & getValidatedChecksums() const;
 
-	explicit CModHandler(bool useTestPreset = false, const std::string & lanRelaunchToken = {});
+	/// Returns list of all mods, from which at least one identifier has failed to resolve
+	const std::vector<TModID> & getModsWithFailedRequests() const;
+
+	explicit CModHandler(ModSnapshot mods);
 	~CModHandler();
 };
